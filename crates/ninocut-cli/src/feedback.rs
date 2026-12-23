@@ -1257,7 +1257,7 @@ fn overlap_priority_for_issue(
     }
 }
 
-fn build_ancestor_sets(scene: &Scene) -> BTreeMap<String, BTreeSet<String>> {
+pub(crate) fn build_ancestor_sets(scene: &Scene) -> BTreeMap<String, BTreeSet<String>> {
     let mut ancestors = BTreeMap::new();
     for node in scene.nodes() {
         let mut set = BTreeSet::new();
@@ -1278,7 +1278,7 @@ fn build_ancestor_sets(scene: &Scene) -> BTreeMap<String, BTreeSet<String>> {
     ancestors
 }
 
-fn build_matte_pairs(scene: &Scene) -> BTreeSet<(String, String)> {
+pub(crate) fn build_matte_pairs(scene: &Scene) -> BTreeSet<(String, String)> {
     let mut pairs = BTreeSet::new();
     for node in scene.nodes() {
         if let Some(matte) = &node.track_matte {
@@ -1313,7 +1313,7 @@ fn ancestor_hidden(scene: &Scene, node: &Node) -> bool {
     false
 }
 
-fn has_logo_tag(tags: &[String]) -> bool {
+pub(crate) fn has_logo_tag(tags: &[String]) -> bool {
     tags.iter()
         .any(|tag| tag.split('.').any(|segment| segment == "logo"))
 }
@@ -1449,7 +1449,7 @@ fn scale_rect(rect: Rect, scale_x: f32, scale_y: f32) -> Rect {
     )
 }
 
-fn clean(value: f32) -> f32 {
+pub(crate) fn clean(value: f32) -> f32 {
     if !value.is_finite() {
         return 0.0;
     }
@@ -1461,7 +1461,7 @@ fn clean(value: f32) -> f32 {
     }
 }
 
-fn round_rect(rect: Rect) -> Rect {
+pub(crate) fn round_rect(rect: Rect) -> Rect {
     Rect::new(
         clean(rect.x),
         clean(rect.y),
@@ -1470,14 +1470,14 @@ fn round_rect(rect: Rect) -> Rect {
     )
 }
 
-fn rect_has_area(rect: Rect) -> bool {
+pub(crate) fn rect_has_area(rect: Rect) -> bool {
     rect.width.is_finite()
         && rect.height.is_finite()
         && rect.width > EPSILON
         && rect.height > EPSILON
 }
 
-fn intersection(left: Rect, right: Rect) -> Option<Rect> {
+pub(crate) fn intersection(left: Rect, right: Rect) -> Option<Rect> {
     let x0 = left.left().max(right.left());
     let y0 = left.top().max(right.top());
     let x1 = left.right().min(right.right());
@@ -1489,14 +1489,14 @@ fn intersection(left: Rect, right: Rect) -> Option<Rect> {
     }
 }
 
-fn exceeds_frame(bounds: Rect, frame: Rect) -> bool {
+pub(crate) fn exceeds_frame(bounds: Rect, frame: Rect) -> bool {
     bounds.left() < frame.left() - EPSILON
         || bounds.top() < frame.top() - EPSILON
         || bounds.right() > frame.right() + EPSILON
         || bounds.bottom() > frame.bottom() + EPSILON
 }
 
-fn inside_rect(bounds: Rect, container: Rect) -> bool {
+pub(crate) fn inside_rect(bounds: Rect, container: Rect) -> bool {
     let epsilon = 0.01;
     bounds.left() >= container.left() - epsilon
         && bounds.top() >= container.top() - epsilon
@@ -1512,7 +1512,7 @@ fn cmp_rect(left: Rect, right: Rect) -> std::cmp::Ordering {
         .then_with(|| left.height.total_cmp(&right.height))
 }
 
-fn rect_json(rect: Rect) -> serde_json::Value {
+pub(crate) fn rect_json(rect: Rect) -> serde_json::Value {
     json!({
         "x": clean(rect.x),
         "y": clean(rect.y),

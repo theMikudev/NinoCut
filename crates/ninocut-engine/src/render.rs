@@ -656,6 +656,140 @@ impl SceneRenderer {
         }))
     }
 
+    /// Evaluate every scene node at one frame in a single pass.
+    ///
+    /// The returned map is keyed by node id in stable id order. Each entry is
+    /// equivalent to calling [`Self::evaluate_node_at_frame`] for that node at
+    /// the same frame, including sampled animation, measured text metrics,
+    /// effective visibility/opacity, subtree bounds, and precomp metadata, but
+    /// the scene is validated and text is measured only once per node per call.
+    /// `frame: None` evaluates stored node state without sampling clips.
+    pub fn evaluate_scene_at_frame(
+        &self,
+        scene: &Scene,
+        frame: Option<(u64, FrameRate)>,
+    ) -> EngineResult<BTreeMap<NodeId, EvaluatedNode>> {
+        scene.validate()?;
+        let time = match frame {
+            Some((frame_index, frame_rate)) => {
+                if frame_rate.numerator == 0 || frame_rate.denominator == 0 {
+                    return Err(EngineError::invalid("frame rate must be positive"));
+                }
+                Some(Time::from_frames(frame_index, frame_rate))
+            }
+            None => None,
+        };
+        let mut text = lock_text(&self.text);
+        let ids: Vec<NodeId> = scene.nodes().map(|node| node.id.clone()).collect();
+        let mut singles: BTreeMap<NodeId, EvaluatedSingle> = BTreeMap::new();
+        for id in &ids {
+            if let Some(single) = evaluate_single_node(scene, id, time, &mut text)? {
+                singles.insert(id.clone(), single);
+            }
+        }
+        let order = scene.preorder();
+        let mut world_state: BTreeMap<NodeId, (Affine, f32, bool)> = BTreeMap::new();
+        let mut own_world: BTreeMap<NodeId, Option<Rect>> = BTreeMap::new();
+        for id in &order {
+            let Some(single) = singles.get(id) else {
+                continue;
+            };
+            let Some(source) = scene.node(id) else {
+                continue;
+            };
+            let (parent_affine, parent_opacity, parent_visible) = source
+                .parent
+                .as_ref()
+                .and_then(|parent| world_state.get(parent).copied())
+                .unwrap_or((Affine::IDENTITY, 1.0, true));
+            let local_affine = local_affine_for_node(&single.node, single.local_bounds);
+            let world = parent_affine.compose(local_affine);
+            let node_opacity = if single.node.opacity.is_finite() {
+                single.node.opacity.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let effective_opacity = (parent_opacity * node_opacity).clamp(0.0, 1.0);
+            let effective_visible =
+                parent_visible && single.node.visible && effective_opacity > 0.0;
+            let own = if single.local_bounds.is_empty() {
+                None
+            } else {
+                Some(world.transform_rect(single.local_bounds))
+            };
+            world_state.insert(id.clone(), (world, effective_opacity, effective_visible));
+            own_world.insert(id.clone(), own);
+        }
+        let mut world_bounds: BTreeMap<NodeId, Option<Rect>> = BTreeMap::new();
+        let mut visible_world_bounds: BTreeMap<NodeId, Option<Rect>> = BTreeMap::new();
+        for id in order.iter().rev() {
+            let Some(single) = singles.get(id) else {
+                continue;
+            };
+            let Some((_, _, effective_visible)) = world_state.get(id).copied() else {
+                continue;
+            };
+            let own = own_world.get(id).copied().flatten();
+            let mut subtree_world = own;
+            let mut subtree_visible = if effective_visible { own } else { None };
+            for child in scene.children(id).unwrap_or(&[]) {
+                subtree_world = union_optional_rect(
+                    subtree_world,
+                    world_bounds.get(child).copied().flatten(),
+                );
+                subtree_visible = union_optional_rect(
+                    subtree_visible,
+                    visible_world_bounds.get(child).copied().flatten(),
+                );
+            }
+            world_bounds.insert(id.clone(), subtree_world);
+            visible_world_bounds.insert(id.clone(), subtree_visible);
+        }
+        let mut result = BTreeMap::new();
+        for (id, single) in singles {
+            let Some((_, effective_opacity, effective_visible)) = world_state.get(&id).copied()
+            else {
+                continue;
+            };
+            let precomp = match &single.node.kind {
+                NodeKind::Precomp {
+                    precomp: source,
+                    time_offset,
+                    time_scale,
+                    time_remap,
+                } => scene.precomp(source).map(|definition| PrecompEvaluation {
+                    precomp: source.clone(),
+                    width: definition.width,
+                    height: definition.height,
+                    local_time: time.and_then(|time| {
+                        precomp_local_time(time, *time_offset, *time_scale, time_remap.as_ref())
+                    }),
+                }),
+                _ => None,
+            };
+            let animated = !scene.animations_for(&id).is_empty();
+            let anchor_mode = single.node.anchor_mode;
+            result.insert(
+                id.clone(),
+                EvaluatedNode {
+                    id,
+                    animated,
+                    anchor_mode,
+                    adjustment: single.node.adjustment,
+                    node: single.node,
+                    local_bounds: single.local_bounds,
+                    world_bounds: world_bounds.get(&id).copied().flatten(),
+                    visible_world_bounds: visible_world_bounds.get(&id).copied().flatten(),
+                    effective_visible,
+                    effective_opacity,
+                    text_metrics: single.text_metrics,
+                    precomp,
+                },
+            );
+        }
+        Ok(result)
+    }
+
     /// Re-render only the pixels inside `dirty` and merge them into
     /// `previous`.
     ///

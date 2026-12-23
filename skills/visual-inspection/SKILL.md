@@ -136,6 +136,38 @@ metric heuristics: no OCR, semantic understanding, LLM, or intent claims;
 overlaps may be intentional and container/ancestor/precomp/track-matte pairs are
 filtered best-effort.
 
+## Motion QA (`project qa`)
+
+```pwsh
+ninocut project qa --session-id <ID> --project project.json --json
+ninocut project qa --session-id <ID> --frame-range 0:600 --step 2 --json
+```
+
+`project qa` is deterministic and read-only (no pixels, no files, no mutation;
+schema `ninocut.motion.qa/v1`, `schemas/motion-qa.schema.json`). It samples at
+most 300 frames (default step is chosen automatically; explicit steps that
+would exceed 300 samples fail `invalid_argument`), defaults to the full project
+duration (`0:1` for static projects), validates frame bounds against the
+project duration, and aggregates detected frames into end-exclusive issue
+`frame_range`s. Checks: `offscreen`/`clipped_offscreen`; `out_of_safe_area`
+(visible text and `logo`-tagged nodes outside the 5% inset); `overlap` among
+visible painted leaves (excludes groups/containers/precomps/ancestors/matte
+pairs; geometric only); `text_hold` for closed text visibility intervals
+shorter than `--min-text-hold-frames` (default 45; `fix.duration_frames`;
+open holds at range end are not reported); `crowd` when more than
+`--crowd-threshold` (default 8) visible painted leaves move between consecutive
+samples; `judder` for translation acceleration >= 2000 px/s^2 across three
+samples (conservative); `flash` from an analytic full-frame solid-color/bounds/
+opacity proxy (>=0.35 adjacent change with reversal; not pixel-accurate;
+gradients/images/video/HTML/meshes/glyphs/masks/effects excluded); and
+`low_contrast` for clear opaque solid text/background pairs with analytic WCAG
+ratio <3.0 (gradients/images/translucency/effects/blends skipped honestly).
+`pin_validation` is listed as `not_applicable` (no corner-pin/perspective warp
+model exists). Issues include `code`, `severity`, `node`/`nodes`, `frame_range`,
+`message`, `fix`, `suggested_action`, and `details`; `summary` reports total/
+returned/omitted and severity/by-code counts with `truncated`; `heuristics`
+documents formulas and limits. `--max-issues` is 1..=1000 (default 256).
+
 ## Project validation and audio/timeline inspection
 
 ```pwsh

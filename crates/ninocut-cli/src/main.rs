@@ -690,6 +690,7 @@ fn capability_path_is_mutating(path: &str) -> bool {
             | "checkpoint.compare"
             | "workflow.validate"
             | "workflow.status"
+            | "project.qa"
     ) {
         return false;
     }
@@ -869,6 +870,7 @@ fn capabilities() -> Vec<Capability> {
         "project.context",
         "project.collect",
         "project.doctor",
+        "project.qa",
         "project.memory.show",
         "project.memory.set",
         "project.update",
@@ -8123,6 +8125,25 @@ fn dispatch_project(
         ProjectCommand::Doctor { apply_safe, project } => {
             editor::doctor::doctor(apply_safe, project, session_id, output)
         }
+        ProjectCommand::Qa {
+            frame_range,
+            step,
+            min_text_hold_frames,
+            max_issues,
+            crowd_threshold,
+            project,
+        } => editor::qa::qa(
+            editor::qa::QaRequest {
+                frame_range,
+                step,
+                min_text_hold_frames,
+                max_issues,
+                crowd_threshold,
+            },
+            project,
+            session_id,
+            output,
+        ),
         ProjectCommand::Memory { command } => {
             editor::memory::dispatch(command, session_id, output)
         }

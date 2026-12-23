@@ -12,6 +12,7 @@ pub mod node;
 pub mod patch;
 pub mod precomp;
 pub mod project;
+pub mod qa;
 pub mod timeline;
 
 use ninocut_core::ErrorInfo;

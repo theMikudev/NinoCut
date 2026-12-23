@@ -1,0 +1,280 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ninocut.motion.qa/v1",
+  "title": "NinoCut project motion QA payload",
+  "description": "Deterministic read-only motion-design quality checks produced by ninocut project qa. Bounded sampled-frame geometric, text-metric, and analytic heuristics; not pixel rendering, OCR, or semantic understanding. Issues aggregate sampled frames into frame_range [start, end) (start inclusive, end exclusive); the input frame range uses the same convention.",
+  "type": "object",
+  "required": [
+    "schema",
+    "project",
+    "session",
+    "width",
+    "height",
+    "fps",
+    "frame_rate",
+    "frame_range",
+    "step",
+    "sampled_frames",
+    "safe_area",
+    "checks",
+    "issues",
+    "summary",
+    "limits",
+    "heuristics"
+  ],
+  "properties": {
+    "schema": { "const": "ninocut.motion.qa/v1" },
+    "project": { "type": "string", "minLength": 1 },
+    "session": {
+      "anyOf": [
+        { "type": "string" },
+        { "type": "null" }
+      ]
+    },
+    "width": { "type": "number", "exclusiveMinimum": 0 },
+    "height": { "type": "number", "exclusiveMinimum": 0 },
+    "fps": { "type": "number", "exclusiveMinimum": 0 },
+    "frame_rate": { "$ref": "#/$defs/frame_rate" },
+    "frame_range": { "$ref": "#/$defs/frame_range" },
+    "step": { "type": "integer", "minimum": 1 },
+    "sampled_frames": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 300,
+      "items": { "type": "integer", "minimum": 0 }
+    },
+    "safe_area": { "$ref": "#/$defs/safe_area" },
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/check" }
+    },
+    "issues": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/issue" }
+    },
+    "summary": { "$ref": "#/$defs/summary" },
+    "limits": { "$ref": "#/$defs/limits" },
+    "heuristics": { "$ref": "#/$defs/heuristics" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "frame_rate": {
+      "type": "object",
+      "required": ["numerator", "denominator"],
+      "properties": {
+        "numerator": { "type": "integer", "minimum": 1 },
+        "denominator": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "frame_range": {
+      "type": "object",
+      "required": ["start", "end"],
+      "properties": {
+        "start": { "type": "integer", "minimum": 0 },
+        "end": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "rect": {
+      "type": "object",
+      "required": ["x", "y", "width", "height"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number" },
+        "height": { "type": "number" }
+      },
+      "additionalProperties": false
+    },
+    "safe_area": {
+      "type": "object",
+      "required": ["margin_fraction", "margin_x", "margin_y", "bounds", "applies_to"],
+      "properties": {
+        "margin_fraction": { "type": "number", "minimum": 0 },
+        "margin_x": { "type": "number", "minimum": 0 },
+        "margin_y": { "type": "number", "minimum": 0 },
+        "bounds": { "$ref": "#/$defs/rect" },
+        "applies_to": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "check": {
+      "type": "object",
+      "required": ["code", "status", "description"],
+      "properties": {
+        "code": {
+          "enum": [
+            "offscreen",
+            "clipped_offscreen",
+            "out_of_safe_area",
+            "overlap",
+            "text_hold",
+            "crowd",
+            "judder",
+            "flash",
+            "low_contrast",
+            "pin_validation"
+          ]
+        },
+        "status": { "enum": ["checked", "not_applicable"] },
+        "description": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "issue": {
+      "type": "object",
+      "required": [
+        "index",
+        "code",
+        "severity",
+        "node",
+        "nodes",
+        "frame_range",
+        "message",
+        "fix",
+        "suggested_action",
+        "details"
+      ],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "code": {
+          "enum": [
+            "offscreen",
+            "clipped_offscreen",
+            "out_of_safe_area",
+            "overlap",
+            "text_hold",
+            "crowd",
+            "judder",
+            "flash",
+            "low_contrast"
+          ]
+        },
+        "severity": { "enum": ["error", "warning", "info"] },
+        "node": {
+          "anyOf": [
+            { "type": "string", "minLength": 1 },
+            { "type": "null" }
+          ]
+        },
+        "nodes": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "frame_range": { "$ref": "#/$defs/frame_range" },
+        "message": { "type": "string" },
+        "fix": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "suggested_action": { "type": "string" },
+        "details": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "issues_total",
+        "issues_returned",
+        "issues_omitted",
+        "errors",
+        "warnings",
+        "infos",
+        "by_code",
+        "sampled_frames",
+        "checks_run",
+        "checks_not_applicable",
+        "truncated"
+      ],
+      "properties": {
+        "issues_total": { "type": "integer", "minimum": 0 },
+        "issues_returned": { "type": "integer", "minimum": 0 },
+        "issues_omitted": { "type": "integer", "minimum": 0 },
+        "errors": { "type": "integer", "minimum": 0 },
+        "warnings": { "type": "integer", "minimum": 0 },
+        "infos": { "type": "integer", "minimum": 0 },
+        "by_code": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
+        "sampled_frames": { "type": "integer", "minimum": 1 },
+        "checks_run": { "type": "integer", "minimum": 0 },
+        "checks_not_applicable": { "type": "integer", "minimum": 0 },
+        "truncated": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "limits": {
+      "type": "object",
+      "required": [
+        "max_sampled_frames",
+        "max_issues",
+        "max_issues_limit",
+        "min_text_hold_frames",
+        "crowd_threshold",
+        "safe_area_margin_fraction",
+        "flash_delta_threshold",
+        "judder_acceleration_threshold_px_per_s2",
+        "contrast_min_ratio",
+        "not_applicable"
+      ],
+      "properties": {
+        "max_sampled_frames": { "type": "integer", "minimum": 1 },
+        "max_issues": { "type": "integer", "minimum": 1 },
+        "max_issues_limit": { "type": "integer", "minimum": 1 },
+        "min_text_hold_frames": { "type": "integer", "minimum": 1 },
+        "crowd_threshold": { "type": "integer", "minimum": 1 },
+        "safe_area_margin_fraction": { "type": "number", "minimum": 0 },
+        "flash_delta_threshold": { "type": "number", "minimum": 0 },
+        "judder_acceleration_threshold_px_per_s2": { "type": "number", "minimum": 0 },
+        "contrast_min_ratio": { "type": "number", "minimum": 0 },
+        "not_applicable": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "heuristics": {
+      "type": "object",
+      "required": [
+        "offscreen",
+        "safe_area",
+        "overlap",
+        "text_hold",
+        "crowd",
+        "judder",
+        "flash",
+        "contrast",
+        "pin_validation",
+        "sampling",
+        "bounds",
+        "semantics"
+      ],
+      "properties": {
+        "offscreen": { "type": "string" },
+        "safe_area": { "type": "string" },
+        "overlap": { "type": "string" },
+        "text_hold": { "type": "string" },
+        "crowd": { "type": "string" },
+        "judder": { "type": "string" },
+        "flash": { "type": "string" },
+        "contrast": { "type": "string" },
+        "pin_validation": { "type": "string" },
+        "sampling": { "type": "string" },
+        "bounds": { "type": "string" },
+        "semantics": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

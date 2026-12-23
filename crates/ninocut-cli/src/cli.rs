@@ -1503,6 +1503,32 @@ pub enum ProjectCommand {
         project: ProjectArg,
     },
 
+    /// Run deterministic read-only motion-design quality checks over a bounded frame range.
+    ///
+    /// Checks offscreen/clipped content, safe-area violations for text and logo-tagged nodes,
+    /// unwanted overlaps, short text holds, crowd density of moving elements, abrupt motion
+    /// (judder), analytic full-frame luminance flashes, and analytic text/background contrast.
+    /// Emits deterministic issues with frame ranges, fix suggestions, summary counts, and limits.
+    Qa {
+        /// Frame range as START:END (end exclusive), for example 0:600. Defaults to the full project duration (frame 0 for a static project).
+        #[arg(long, value_name = "START:END")]
+        frame_range: Option<String>,
+        /// Sampling step in frames (>= 1). Defaults to the smallest step that samples at most 300 frames.
+        #[arg(long, value_name = "N")]
+        step: Option<u64>,
+        /// Minimum readable text hold in frames (>= 1, default 45). Visible intervals shorter than this are reported.
+        #[arg(long, value_name = "FRAMES")]
+        min_text_hold_frames: Option<u64>,
+        /// Maximum number of issues returned (1..=1000, default 256). Remaining issues are counted in summary.
+        #[arg(long, value_name = "N")]
+        max_issues: Option<usize>,
+        /// Report crowd when more than this many independently moving visible elements change between samples (>= 1, default 8).
+        #[arg(long, value_name = "N")]
+        crowd_threshold: Option<usize>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+
     /// Show or update persistent advisory per-project agent memory (.ninocut/agent.json).
     Memory {
         #[command(subcommand)]
@@ -1555,6 +1581,7 @@ impl ProjectCommand {
             Self::Context { .. } => "project.context",
             Self::Collect { .. } => "project.collect",
             Self::Doctor { .. } => "project.doctor",
+            Self::Qa { .. } => "project.qa",
             Self::Memory { command } => command.path(),
             Self::Update { .. } => "project.update",
             Self::Validate { .. } => "project.validate",

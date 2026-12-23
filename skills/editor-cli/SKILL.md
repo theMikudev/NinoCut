@@ -2057,7 +2057,7 @@ WebP outputs are silent.
   `--clear-metadata`), `project validate`, `project doctor [--apply-safe]`,
   `project memory show [--project FILE]`,
   `project memory set --file FILE [--project FILE]`,
-  `project collect --output FILE [--project FILE]`, `project save`,
+  `project qa`, `project collect --output FILE [--project FILE]`, `project save`,
   `project state` (forced HTML states), `project materialize-html`,
   `project import-otio FILE`.
   `project collect --session-id <ID> --output <FILE>.ncpkg [--project FILE] --json`
@@ -2140,6 +2140,39 @@ WebP outputs are silent.
   Static only (not render/inspect); render warnings, frame visual quality,
   video/audio decode, glyph coverage, HTML/CSS compile/DOM state references,
   and plugin WASM runtime behavior are not checked.
+  `project qa --session-id <ID> --json [--project FILE] [--frame-range START:END]
+  [--step N] [--min-text-hold-frames N] [--max-issues N]
+  [--crowd-threshold N]` runs deterministic read-only motion-design quality
+  checks (`schema` `ninocut.motion.qa/v1`, `schemas/motion-qa.schema.json`;
+  no pixels rendered, no files written, no mutation). Returns effective
+  `frame_range`/`step`/`sampled_frames`, `safe_area`, `checks` (with
+  `pin_validation` reported `not_applicable` since NinoCut has no corner-pin/
+  perspective warp model), bounded deterministic `issues`, `summary` counts/
+  `by_code`/`truncated`, `limits`, and `heuristics` with exact formulas/limits.
+  Frame ranges are `START:END` end-exclusive everywhere (including each issue's
+  aggregated `frame_range`). Defaults: frame range is the full project duration
+  (static projects `0:1`), step is the smallest step sampling at most 300
+  frames (explicit steps that would exceed 300 samples fail `invalid_argument`),
+  `--min-text-hold-frames 45` (>=1), `--max-issues 256` (1..=1000),
+  `--crowd-threshold 8` (>=1); out-of-range frame bounds and invalid options
+  fail typed `invalid_argument`, missing projects typed `not_found`. Issue
+  codes: `offscreen` (error), `clipped_offscreen`, `out_of_safe_area` (5% inset
+  for visible text and `logo`-tagged nodes), `overlap` (visible painted leaves;
+  excludes groups/adjustment/precomps/HTML containers/ancestors/track-matte
+  pairs; geometric only), `text_hold` (closed visible text intervals shorter
+  than threshold; `fix.duration_frames`; open holds/sub-step transitions
+  skipped), `crowd` (> threshold visible painted leaves changing transform or
+  world bounds >0.5 px between consecutive samples), `judder` (world-bounds
+  center translation acceleration >= 2000 px/s^2 across three samples; not
+  rotation/scale/optical/sub-sample), `flash` (analytic solid-color/bounds/
+  opacity frame proxy with >=0.35 adjacent change and reversal; not
+  pixel-accurate; gradients/images/video/HTML/meshes/glyphs/masks/effects
+  excluded), and `low_contrast` (analytic WCAG solid text over opaque solid
+  scene background or fully covering opaque solid rect/ellipse with no later
+  overlap/effects/masks/blends; ratio <3.0; gradients/images/etc skipped).
+  Issues carry `code`, `severity`, `node`/`nodes`, `frame_range`, `message`,
+  `fix`, `suggested_action`, `details`, sorted/deduplicated and truncated at
+  `--max-issues` with full summary counts.
   `project patch apply FILE [--dry-run] [--expected-revision REV] [--project FILE] --session-id <ID> --json` applies a bounded
   `ninocut.patch/v1` document (`schema` + ordered `operations`, FILE inside
   the session folder, max 4 MiB/1000 operations). Supported operations:
@@ -2684,7 +2717,7 @@ spaces (for example `project.validate` is `ninocut project validate`).
 - Sessions: `session.start`, `session.list`, `session.show`, `session.update`,
   `session.stop`.
 - Project: `project.create`, `project.open`, `project.close`, `project.info`,
-  `project.collect`, `project.context`, `project.doctor`, `project.memory.show`, `project.memory.set`, `project.update`, `project.validate`, `project.save`, `project.patch.apply`, `project.add-node`,
+  `project.collect`, `project.context`, `project.doctor`, `project.qa`, `project.memory.show`, `project.memory.set`, `project.update`, `project.validate`, `project.save`, `project.patch.apply`, `project.add-node`,
   `project.add-preset`, `project.import-otio`, `project.materialize-html`,
   `project.state`, `project.export-html`, `project.run-script` (stub).
 - Precomps: `precomp.create`, `precomp.update`, `precomp.remove`,

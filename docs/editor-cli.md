@@ -1563,6 +1563,68 @@ linear `{r,g,b,a}`):
   (`.ninocut/agent.json`) is advisory only: style, rules, resolution, fps,
   and preferred plugins are reported in context/doctor but never enforced by
   rendering; it is local to the project folder (no cross-machine sync).
+- `project qa [--project FILE] [--frame-range START:END] [--step N]
+  [--min-text-hold-frames N] [--max-issues N] [--crowd-threshold N]` —
+  deterministic read-only motion-design quality checks (`schema:
+  "ninocut.motion.qa/v1"`, `schemas/motion-qa.schema.json`, no pixel
+  rendering, no files written, no project/session mutation). Returns
+  `project`, `session`, scene `width`/`height`, `fps`/`frame_rate`,
+  effective `frame_range` (`START:END`, start inclusive, end exclusive; same
+  convention for every issue `frame_range`), effective `step`,
+  `sampled_frames` (indices), `safe_area` (5% inset per side), `checks`
+  (`checked` plus `pin_validation` as `not_applicable`), bounded deterministic
+  `issues`, `summary` (total/returned/omitted counts, error/warning/info counts,
+  `by_code`, sampled frame count, checks run/not applicable, `truncated`),
+  `limits` (effective thresholds/caps plus `not_applicable`), and `heuristics`
+  describing every formula and limitation. Every issue has `index`, `code`,
+  `severity` (`error` | `warning` | `info`), nullable `node`, `nodes`, inclusive/
+  exclusive `frame_range`, `message`, object `fix` (for example text-hold
+  `fix.duration_frames`), machine-oriented `suggested_action`, and `details`.
+  Issues are aggregated over sampled frames per code/node/key, sorted
+  deterministically by severity/code/node/nodes/range/message, deduplicated,
+  and truncated at `--max-issues` (1..=1000, default 256) while summary counts
+  cover all detected issues. `--frame-range` defaults to the project duration
+  (`timeline.duration_frames` when a timeline exists, otherwise the maximum
+  animation clip end at project fps; static projects default to `0:1`), must
+  use `START:END` with `end > start` and `end <= max(1, duration_frames)`
+  (otherwise typed `invalid_argument`), and `--step` (>= 1) defaults to the
+  smallest step sampling at most 300 frames; explicit steps that would sample
+  more than 300 frames fail typed `invalid_argument`. `--min-text-hold-frames`
+  is >= 1 (default 45) and `--crowd-threshold` is >= 1 (default 8). Missing
+  project files return typed `not_found`; malformed/invalid project JSON returns
+  typed `invalid_argument`; project JSON reads are capped at 64 MiB. Checks
+  (all evaluated via `SceneRenderer::evaluate_scene_at_frame`, no pixels):
+  `offscreen` (error, painted leaf completely outside frame) and
+  `clipped_offscreen` (warning, painted leaf extending outside frame) across
+  sampled frames; `out_of_safe_area` (warning) for effectively visible
+  non-empty text and `logo`-tagged nodes outside the 5% inset; `overlap`
+  (warning) among effectively visible painted leaves excluding groups,
+  adjustment layers, precomp nodes, HTML containers, ancestor-descendant pairs,
+  and track-matte pairs (geometric only, may be intentional); `text_hold`
+  (warning) for closed visible text intervals whose estimated duration
+  (`first_invisible_sample_frame - first_visible_sample_frame`) is below
+  `--min-text-hold-frames` with `fix.duration_frames`; intervals still open at
+  the range end and transitions between samples are not reported; `crowd`
+  (warning) when strictly more than `--crowd-threshold` effectively visible
+  painted leaves intersecting the frame change sampled local transform or world
+  bounds (>0.5 px) between two consecutive samples; `judder` (warning) for
+  conservative translation acceleration >= 2000 px/s^2 of world-bounds center
+  across three consecutive samples (rotation/scale/opacity jumps, optical
+  judder, and sub-sample motion are not modeled); `flash` (warning) from an
+  analytic full-frame linear RGB/luminance proxy (scene background + solid-color
+  painted leaf bounds area, effective opacity, and color in paint order) when
+  adjacent sampled changes are >= 0.35 with direction reversal — not
+  pixel-accurate and excludes gradients/images/video/HTML/meshes/text glyph
+  coverage/masks/effects; `low_contrast` (warning) from analytic WCAG
+  relative-luminance ratio for clear solid-color text over an opaque solid
+  scene background or opaque solid rect/ellipse fully covering the text with no
+  later overlapping paint and no masks/effects/plugin effects/non-normal blend,
+  reported below 3.0; gradients/images/video/HTML/meshes/partial or translucent
+  backgrounds/effects/blends are skipped honestly. `pin_validation` is listed
+  as not applicable because NinoCut has no corner-pin/perspective warp node,
+  effect, or model, and emits no fake issues. Issues aggregate only sampled
+  frames; `--json` emits one `ninocut.cli/v1` envelope with empty stderr, and
+  human-readable output is printed without `--json`.
 - `project memory show [--project FILE]` — read-only `project.memory.show`.
   Reads `<project folder>/.ninocut/agent.json` (schema `ninocut.agent/v1`)
   and returns `schema: "ninocut.project.memory/v1"`, `project`, `session`,

@@ -82,6 +82,9 @@ pub const INSPECTION_REPORT_SCHEMA: &str =
 /// Raw JSON text of the ninocut.inspect.feedback/v1 visual feedback schema.
 pub const FEEDBACK_SCHEMA: &str =
     include_str!("../../../schemas/feedback.schema.json");
+/// Raw JSON text of the ninocut.motion.qa/v1 motion QA schema.
+pub const MOTION_QA_SCHEMA: &str =
+    include_str!("../../../schemas/motion-qa.schema.json");
 /// Raw JSON text of the ninocut.evidence/v1 schema.
 pub const EVIDENCE_SCHEMA: &str = include_str!("../../../schemas/evidence.schema.json");
 /// Raw JSON text of the ninocut.htmlframe/v1 export payload schema.
@@ -215,6 +218,13 @@ pub const ALL_SCHEMAS: &[SchemaDocument] = &[
         id: "ninocut.inspect.feedback/v1",
         title: "NinoCut inspect visual feedback payload",
         json: FEEDBACK_SCHEMA,
+    },
+    SchemaDocument {
+        name: "motion-qa",
+        file: "motion-qa.schema.json",
+        id: "ninocut.motion.qa/v1",
+        title: "NinoCut project motion QA payload",
+        json: MOTION_QA_SCHEMA,
     },
     SchemaDocument {
         name: "evidence",
