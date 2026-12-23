@@ -493,6 +493,9 @@ pub(crate) fn append_html(
             "HTML overflow clipping is approximated for rotated nodes",
         );
     }
+    if !opacity.is_finite() || opacity <= 0.0 {
+        return;
+    }
     let start = display.layers.len();
     paint_box(
         &compilation,
@@ -505,7 +508,7 @@ pub(crate) fn append_html(
         display,
         warnings,
     );
-    if opacity.is_finite() && opacity >= 0.0 && opacity < 1.0 && display.layers.len() > start {
+    if opacity < 1.0 && display.layers.len() > start {
         let inner = display.layers.split_off(start);
         display.push(Layer::group(node.clone(), inner).with_opacity(opacity));
     }
