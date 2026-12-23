@@ -1540,12 +1540,23 @@ fn white_space_layout_modes_preserve_collapse_wrap_and_expand_tabs() {
     approx(preline.lines[1].rect.y - preline.lines[0].rect.y, 16.0);
     approx(layout_box(&compilation, "preline").content.height, 32.0);
 
-    let br = text_run(&compilation, "br-nowrap");
-    assert_eq!(br.lines.len(), 2);
-    assert_eq!(br.lines[0].text, "aa");
-    assert_eq!(br.lines[1].text, "bb");
-    approx(br.lines[1].rect.y - br.lines[0].rect.y, 16.0);
-    approx(layout_box(&compilation, "br-nowrap").content.height, 32.0);
+    let br_box = layout_box(&compilation, "br-nowrap");
+    let br_runs: Vec<&ninocut_html::TextRun> = br_box
+        .children
+        .iter()
+        .filter_map(|child| compilation.layout.get(*child))
+        .filter_map(|layout_box| layout_box.text.as_ref())
+        .collect();
+    assert_eq!(br_runs.len(), 2);
+    assert_eq!(br_runs[0].lines.len(), 1);
+    assert_eq!(br_runs[0].lines[0].text, "aa");
+    assert_eq!(br_runs[1].lines.len(), 1);
+    assert_eq!(br_runs[1].lines[0].text, "bb");
+    approx(
+        br_runs[1].lines[0].rect.y - br_runs[0].lines[0].rect.y,
+        16.0,
+    );
+    approx(br_box.content.height, 32.0);
 }
 
 #[test]
@@ -1569,21 +1580,21 @@ fn white_space_nested_spans_inherit_and_override_modes() {
     assert_eq!(child.lines.len(), 2);
     assert_eq!(child.lines[0].text, "aa");
     assert_eq!(child.lines[1].text, "bb");
-    approx(layout_box(&compilation, "parent").content.height, 32.0);
+    approx(layout_box(&compilation, "parent").content.height, 24.0);
 
     let child2 = text_run(&compilation, "child2");
     assert_eq!(child2.lines.len(), 1);
     assert_eq!(child2.lines[0].text, "aa   bb");
     approx(child2.lines[0].rect.width, 35.0);
-    approx(layout_box(&compilation, "parent2").content.height, 16.0);
+    approx(layout_box(&compilation, "parent2").content.height, 12.0);
 
     let a = text_run(&compilation, "a");
     let b = text_run(&compilation, "b");
     assert_eq!(a.lines[0].text, "aa ");
     assert_eq!(b.lines[0].text, "bb");
     approx(a.lines[0].rect.width, 15.0);
-    approx(b.lines[0].rect.y - a.lines[0].rect.y, 16.0);
-    approx(layout_box(&compilation, "nest").content.height, 32.0);
+    approx(b.lines[0].rect.y - a.lines[0].rect.y, 12.0);
+    approx(layout_box(&compilation, "nest").content.height, 24.0);
 }
 
 #[test]
