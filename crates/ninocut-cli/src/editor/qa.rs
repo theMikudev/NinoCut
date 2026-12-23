@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::editor::common::{engine_error, read_project_json_string, ProjectArg};
-use crate::editor::feedback::{
+use crate::feedback::{
     build_ancestor_sets, build_matte_pairs, clean, exceeds_frame, has_logo_tag, inside_rect,
     intersection, rect_has_area, rect_json, round_rect, SAFE_AREA_MARGIN_FRACTION,
 };
@@ -727,8 +727,8 @@ fn rect_changed(left: Rect, right: Rect, tolerance: f32) -> bool {
         || (left.height - right.height).abs() > tolerance
 }
 
-fn record_event(
-    map: &mut BTreeMap<AggKey, Accumulator>,
+fn record_event<'a>(
+    map: &'a mut BTreeMap<AggKey, Accumulator>,
     code: &'static str,
     severity: Severity,
     node: Option<String>,
@@ -737,7 +737,7 @@ fn record_event(
     start: u64,
     end: u64,
     details: Value,
-) -> &mut Accumulator {
+) -> &'a mut Accumulator {
     let key = AggKey {
         code,
         severity,
