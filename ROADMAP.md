@@ -1532,6 +1532,11 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   Lab/duotone/multichannel unsupported, bounds 256 MiB/16,384 side/64 Mi px),
   JPEG XL (JXL), JPEG 2000 (JP2/J2K), AVIF/HEIF sequences and 10-bit/HDR
   variants, DDS/KTX2 compressed supercompression (BC4-7/Basis/Zstd),
+  newly identified missing classic raster codecs (codec search 2026-12-23):
+  **PCX** (ZSoft v5 indexed/24-bit RLE; planned/started), **Sun Raster**
+  (`.ras`/`.sun`, standard/byte-encoded 1/8/24/32-bit), **SGI RGB**
+  (`.sgi`/`.rgb`/`.bw`, verbatim/RLE 8-bit channels), PICT/WMF/EMF, DPX/Cineon,
+  and PCX-adjacent legacy image formats;
   **CUR cursors and XBM/XPM implemented** (branch CI 50832345494; CUR ICO
   type 2 decode with validated in-bounds hotspots + deterministic single-entry
   PNG CUR encode + CLI --hotspot, XBM strict parser 1=opaque black/0=transparent
