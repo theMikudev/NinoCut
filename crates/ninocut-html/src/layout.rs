@@ -1961,7 +1961,7 @@ impl<'a> Engine<'a> {
                                 ancestors,
                                 pieces,
                                 run.style.white_space,
-                                run.style.line_height.to_px(run.style.font_size).max(1.0),
+                                run.style.line_height.max(1.0),
                             );
                             *pending_space = false;
                             continue;
@@ -2008,7 +2008,7 @@ impl<'a> Engine<'a> {
                                 ancestors,
                                 pieces,
                                 run.style.white_space,
-                                run.style.line_height.to_px(run.style.font_size).max(1.0),
+                                run.style.line_height.max(1.0),
                             );
                             space_pending = false;
                         }
@@ -2422,7 +2422,7 @@ impl<'a> Engine<'a> {
                 false
             } else {
                 match piece.white_space {
-                    WhiteSpace::Nowrap | WhiteSpace::Pre => false,
+                    WhiteSpace::NoWrap | WhiteSpace::Pre => false,
                     WhiteSpace::Normal | WhiteSpace::PreLine => overflow,
                     WhiteSpace::PreWrap => {
                         if piece.is_whitespace {
