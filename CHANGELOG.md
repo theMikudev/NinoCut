@@ -9,6 +9,20 @@ may contain breaking changes.
 
 ### Added
 
+- **HTML frame export adjustment-layer raster fallback (M40, branch CI
+  51271781597):** effective adjustment layers now rasterize the affected
+  lower-sibling block with the real renderer/backend/plugins into a
+  deterministic alpha-cropped embedded PNG scope tile carried by the last
+  adjustment node instead of exporting `adjustment: unsupported`/empty wrapper.
+  Adjustment metadata keeps `adjustment: true` with `adjustment:
+  raster_fallback`, baked siblings keep addressable metadata-only wrappers
+  with `adjustment_scope: raster_fallback`, later unaffected siblings remain
+  normal DOM/CSS/tiles, no-op leading adjustments add no tile, and the stale
+  `adjustment_html_export_unsupported` warning is removed. Schema/docs/skills/
+  ADR 0014/0040/tests updated; browser sRGB compositing of semi-transparent
+  tiles remains approximate and baked blocks trade DOM editability for pixel
+  fidelity.
+
 - **CSS white-space modes (M40, branch CI 51263020735):** HTML/CSS now
   supports inherited `white-space: normal|nowrap|pre|pre-wrap|pre-line` across
   layout measurement, intrinsic flex/grid/inline-block sizing, appended

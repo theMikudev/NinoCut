@@ -1964,8 +1964,24 @@ Progress:
   `break-spaces` unsupported, no full Unicode/bidi line-breaking (space/
   newline based), unbroken long words do not soft-break, `pre-wrap` line-end
   preserved whitespace may hang, `<pre>` does not implicitly set white-space.
-  Tests/docs/html-scenes skill updated. Remaining M40 scope: further HTML
-  import subset gaps and special export improvements (adjustment/precomp/export
+  Tests/docs/html-scenes skill updated.
+- **HTML frame export adjustment-layer raster fallback (implemented, branch CI
+  51271781597):** effective adjustment layers rasterize the affected
+  lower-sibling block (through last effective adjustment in that sibling scope)
+  with the real renderer/backend/plugins into one deterministic alpha-cropped
+  PNG scope tile carried by the last adjustment node; adjustment metadata keeps
+  `adjustment: true` with feature `adjustment: raster_fallback` (plus effect/
+  mask/blend features), baked siblings keep addressable metadata-only wrappers
+  with `adjustment_scope: raster_fallback`. Leading/hidden/zero-opacity
+  adjustments without lower painted content stay exact no-ops with no tile;
+  later unaffected siblings remain normal DOM/CSS or per-node tiles; nested
+  groups rasterize child scopes independently; precomps keep per-node tiles.
+  `adjustment_html_export_unsupported` warning removed and adjustment no longer
+  counts unsupported. Limits: baked blocks trade DOM editability for pixel
+  fidelity, tiles cropped to affected alpha bounds (bounded by target frame),
+  browser sRGB compositing of semi-transparent tiles remains approximate.
+  Tests/docs/schema/ADR 0014/0040/skills updated. Remaining M40 scope: further
+  HTML import subset gaps and special export improvements (precomp/export
   limitations).
 
 ## 11. Status and change policy
