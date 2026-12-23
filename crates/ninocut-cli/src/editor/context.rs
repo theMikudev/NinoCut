@@ -975,23 +975,26 @@ pub(crate) fn collect_fonts_filtered(
     diagnostics: &mut Vec<Value>,
 ) -> FontReport {
     let mut text_nodes_raw: Vec<(NodeId, Option<PrecompId>, String)> = Vec::new();
+    let mut has_any_text_nodes = false;
     for id in project.scene.preorder() {
-        if focus.is_some_and(|focus_id| focus_id != &id) {
+        let Some(node) = project.scene.node(&id) else {
             continue;
-        }
-        if let Some(node) = project.scene.node(&id) {
-            if let NodeKind::Text { style, .. } = &node.kind {
+        };
+        if let NodeKind::Text { style, .. } = &node.kind {
+            has_any_text_nodes = true;
+            if focus.is_none() || focus == Some(&id) {
                 text_nodes_raw.push((id, None, style.font_family.clone()));
             }
         }
     }
     for (precomp_id, definition) in project.scene.precomps() {
         for id in definition.preorder() {
-            if focus.is_some_and(|focus_id| focus_id != &id) {
+            let Some(node) = definition.node(&id) else {
                 continue;
-            }
-            if let Some(node) = definition.node(&id) {
-                if let NodeKind::Text { style, .. } = &node.kind {
+            };
+            if let NodeKind::Text { style, .. } = &node.kind {
+                has_any_text_nodes = true;
+                if focus.is_none() || focus == Some(&id) {
                     text_nodes_raw.push((
                         id,
                         Some(precomp_id.clone()),
@@ -1002,7 +1005,7 @@ pub(crate) fn collect_fonts_filtered(
         }
     }
     let text_nodes = text_nodes_raw.len();
-    let (book, status) = if text_nodes == 0 {
+    let (book, status) = if !has_any_text_nodes {
         match crate::lightweight_font_status_result() {
             Ok(status) => (None, font_status_payload(&status)),
             Err(error) => (None, font_load_error_status(error, diagnostics)),
@@ -2221,6 +2224,7 @@ pub fn context(
 mod tests {
     use super::*;
     use ninocut_core::{Color, Vec2, Vec3};
+    use serde_json::json;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
