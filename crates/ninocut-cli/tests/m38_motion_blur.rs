@@ -9,7 +9,7 @@ use std::process::Output;
 
 use common::TestSession;
 use ninocut_anim::{AnimValue, AnimationChannel, AnimationClip, ClipId, Keyframe, PropertyPath};
-use ninocut_core::{Color, FrameRate, NodeId, Time, Vec2, Vec3};
+use ninocut_core::{Color, NodeId, Time, Vec2, Vec3};
 use ninocut_scene::{MotionBlurSettings, Node, Scene};
 use serde_json::{json, Value};
 
