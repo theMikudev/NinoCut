@@ -1933,9 +1933,34 @@ Progress:
   unitless numbers remain inherited multipliers; `currentColor` resolves
   against final cascaded color independent of declaration/specificity order
   (`color: currentColor` uses inherited parent color). Tests/docs/html-scenes
-  skill updated. Remaining M40 scope: HTML import subset gaps (`white-space`,
-  group/HTML blend-mode and container opacity flattening, etc.) and special
-  export improvements (adjustment/precomp/export limitations).
+  skill updated.
+- **HTML/group compositing fidelity fixes (implemented, branch CI
+  51241019557/51244680426):** Group nodes, HTML nodes with materialized
+  children, and nodes with own content + children now composite into one
+  isolated group with opacity and blend applied once to the flattened subtree
+  (masks/matte/effects/plugin ordering preserved; native effects on group/
+  materialized HTML still emit `unsupported_effect_on_group`). Leaf HTML paints
+  at full opacity in one group so node opacity/blend/masks/effects/matte apply
+  once; CSS element `opacity < 1` wraps decorations/text/descendants before
+  applying opacity once; single box/text opacity unchanged. CPU/GPU group
+  flattening only flattens when no descendant uses non-Normal blend, otherwise
+  renders offscreen into transparent isolation; neutral groups keep fast path.
+  HTML frame export marks group/HTML-container non-normal blend as
+  `raster_fallback` (`blend_mode: approximate`) and group/container opacity<1
+  as `opacity: approximate`; precomp isolation unchanged. CPU+GPU parity tests/
+  docs/skills updated. Remaining M40 scope: HTML import subset gaps (`white-space`,
+  etc.) and special export improvements (adjustment/precomp/export limitations).
+
+- **M40 HTML/CSS import fidelity fixes (implemented, branch CI 51230997457):**
+  CSS `rotate()` is clockwise in y-down coordinates and `skewX()`/`skewY()`
+  parse/apply on correct axes; root `html` relative `font-size` resolves
+  against configured initial root while descendants' rem uses computed root;
+  relative positioning percentage insets resolve against nearest block-
+  container ancestor content box (definite height for vertical, else auto;
+  inline ancestors skipped); `line-height` percentages compute to fixed `Px`
+  and inherit as length while unitless numbers stay multipliers; `currentColor`
+  resolves against final cascaded color independent of declaration/specificity
+  order. Tests/docs/html-scenes skill updated.
 
 ## 11. Status and change policy
 

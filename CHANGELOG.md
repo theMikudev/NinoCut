@@ -130,6 +130,18 @@ may contain breaking changes.
 
 ### Fixed
 
+- **HTML/group compositing fidelity (M40, branch CI
+  51241019557/51244680426):** Group and HTML nodes with non-Normal
+  `blend_mode` and container/CSS element opacity now composite into one
+  isolated group and apply opacity/blend once to the flattened subtree (so
+  overlapping children under 0.5 opacity no longer become ~0.75); leaf HTML
+  paints at full opacity inside one group; CSS element `opacity<1` wraps its
+  decorations/text/descendants once. CPU and GPU only flatten neutral groups
+  (all descendants Normal blend) and otherwise render offscreen into the
+  group's transparent isolation buffer. HTML frame export marks approximate
+  group/container blend/opacity as `raster_fallback` parity metadata. CPU+GPU
+  parity and HTML tests, docs and skills updated.
+
 - **HTML/CSS import fidelity (M40, branch CI 51230997457):** CSS `rotate()`
   now rotates clockwise in y-down coordinates and `skewX()`/`skewY()` parse
   and shear on the correct axes; root `html` relative `font-size` no longer
