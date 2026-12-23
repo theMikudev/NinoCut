@@ -1531,7 +1531,11 @@ fn parse_line_height(components: &[Component], context: ResolveContext, property
         return Ok(PropertyValue::LineHeight(LineHeight::Number(value)));
     }
     if let Component::Percentage(fraction) = component {
-        return Ok(PropertyValue::LineHeight(LineHeight::Number(*fraction)));
+        // Percentages compute to a length against this element's font-size and
+        // descendants inherit that computed length, unlike unitless numbers.
+        return Ok(PropertyValue::LineHeight(LineHeight::Px(
+            fraction * context.font_size,
+        )));
     }
     let token = length_token(component)
         .ok_or_else(|| ValueError::unsupported(property, "unsupported line-height"))?;
@@ -2409,7 +2413,7 @@ fn parse_font_shorthand(
             } else if let Some(value) = number(component) {
                 line_height = Some(LineHeight::Number(value));
             } else if let Component::Percentage(fraction) = component {
-                line_height = Some(LineHeight::Number(*fraction));
+                line_height = Some(LineHeight::Px(fraction * context.font_size));
             } else if let Some(token) = length_token(component) {
                 line_height = Some(LineHeight::Px(resolve_absolute(token, context, property)?));
             } else {

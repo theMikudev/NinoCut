@@ -50,11 +50,17 @@
 //! * \`url()\` images, multiple background image layers (the \`background\`
 //!   shorthand supports one linear/radial gradient layer plus a final
 //!   background-color fallback layer), \`calc()\`, tables, floats,
-//!   \`position: sticky\`, pseudo-elements, \`:not\`/\`:is\`/\`:has\`, and
-//!   \`currentColor\` beyond the inherited color are unsupported and diagnosed.
+//!   \`position: sticky\`, pseudo-elements, and \`:not\`/\`:is\`/\`:has\` are
+//!   unsupported and diagnosed. \`currentColor\` resolves against the element's
+//!   final cascaded \`color\` for every supported color property.
 //! * Margin collapsing is not implemented. Percentage padding and margins
 //!   resolve against the containing block width; percentage heights only
 //!   resolve when the containing block height is definite.
+//! * Relative percentage insets resolve against the nearest block-container
+//!   ancestor's content box; vertical percentages behave as \`auto\` when that
+//!   containing block height is indefinite.
+//! * Percentage \`line-height\` computes to a pixel length against the element's
+//!   font size; unitless \`line-height\` remains an inherited multiplier.
 //! * Each text node is a single box whose fragments span lines; inline element
 //!   boxes are represented by one union box plus per-line fragments.
 //! * Grid \`auto-flow: column\` falls back to row flow with a diagnostic.

@@ -538,13 +538,16 @@ pub(crate) fn css_transform_affine(
             TransformOp::ScaleX(x) => Affine { m11: x, ..Affine::IDENTITY },
             TransformOp::ScaleY(y) => Affine { m22: y, ..Affine::IDENTITY },
             TransformOp::Rotate(degrees) => {
+                // CSS angles are clockwise in y-down screen coordinates, and
+                // Affine stores the column-vector matrix [m11 m21; m12 m22].
                 let radians = degrees.to_radians();
                 let (sin, cos) = radians.sin_cos();
-                Affine { m11: cos, m12: -sin, m21: sin, m22: cos, ..Affine::IDENTITY }
+                Affine { m11: cos, m12: sin, m21: -sin, m22: cos, ..Affine::IDENTITY }
             }
             TransformOp::Skew { x, y } => Affine {
-                m12: x.to_radians().tan(),
-                m21: y.to_radians().tan(),
+                // skewX shears x by y (m21); skewY shears y by x (m12).
+                m12: y.to_radians().tan(),
+                m21: x.to_radians().tan(),
                 ..Affine::IDENTITY
             },
         };
@@ -1037,3 +1040,82 @@ fn lock_cache(cache: &Mutex<HtmlCache>) -> MutexGuard<'_, HtmlCache> {
         Err(poisoned) => poisoned.into_inner(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ninocut_core::Vec2;
+    use ninocut_html::{CompileOptions, Size};
+
+    use super::css_transform_affine;
+
+    fn affine_for(css: &str, origin: Vec2) -> (ninocut_render::display::Affine, Vec2) {
+        let markup = format!(
+            "<div id=\"box\" style=\"position:absolute;left:30px;top:20px;width:100px;height:40px;{css}\"></div>"
+        );
+        let options = CompileOptions {
+            viewport: Size::new(200.0, 160.0),
+            ..CompileOptions::default()
+        };
+        let compilation = ninocut_html::compile(
+            &markup,
+            &["html, body { margin: 0; }"],
+            &options,
+        )
+        .expect("compile");
+        let node = compilation
+            .element_by_scene_id("html:box")
+            .expect("box element");
+        let style = compilation.style(node).expect("box style");
+        let layout_box = compilation.layout_box(node).expect("box layout");
+        let affine = css_transform_affine(Some(style), layout_box, origin);
+        (affine, origin)
+    }
+
+    fn assert_point(actual: Vec2, expected: Vec2) {
+        assert!(
+            (actual.x - expected.x).abs() < 0.05 && (actual.y - expected.y).abs() < 0.05,
+            "expected ({}, {}), got ({}, {})",
+            expected.x,
+            expected.y,
+            actual.x,
+            actual.y
+        );
+    }
+
+    #[test]
+    fn rotate_is_clockwise_in_y_down_screen_coordinates() {
+        // Box border box sits at (30, 20, 100, 40); with origin (10, 5) its
+        // center is (90, 45). The top-right corner (130, 20) in layout space
+        // becomes (140, 25) in layer space, relative (50, -20) to the center.
+        let origin = Vec2::new(10.0, 5.0);
+        let (affine, origin) = affine_for("transform: rotate(90deg);", origin);
+        let top_right = Vec2::new(origin.x + 130.0, origin.y + 20.0);
+        let center = Vec2::new(origin.x + 80.0, origin.y + 40.0);
+        let relative = Vec2::new(top_right.x - center.x, top_right.y - center.y);
+        assert_eq!(relative, Vec2::new(50.0, -20.0));
+        // Clockwise 90 degrees maps (dx, dy) -> (-dy, dx) -> (20, 50).
+        assert_point(affine.transform_point(top_right), Vec2::new(110.0, 95.0));
+    }
+
+    #[test]
+    fn skew_x_shears_x_and_skew_y_shears_y() {
+        let origin = Vec2::new(10.0, 5.0);
+        let top_right = Vec2::new(origin.x + 130.0, origin.y + 20.0);
+        let (skew_x, _) = affine_for("transform: skewX(45deg);", origin);
+        // Relative (50, -20): x' = 50 + tan(45) * -20 = 30, y' = -20.
+        assert_point(skew_x.transform_point(top_right), Vec2::new(120.0, 25.0));
+        let (skew_y, _) = affine_for("transform: skewY(45deg);", origin);
+        // Relative (50, -20): x' = 50, y' = -20 + tan(45) * 50 = 30.
+        assert_point(skew_y.transform_point(top_right), Vec2::new(140.0, 75.0));
+    }
+
+    #[test]
+    fn transform_list_composes_left_to_right_around_the_center() {
+        let origin = Vec2::new(10.0, 5.0);
+        let top_right = Vec2::new(origin.x + 130.0, origin.y + 20.0);
+        let (affine, _) = affine_for("transform: translate(10px, 0px) rotate(90deg);", origin);
+        // Rotate first: (50, -20) -> (20, 50); then translate x by 10.
+        assert_point(affine.transform_point(top_right), Vec2::new(120.0, 95.0));
+    }
+}
+

@@ -1116,3 +1116,252 @@ fn later_stylesheets_win_after_global_source_ordering() {
     assert_eq!(compilation.stylesheets[1].rules[0].source_order, 1);
     assert_eq!(compilation.stylesheets[2].rules[0].source_order, 2);
 }
+
+#[test]
+fn root_font_size_percentage_em_and_absolute_resolve_against_initial_root() {
+    let html = r#"<div id="rem"></div><div id="percent"></div><div id="em"></div><div id="abs"><span id="abs-rem"></span></div>"#;
+    let css = r#"
+        html { font-size: 150%; }
+        body { margin: 0; }
+        #rem { font-size: 1rem; }
+        #percent { font-size: 150%; }
+        #em { font-size: 2em; }
+        #abs { font-size: 20px; }
+        #abs-rem { font-size: 1rem; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    let html_node = compilation
+        .dom
+        .elements()
+        .find(|id| compilation.dom.node(*id).and_then(|node| node.local_name()) == Some("html"))
+        .expect("html root");
+    // 150% resolves once against the configured 16px initial root.
+    approx(compilation.style(html_node).expect("root style").font_size, 24.0);
+    approx(compilation.style(element(&compilation, "rem")).expect("style").font_size, 24.0);
+    approx(compilation.style(element(&compilation, "percent")).expect("style").font_size, 36.0);
+    approx(compilation.style(element(&compilation, "em")).expect("style").font_size, 48.0);
+    approx(compilation.style(element(&compilation, "abs")).expect("style").font_size, 20.0);
+    approx(
+        compilation.style(element(&compilation, "abs-rem")).expect("style").font_size,
+        24.0,
+    );
+
+    let em_root = compile(
+        "<div id=\"r\"></div>",
+        &["html { font-size: 2em } #r { width: 1rem }"],
+        &options(),
+    )
+    .expect("compile");
+    let em_html = em_root
+        .dom
+        .elements()
+        .find(|id| em_root.dom.node(*id).and_then(|node| node.local_name()) == Some("html"))
+        .expect("html root");
+    approx(em_root.style(em_html).expect("style").font_size, 32.0);
+    assert_eq!(
+        em_root.style(element(&em_root, "r")).expect("style").width.resolve(1.0),
+        Some(32.0)
+    );
+
+    let absolute_root = compile(
+        "<div id=\"r\"></div>",
+        &["html { font-size: 40px } #r { font-size: 1rem }"],
+        &options(),
+    )
+    .expect("compile");
+    let abs_html = absolute_root
+        .dom
+        .elements()
+        .find(|id| absolute_root.dom.node(*id).and_then(|node| node.local_name()) == Some("html"))
+        .expect("html root");
+    approx(absolute_root.style(abs_html).expect("style").font_size, 40.0);
+    approx(
+        absolute_root.style(element(&absolute_root, "r")).expect("style").font_size,
+        40.0,
+    );
+}
+
+#[test]
+fn line_height_percentage_computes_to_pixels_while_number_stays_a_multiplier() {
+    let html = r#"
+        <div id="pct"><span id="pct-child">x</span></div>
+        <div id="num"><span id="num-child">x</span></div>
+        <div id="short"><span id="short-child">x</span></div>
+        <div id="short-num"><span id="short-num-child">x</span></div>
+    "#;
+    let css = r#"
+        body { margin: 0; font-size: 20px; }
+        #pct { line-height: 150%; }
+        #pct-child { font-size: 40px; }
+        #num { line-height: 1.5; }
+        #num-child { font-size: 40px; }
+        #short { font: 20px/150% sans-serif; }
+        #short-child { font-size: 40px; }
+        #short-num { font: 20px/1.5 sans-serif; }
+        #short-num-child { font-size: 40px; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    let pct = compilation.style(element(&compilation, "pct")).expect("style");
+    assert!(
+        matches!(pct.line_height, ninocut_html::LineHeight::Px(value) if (value - 30.0).abs() < 0.05),
+        "expected computed 30px line-height, got {:?}",
+        pct.line_height
+    );
+    approx(pct.text_style().line_height, 30.0);
+    let pct_child = compilation
+        .style(element(&compilation, "pct-child"))
+        .expect("style");
+    assert!(
+        matches!(pct_child.line_height, ninocut_html::LineHeight::Px(value) if (value - 30.0).abs() < 0.05),
+        "percentage line-height must inherit as its computed length, got {:?}",
+        pct_child.line_height
+    );
+    approx(pct_child.text_style().line_height, 30.0);
+
+    let num = compilation.style(element(&compilation, "num")).expect("style");
+    assert!(matches!(num.line_height, ninocut_html::LineHeight::Number(value) if (value - 1.5).abs() < 0.05));
+    let num_child = compilation
+        .style(element(&compilation, "num-child"))
+        .expect("style");
+    assert!(matches!(num_child.line_height, ninocut_html::LineHeight::Number(value) if (value - 1.5).abs() < 0.05));
+    approx(num_child.text_style().line_height, 60.0);
+
+    let short = compilation.style(element(&compilation, "short")).expect("style");
+    assert!(
+        matches!(short.line_height, ninocut_html::LineHeight::Px(value) if (value - 30.0).abs() < 0.05),
+        "font shorthand percentage line-height must compute to pixels, got {:?}",
+        short.line_height
+    );
+    let short_child = compilation
+        .style(element(&compilation, "short-child"))
+        .expect("style");
+    approx(short_child.text_style().line_height, 30.0);
+
+    let short_num_child = compilation
+        .style(element(&compilation, "short-num-child"))
+        .expect("style");
+    approx(short_num_child.text_style().line_height, 60.0);
+}
+
+#[test]
+fn current_color_resolves_against_final_cascaded_color() {
+    let html = r#"
+        <div id="same"></div>
+        <div id="spec" class="spec"></div>
+        <div id="low" class="low"></div>
+        <div id="inline" style="background-color: currentColor; color: rgb(171, 205, 239); border: 3px solid currentColor"></div>
+        <div id="custom"></div>
+        <div id="grad"></div>
+        <div id="parent" style="color: rgb(0, 255, 0)">
+            <span id="inh" style="background-color: currentColor"></span>
+            <span id="over" style="color: rgb(0, 0, 255); background-color: currentColor; border-color: currentColor"></span>
+            <span id="self" style="color: currentColor"></span>
+            <span id="self-bg" style="background-color: currentColor; color: currentColor"></span>
+        </div>
+    "#;
+    let css = r#"
+        #same { background-color: currentColor; color: rgb(255, 0, 0); border-color: currentColor; box-shadow: 0 1px 2px currentColor; border-style: solid; border-width: 1px; }
+        #spec { background-color: currentColor; color: rgb(255, 0, 0); }
+        .spec { color: rgb(0, 128, 0); }
+        #low { background-color: currentColor; }
+        .low { color: rgb(0, 128, 0); }
+        #custom { --c: rgb(18, 52, 86); background-color: currentColor; color: var(--c); border-color: currentColor; }
+        #grad { color: rgb(255, 0, 0); background-image: linear-gradient(currentColor, rgb(0, 255, 0)); }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    let same = compilation.style(element(&compilation, "same")).expect("style");
+    assert_eq!(same.background_color.to_srgba8(), [255, 0, 0, 255]);
+    assert_eq!(same.border_color.top.to_srgba8(), [255, 0, 0, 255]);
+    assert_eq!(same.box_shadows[0].color.to_srgba8(), [255, 0, 0, 255]);
+
+    let spec = compilation.style(element(&compilation, "spec")).expect("style");
+    assert_eq!(spec.color.to_srgba8(), [255, 0, 0, 255]);
+    assert_eq!(spec.background_color.to_srgba8(), [255, 0, 0, 255]);
+
+    let low = compilation.style(element(&compilation, "low")).expect("style");
+    assert_eq!(low.color.to_srgba8(), [0, 128, 0, 255]);
+    assert_eq!(low.background_color.to_srgba8(), [0, 128, 0, 255]);
+
+    let inline = compilation.style(element(&compilation, "inline")).expect("style");
+    assert_eq!(inline.background_color.to_srgba8(), [171, 205, 239, 255]);
+    assert_eq!(inline.border_color.top.to_srgba8(), [171, 205, 239, 255]);
+
+    let custom = compilation.style(element(&compilation, "custom")).expect("style");
+    assert_eq!(custom.color.to_srgba8(), [18, 52, 86, 255]);
+    assert_eq!(custom.background_color.to_srgba8(), [18, 52, 86, 255]);
+    assert_eq!(custom.border_color.top.to_srgba8(), [18, 52, 86, 255]);
+
+    let grad = compilation.style(element(&compilation, "grad")).expect("style");
+    match &grad.background_image {
+        ninocut_html::BackgroundImage::LinearGradient(linear) => {
+            assert_eq!(linear.stops[0].color.to_srgba8(), [255, 0, 0, 255]);
+        }
+        other => panic!("unexpected background image: {other:?}"),
+    }
+
+    let inh = compilation.style(element(&compilation, "inh")).expect("style");
+    assert_eq!(inh.background_color.to_srgba8(), [0, 255, 0, 255]);
+    let over = compilation.style(element(&compilation, "over")).expect("style");
+    assert_eq!(over.background_color.to_srgba8(), [0, 0, 255, 255]);
+    assert_eq!(over.border_color.top.to_srgba8(), [0, 0, 255, 255]);
+    let self_color = compilation.style(element(&compilation, "self")).expect("style");
+    assert_eq!(self_color.color.to_srgba8(), [0, 255, 0, 255]);
+    let self_bg = compilation.style(element(&compilation, "self-bg")).expect("style");
+    assert_eq!(self_bg.color.to_srgba8(), [0, 255, 0, 255]);
+    assert_eq!(self_bg.background_color.to_srgba8(), [0, 255, 0, 255]);
+
+    let bad = compile(
+        "<div id=\"bad\"></div>",
+        &["#bad { color: oklch(1 0 0); background-color: currentColor; }"],
+        &options(),
+    )
+    .expect("compile");
+    assert!(bad.diagnostics.contains_code(DiagnosticCode::UnsupportedValue));
+    let bad_style = bad.style(element(&bad, "bad")).expect("style");
+    assert_eq!(bad_style.background_color.to_srgba8(), [0, 0, 0, 255]);
+}
+
+#[test]
+fn relative_percentage_insets_resolve_against_containing_block() {
+    let html = r#"
+        <div id="parent"><div id="child"></div></div>
+        <div id="wide"><div id="wide-child"></div></div>
+        <div id="height-parent"><div id="height-child"></div><div id="bottom-child"></div></div>
+        <div id="indef"><div id="indef-child"></div></div>
+    "#;
+    let css = r#"
+        html, body { margin: 0; }
+        #parent { width: 200px; height: 100px; }
+        #child { position: relative; left: 50%; top: 10%; width: 20px; height: 20px; }
+        #wide { width: 600px; height: 100px; }
+        #wide-child { position: relative; left: 10%; width: 20px; height: 20px; }
+        #height-parent { width: 200px; height: 120px; }
+        #height-child { position: relative; top: 25%; width: 20px; height: 20px; }
+        #bottom-child { position: relative; right: 10%; bottom: 10%; width: 20px; height: 20px; }
+        #indef { width: 200px; }
+        #indef-child { position: relative; top: 50%; left: 10%; width: 20px; height: 20px; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    let parent = layout_box(&compilation, "parent");
+    let child = layout_box(&compilation, "child");
+    approx(child.content.x - parent.content.x, 100.0);
+    approx(child.content.y - parent.content.y, 10.0);
+
+    let wide = layout_box(&compilation, "wide");
+    let wide_child = layout_box(&compilation, "wide-child");
+    approx(wide_child.content.x - wide.content.x, 60.0);
+
+    let height_parent = layout_box(&compilation, "height-parent");
+    let height_child = layout_box(&compilation, "height-child");
+    approx(height_child.content.y - height_parent.content.y, 30.0);
+    let bottom_child = layout_box(&compilation, "bottom-child");
+    approx(bottom_child.content.x - height_parent.content.x, -20.0);
+    // bottom-child starts after height-child at y=20, then shifts up by 12.
+    approx(bottom_child.content.y - height_parent.content.y, 8.0);
+
+    let indef = layout_box(&compilation, "indef");
+    let indef_child = layout_box(&compilation, "indef-child");
+    approx(indef_child.content.x - indef.content.x, 20.0);
+    approx(indef_child.content.y - indef.content.y, 0.0);
+}
+

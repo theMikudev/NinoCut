@@ -244,6 +244,16 @@ fn resolve(dimension: Dimension, base: f32) -> Option<f32> {
     }
 }
 
+/// Resolve an inset against an optional containing-block base. Percentage
+/// vertical insets need a definite base; otherwise they behave as auto.
+fn resolve_inset(dimension: Dimension, base: Option<f32>) -> Option<f32> {
+    match dimension {
+        Dimension::Px(value) => Some(value),
+        Dimension::Percent(fraction) => base.map(|base| base * fraction),
+        Dimension::Auto | Dimension::None => None,
+    }
+}
+
 fn clamp_dimension(value: f32, min: Dimension, max: Dimension, base: f32) -> f32 {
     let min = resolve(min, base).unwrap_or(0.0).max(0.0);
     let max = resolve(max, base).unwrap_or(f32::INFINITY).max(min);
@@ -378,6 +388,7 @@ struct Engine<'a> {
     inline_boxes: BTreeSet<BoxId>,
     absolute_queue: Vec<BoxId>,
     static_positions: BTreeMap<BoxId, (f32, f32)>,
+    definite_heights: Vec<bool>,
     diagnostics: Diagnostics,
 }
 
@@ -518,6 +529,18 @@ impl<'a> Engine<'a> {
         }
 
         let definite_height = height_specified.is_some() || hint.height.is_some();
+        // Track whether this box's height is definite for percentage vertical
+        // insets of relatively positioned descendants. A percentage height is
+        // only definite when the available containing-block height is known.
+        let used_height_definite = hint.height.is_some()
+            || match style.height {
+                Dimension::Px(_) => true,
+                Dimension::Percent(_) => available_height.is_some(),
+                Dimension::Auto | Dimension::None => false,
+            };
+        if let Some(entry) = self.definite_heights.get_mut(id.index()) {
+            *entry = used_height_definite;
+        }
         let inner_available_height = if definite_height {
             Some(content_height)
         } else {
@@ -1533,6 +1556,52 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Containing block for a relatively positioned box: the content box of
+    /// the nearest block-container ancestor, or the viewport for the root.
+    /// Height is only definite when that ancestor has a definite height.
+    fn relative_containing_block(&self, id: BoxId) -> (f32, Option<f32>) {
+        let Some(layout_box) = self.boxes.get(id.index()) else {
+            return (self.viewport.width, Some(self.viewport.height));
+        };
+        for ancestor in self.dom.ancestors(layout_box.dom) {
+            if !self.dom.is_element(ancestor) {
+                continue;
+            }
+            let Some(ancestor_box_id) = self
+                .box_for_node
+                .get(ancestor.index())
+                .copied()
+                .flatten()
+            else {
+                continue;
+            };
+            let Some(ancestor_box) = self.boxes.get(ancestor_box_id.index()) else {
+                continue;
+            };
+            let ancestor_style = self
+                .styles
+                .get(ancestor.index())
+                .and_then(Option::as_ref);
+            if ancestor_style.is_some_and(|style| {
+                matches!(style.display, Display::Inline | Display::None)
+            }) {
+                continue;
+            }
+            let height = if self
+                .definite_heights
+                .get(ancestor_box_id.index())
+                .copied()
+                .unwrap_or(false)
+            {
+                Some(ancestor_box.content.height)
+            } else {
+                None
+            };
+            return (ancestor_box.content.width, height);
+        }
+        (self.viewport.width, Some(self.viewport.height))
+    }
+
     fn apply_relative_offsets(&mut self) {
         for index in 0..self.boxes.len() {
             let id = BoxId::new(index);
@@ -1540,10 +1609,11 @@ impl<'a> Engine<'a> {
             if !matches!(style.position, Position::Relative) {
                 continue;
             }
-            let right = resolve(style.inset_right, self.viewport.width);
-            let left = resolve(style.inset_left, self.viewport.width);
-            let bottom = resolve(style.inset_bottom, self.viewport.height);
-            let top = resolve(style.inset_top, self.viewport.height);
+            let (block_width, block_height) = self.relative_containing_block(id);
+            let right = resolve_inset(style.inset_right, Some(block_width));
+            let left = resolve_inset(style.inset_left, Some(block_width));
+            let bottom = resolve_inset(style.inset_bottom, block_height);
+            let top = resolve_inset(style.inset_top, block_height);
             let dx = left.unwrap_or_else(|| right.map_or(0.0, |value| -value));
             let dy = top.unwrap_or_else(|| bottom.map_or(0.0, |value| -value));
             if dx != 0.0 || dy != 0.0 {
@@ -2480,6 +2550,7 @@ pub(crate) fn layout_document(
     diagnostics: &mut Diagnostics,
 ) -> LayoutTree {
     let (boxes, box_for_node, root) = build_box_tree(dom, styles, diagnostics);
+    let definite_heights = vec![false; boxes.len()];
     let mut engine = Engine {
         dom,
         styles,
@@ -2491,6 +2562,7 @@ pub(crate) fn layout_document(
         inline_boxes: BTreeSet::new(),
         absolute_queue: Vec::new(),
         static_positions: BTreeMap::new(),
+        definite_heights,
         diagnostics: Diagnostics::default(),
     };
     engine.layout_root();

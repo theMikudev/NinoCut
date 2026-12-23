@@ -81,10 +81,22 @@ ninocut node update html-card --markup-file scene.html --size 640,360 --session-
 
 Supported subset: HTML parsing; type/class/id/attribute selectors,
 combinators, basic pseudo-classes; cascade, specificity, inheritance,
-`!important`, variables; block/inline/flex/grid/absolute layout; colors,
+`!important`, variables; block/inline/flex/grid/absolute/relative layout; colors,
 backgrounds, typography, radius, opacity, overflow; linear/radial
 backgrounds, box/text shadows, and CSS transforms painted around the element
 center. Text is shaped and rasterized natively.
+
+CSS fidelity details: transforms use CSS axes in y-down screen coordinates
+(`rotate()` is clockwise, `skewX()` shears x by y, `skewY()` shears y by x) and
+compose left-to-right around the element center. Relative `left`/`right`
+percentages resolve against the containing block content width; `top`/`bottom`
+percentages resolve against its content height only when that height is
+definite (otherwise they behave as `auto`, i.e. no vertical offset). Percentage
+`line-height` (including in the `font` shorthand) computes to a pixel length
+against the element font-size and inherits as that length, while unitless
+`line-height` inherits as a multiplier. `currentColor` resolves against the
+element's final cascaded `color`, independent of declaration or specificity
+order, including `color: currentColor` resolving to the inherited color.
 
 HTML fragments are parsed without requiring `<!doctype html>`; valid markup
 fragments emit no `html_malformed_html` diagnostic (genuinely malformed markup

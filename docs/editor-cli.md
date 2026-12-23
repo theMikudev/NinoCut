@@ -668,7 +668,14 @@ pivot:
   `--source-out`/`--source-out-frame` / `--clear-source-out`, `--speed`,
   `--volume`, `--looped BOOL`.
 - **html**: `--markup HTML` or `--markup-file FILE`, `--size W,H`. Files are
-  regular UTF-8 files up to 4 MiB inside the active session folder.
+  regular UTF-8 files up to 4 MiB inside the active session folder. CSS import
+  uses CSS transform axes in y-down coordinates (clockwise `rotate()`,
+  `skewX()` shears x and `skewY()` shears y) around the element center;
+  relative percentage insets resolve against the containing block content box
+  (vertical percentages behave as `auto` when its height is indefinite);
+  percentage `line-height` computes to an inherited pixel length while unitless
+  values stay multipliers; `currentColor` resolves against the final cascaded
+  `color`. See the `html-scenes` skill.
 - **mesh3d**: `--asset ID`, optional `--size W,H` / `--clear-size`.
 - **path**: `--commands JSON` or `--commands-file FILE`, `--closed BOOL`,
   `--fill-rule RULE`. Commands are a non-empty JSON array of

@@ -524,13 +524,13 @@ fn compute_with_root(
     dom: &Dom,
     flat: &[FlatRule<'_>],
     inline: &[Option<ParsedDeclarations>],
-    root_font_size: f32,
-    root_rem_reference: f32,
+    initial_root_font_size: f32,
+    descendant_rem_reference: f32,
     states: &ResolvedStates,
     diagnostics: &mut Diagnostics,
 ) -> Vec<Option<ComputedStyle>> {
     let mut styles: Vec<Option<ComputedStyle>> = vec![None; dom.nodes().len()];
-    let root_parent_font = root_font_size;
+    let root_parent_font = initial_root_font_size;
     for element in dom.elements() {
         let node = match dom.node(element) {
             Some(node) => node,
@@ -553,9 +553,9 @@ fn compute_with_root(
             parent_style.font_size
         };
         let rem_reference = if is_root_element {
-            root_rem_reference
+            initial_root_font_size
         } else {
-            root_font_size
+            descendant_rem_reference
         };
         let mut style = ComputedStyle::inherited_from(&parent_style);
         apply_ua_defaults(&mut style, tag, parent_font_size);
@@ -622,6 +622,33 @@ fn compute_with_root(
 
         let font_size = style.font_size.max(0.1);
         apply_ua_font_margins(&mut style, tag);
+        // currentColor always resolves against the element's final cascaded
+        // color, not whichever color declaration was applied so far. Resolve
+        // the color property first; a currentColor color value itself refers
+        // to the inherited parent color.
+        let mut final_color = parent_style.color;
+        for item in &matched {
+            let declaration = item.declaration;
+            if declaration.property != "color" {
+                continue;
+            }
+            let mut errors = Vec::new();
+            let components = crate::css::syntax::components(&declaration.value);
+            let components =
+                values::substitute_variables(&components, &custom_properties, 0, &mut errors);
+            let context = ResolveContext {
+                font_size,
+                parent_font_size,
+                root_font_size: rem_reference,
+                current_color: parent_style.color,
+            };
+            if let Ok(PropertyValue::Color(color)) =
+                parse_property(PropertyId::Color, &components, context)
+            {
+                final_color = color;
+            }
+        }
+        style.color = final_color;
         let mut pending = PendingAnimation::default();
         for item in &matched {
             let declaration = item.declaration;
@@ -649,7 +676,11 @@ fn compute_with_root(
                 font_size,
                 parent_font_size,
                 root_font_size: rem_reference,
-                current_color: style.color,
+                current_color: if declaration.property == "color" {
+                    parent_style.color
+                } else {
+                    final_color
+                },
             };
             let property = crate::css::values::PropertyId::from_name(&declaration.property);
             let shorthand = crate::css::values::shorthand(&declaration.property);
@@ -727,8 +758,10 @@ pub(crate) fn compute_styles(
             }
         }
     }
-    // First pass uses the configured root font size; the second pass uses the
-    // root element's computed font size so rem units are correct everywhere.
+    // The root element's font-size always resolves against the configured
+    // initial root font size. If that produces a different used root size,
+    // descendants' rem units must resolve against the used root size, so run a
+    // second pass with the same root basis but the computed rem reference.
     let mut scratch = Diagnostics::default();
     let first = compute_with_root(
         dom,
@@ -749,22 +782,17 @@ pub(crate) fn compute_styles(
         .and_then(|id| first.get(id.index()).cloned().flatten())
         .map_or(root_font_size, |style| style.font_size);
     if (actual_root - root_font_size).abs() < f32::EPSILON {
-        compute_with_root(
-            dom,
-            &flat,
-            &inline,
-            root_font_size,
-            root_font_size,
-            states,
-            diagnostics,
-        )
+        for diagnostic in scratch.iter() {
+            diagnostics.push(diagnostic.clone());
+        }
+        first
     } else {
         compute_with_root(
             dom,
             &flat,
             &inline,
-            actual_root,
             root_font_size,
+            actual_root,
             states,
             diagnostics,
         )
