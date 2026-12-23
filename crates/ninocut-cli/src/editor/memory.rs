@@ -116,6 +116,7 @@ pub(crate) enum MemoryFile {
         revision: String,
         size_bytes: u64,
         memory: AgentMemory,
+        raw_bytes: Vec<u8>,
     },
 }
 
@@ -180,6 +181,13 @@ impl MemoryFile {
             Self::Invalid { size_bytes, .. } => *size_bytes,
             Self::Valid { size_bytes, .. } => Some(*size_bytes),
             Self::Absent { .. } => None,
+        }
+    }
+
+    pub(crate) fn raw_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Valid { raw_bytes, .. } => Some(raw_bytes.as_slice()),
+            Self::Absent { .. } | Self::Invalid { .. } => None,
         }
     }
 }
@@ -466,6 +474,7 @@ pub(crate) fn load_for_project(project_file: &Path) -> MemoryFile {
             revision,
             size_bytes,
             memory,
+            raw_bytes: bytes,
         },
         _ => MemoryFile::Invalid {
             path: location.path,

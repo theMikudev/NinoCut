@@ -3,6 +3,7 @@
 pub mod animation;
 pub mod asset;
 pub mod audio;
+pub mod collect;
 pub mod common;
 pub mod context;
 pub mod doctor;

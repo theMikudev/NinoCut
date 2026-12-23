@@ -323,7 +323,7 @@ fn copy_atomically(source: &Path, destination: &Path) -> Result<(), ErrorInfo> {
     result
 }
 
-fn asset_references(project: &ninocut_engine::Project, asset: &AssetId) -> Vec<serde_json::Value> {
+pub(crate) fn asset_references(project: &ninocut_engine::Project, asset: &AssetId) -> Vec<serde_json::Value> {
     let mut references = Vec::new();
     for reference in project.scene.asset_references() {
         if &reference.asset == asset {

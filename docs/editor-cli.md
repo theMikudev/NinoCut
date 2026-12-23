@@ -1450,6 +1450,46 @@ linear `{r,g,b,a}`):
   Diagnostics are static validation/preflight only (still images/models are
   decoded for validation; video/audio media are not decoded); render-time
   warnings and effects require rendering/inspection.
+- `project collect --output FILE [--project FILE]` — collect the project,
+  referenced media, used user fonts, installed referenced plugin payloads, and
+  valid project memory into a deterministic self-contained `.ncpkg` ZIP
+  archive (manifest schema `ninocut.project-package/v1`, format
+  `ninocut.ncpkg/v1`, output must stay inside the active session folder and
+  use the `.ncpkg` extension). The archive contains the exact original
+  `project.json` bytes (raw SHA-256 and scene hash recorded in the manifest),
+  only media assets referenced by scene nodes/precomps or timeline clips under
+  `assets/` (unused mappings are skipped and reported, never bundled), used
+  user font files under `fonts/<filename>`, `plugins/<id>/marketplace.json` and
+  `plugins/<id>/plugin.wasm` for installed referenced plugins, valid
+  `.ninocut/agent.json` under `metadata/agent.json`, and `manifest.json`
+  (sorted `entries` with path/sha256/size/kind excluding `manifest.json`,
+  project summary/resolution/fps/duration, dependencies, asset/font/plugin/
+  memory sections, `skipped`, `unresolved`, `limits`, `capabilities`). Missing
+  referenced assets or missing asset mappings fail typed `not_found` without
+  writing output; symlinked/escaping asset, user-font, plugin, memory, or
+  output paths fail typed `invalid_state`; malformed/missing projects fail
+  typed `invalid_argument`/`not_found`; invalid/oversized memory fails typed.
+  Missing referenced fonts/plugins are recorded honestly in `unresolved` and
+  reported (collection still succeeds); disabled plugins are recorded with
+  status `disabled`. System, bundled, generic, and `NINOCUT_FONTS` override
+  font files are never bundled (only user fonts from `NINOCUT_USER_FONTS` /
+  user font directory that are used by the project); installed referenced
+  plugin binaries are bundled by default, missing plugin binaries cannot be.
+  Deterministic output: sorted entries, fixed 1980-01-01 ZIP timestamps,
+  fixed compression methods/permissions, no absolute paths/timestamps/
+  signatures/encryption; repeated identical inputs produce identical bytes.
+  Bounds: max 1024 entries (including manifest.json), 256 MiB per file,
+  512 MiB total payload, 512-byte entry path / 128-byte path segment, project
+  JSON 64 MiB, memory 256 KiB, user font 64 MiB, plugin wasm 16 MiB. Limits
+  are reported in `limits` and honest capability gaps in `capabilities`: this
+  is collect-only — no restore/import/hydration command exists yet; plugin
+  binaries are only included when installed locally; no system/bundled font
+  bundling; no signatures, encryption, or timestamps. Existing regular output
+  files are atomically replaced via a unique `create_new` temporary file,
+  fsync, exact-byte readback, and rename; errors leave no partial output or
+  temporary file. Result schema `ninocut.project-package/v1`; human-readable
+  output without `--json`, exactly one `ninocut.cli/v1` envelope with `--json`
+  and empty stderr in JSON mode.
 - `project doctor [--project FILE] [--apply-safe]` — static project
   doctor (`schema: "ninocut.project.doctor/v1"`, read-only unless
   `--apply-safe` is passed). Returns `mode` (`read_only` | `apply_safe`),

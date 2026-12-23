@@ -2046,8 +2046,26 @@ WebP outputs are silent.
   `--clear-metadata`), `project validate`, `project doctor [--apply-safe]`,
   `project memory show [--project FILE]`,
   `project memory set --file FILE [--project FILE]`,
-  `project save`, `project state` (forced HTML states),
-  `project materialize-html`, `project import-otio FILE`.
+  `project collect --output FILE [--project FILE]`, `project save`,
+  `project state` (forced HTML states), `project materialize-html`,
+  `project import-otio FILE`.
+  `project collect --session-id <ID> --output <FILE>.ncpkg [--project FILE] --json`
+  builds a deterministic self-contained `.ncpkg` ZIP (manifest schema
+  `ninocut.project-package/v1`, format `ninocut.ncpkg/v1`) with exact
+  `project.json` bytes, only referenced assets under `assets/` (unused skipped),
+  used user fonts under `fonts/` (system/bundled/generic/`NINOCUT_FONTS` fonts
+  recorded but never bundled), installed referenced plugins under
+  `plugins/<id>/{marketplace.json,plugin.wasm}` (missing plugins recorded in
+  `unresolved`, collection succeeds; disabled status recorded), valid
+  `.ninocut/agent.json` under `metadata/agent.json`, and sorted `manifest.json`
+  entries/hashes/limits/capabilities. Missing referenced assets/mappings fail
+  typed `not_found`; symlinked/escaping inputs or outputs and bad memory fail
+  typed `invalid_state`/`invalid_argument`; output must stay in the session
+  folder and end in `.ncpkg`; atomic unique temp + readback replace, errors
+  leave no partial output. Deterministic bytes (fixed 1980 ZIP timestamps, no
+  absolute paths/timestamps/signatures/encryption), bounds 1024 entries /
+  256 MiB per file / 512 MiB total; collect-only — no restore/import command
+  yet. See `docs/editor-cli.md`.
   Project memory is advisory persistent local configuration at
   `<project folder>/.ninocut/agent.json` (schema `ninocut.agent/v1`): bounded
   closed fields `style`, `target`, `resolution {width,height}` (1..=65535),
@@ -2650,7 +2668,7 @@ spaces (for example `project.validate` is `ninocut project validate`).
 - Sessions: `session.start`, `session.list`, `session.show`, `session.update`,
   `session.stop`.
 - Project: `project.create`, `project.open`, `project.close`, `project.info`,
-  `project.context`, `project.doctor`, `project.memory.show`, `project.memory.set`, `project.update`, `project.validate`, `project.save`, `project.patch.apply`, `project.add-node`,
+  `project.collect`, `project.context`, `project.doctor`, `project.memory.show`, `project.memory.set`, `project.update`, `project.validate`, `project.save`, `project.patch.apply`, `project.add-node`,
   `project.add-preset`, `project.import-otio`, `project.materialize-html`,
   `project.state`, `project.export-html`, `project.run-script` (stub).
 - Precomps: `precomp.create`, `precomp.update`, `precomp.remove`,

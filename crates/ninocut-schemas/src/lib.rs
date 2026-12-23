@@ -102,6 +102,9 @@ pub const WORKFLOW_SCHEMA: &str =
 /// Raw JSON text of the ninocut.workflow.checkpoint/v1 run checkpoint schema.
 pub const WORKFLOW_CHECKPOINT_SCHEMA: &str =
     include_str!("../../../schemas/workflow-checkpoint.schema.json");
+/// Raw JSON text of the ninocut.project-package/v1 .ncpkg manifest schema.
+pub const PROJECT_PACKAGE_SCHEMA: &str =
+    include_str!("../../../schemas/project-package.schema.json");
 
 /// One embedded schema document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,6 +264,13 @@ pub const ALL_SCHEMAS: &[SchemaDocument] = &[
         id: "ninocut.workflow.checkpoint/v1",
         title: "NinoCut agent workflow checkpoint",
         json: WORKFLOW_CHECKPOINT_SCHEMA,
+    },
+    SchemaDocument {
+        name: "project-package",
+        file: "project-package.schema.json",
+        id: "ninocut.project-package/v1",
+        title: "NinoCut project package manifest (.ncpkg)",
+        json: PROJECT_PACKAGE_SCHEMA,
     },
 ];
 

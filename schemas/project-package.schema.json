@@ -1,0 +1,383 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ninocut.project-package/v1",
+  "title": "NinoCut project package manifest (.ncpkg)",
+  "description": "Deterministic manifest.json embedded in a ninocut project collect .ncpkg ZIP archive. Entries lists every archive entry except manifest.json itself, sorted by path. No timestamps, signatures, encryption, or network metadata are included.",
+  "type": "object",
+  "required": [
+    "schema",
+    "format",
+    "artifact",
+    "archive",
+    "created_by",
+    "project",
+    "dependencies",
+    "assets",
+    "fonts",
+    "plugins",
+    "memory",
+    "entries",
+    "skipped",
+    "unresolved",
+    "limits",
+    "capabilities"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "nullableString": {
+      "type": ["string", "null"]
+    },
+    "note": {
+      "type": "object",
+      "required": ["kind", "id", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "type": "string", "minLength": 1 },
+        "id": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    }
+  },
+  "properties": {
+    "schema": { "const": "ninocut.project-package/v1" },
+    "format": { "const": "ninocut.ncpkg/v1" },
+    "artifact": { "const": "ncpkg" },
+    "archive": { "const": "zip" },
+    "created_by": {
+      "type": "object",
+      "required": ["name", "version"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "const": "NinoCut" },
+        "version": { "type": "string", "minLength": 1 }
+      }
+    },
+    "project": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "resolution",
+        "fps",
+        "fps_text",
+        "duration",
+        "scene_hash",
+        "project_sha256",
+        "project_size_bytes",
+        "project_entry"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "name": { "type": "string", "minLength": 1 },
+        "resolution": {
+          "type": "object",
+          "required": ["width", "height"],
+          "additionalProperties": false,
+          "properties": {
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        "fps": {
+          "type": "object",
+          "required": ["numerator", "denominator"],
+          "additionalProperties": false,
+          "properties": {
+            "numerator": { "type": "integer", "minimum": 1 },
+            "denominator": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "fps_text": { "type": "string", "minLength": 1 },
+        "duration": {
+          "type": "object",
+          "required": ["frames", "seconds", "time", "frame_rate", "source"],
+          "additionalProperties": false,
+          "properties": {
+            "frames": { "type": "integer", "minimum": 0 },
+            "seconds": { "type": "number", "minimum": 0 },
+            "time": {
+              "type": "object",
+              "required": ["numerator", "denominator"],
+              "additionalProperties": false,
+              "properties": {
+                "numerator": { "type": "integer" },
+                "denominator": { "type": "integer", "minimum": 1 }
+              }
+            },
+            "frame_rate": {
+              "type": "object",
+              "required": ["numerator", "denominator"],
+              "additionalProperties": false,
+              "properties": {
+                "numerator": { "type": "integer", "minimum": 1 },
+                "denominator": { "type": "integer", "minimum": 1 }
+              }
+            },
+            "source": { "enum": ["timeline", "animation", "none"] }
+          }
+        },
+        "scene_hash": { "$ref": "#/$defs/sha256" },
+        "project_sha256": { "$ref": "#/$defs/sha256" },
+        "project_size_bytes": { "type": "integer", "minimum": 0 },
+        "project_entry": { "const": "project.json" }
+      }
+    },
+    "dependencies": {
+      "type": "object",
+      "required": ["assets", "fonts", "plugins", "memory"],
+      "additionalProperties": false,
+      "properties": {
+        "assets": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+        "fonts": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+        "plugins": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+        "memory": { "type": "boolean" }
+      }
+    },
+    "assets": {
+      "type": "object",
+      "required": ["count", "files", "items"],
+      "additionalProperties": false,
+      "properties": {
+        "count": { "type": "integer", "minimum": 0 },
+        "files": { "type": "integer", "minimum": 0 },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "path", "archive_path", "kind", "sha256", "size", "references"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "path": { "type": "string", "minLength": 1 },
+              "archive_path": { "type": "string", "minLength": 1 },
+              "kind": { "type": "string", "minLength": 1 },
+              "sha256": { "$ref": "#/$defs/sha256" },
+              "size": { "type": "integer", "minimum": 0 },
+              "references": { "type": "array", "items": { "type": "object" } }
+            }
+          }
+        }
+      }
+    },
+    "fonts": {
+      "type": "object",
+      "required": ["status", "used_count", "items", "bundled_files", "unresolved"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "type": "object",
+          "required": ["loaded", "source", "face_count", "family_count", "error"],
+          "additionalProperties": false,
+          "properties": {
+            "loaded": { "type": "boolean" },
+            "source": { "$ref": "#/$defs/nullableString" },
+            "face_count": { "type": "integer", "minimum": 0 },
+            "family_count": { "type": "integer", "minimum": 0 },
+            "error": { "$ref": "#/$defs/nullableString" }
+          }
+        },
+        "used_count": { "type": "integer", "minimum": 0 },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["family", "available", "source", "archive_paths", "references"],
+            "additionalProperties": false,
+            "properties": {
+              "family": { "type": "string", "minLength": 1 },
+              "available": { "type": ["boolean", "null"] },
+              "source": { "type": "string", "minLength": 1 },
+              "archive_paths": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+              "references": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["node", "precomp", "kind"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "node": { "type": "string", "minLength": 1 },
+                    "precomp": { "$ref": "#/$defs/nullableString" },
+                    "kind": { "enum": ["text", "html"] }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "bundled_files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["archive_path", "filename", "sha256", "size", "families"],
+            "additionalProperties": false,
+            "properties": {
+              "archive_path": { "type": "string", "minLength": 1 },
+              "filename": { "type": "string", "minLength": 1 },
+              "sha256": { "$ref": "#/$defs/sha256" },
+              "size": { "type": "integer", "minimum": 0 },
+              "families": { "type": "array", "uniqueItems": true, "items": { "type": "string" } }
+            }
+          }
+        },
+        "unresolved": { "type": "array", "uniqueItems": true, "items": { "type": "string" } }
+      }
+    },
+    "plugins": {
+      "type": "object",
+      "required": ["used_count", "included_count", "items", "unresolved"],
+      "additionalProperties": false,
+      "properties": {
+        "used_count": { "type": "integer", "minimum": 0 },
+        "included_count": { "type": "integer", "minimum": 0 },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "installed",
+              "enabled",
+              "status",
+              "version",
+              "plugin_schema",
+              "effect_name",
+              "effect_media",
+              "manifest_archive_path",
+              "manifest_sha256",
+              "manifest_size",
+              "wasm_archive_path",
+              "wasm_sha256",
+              "wasm_size",
+              "references"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "installed": { "type": "boolean" },
+              "enabled": { "type": ["boolean", "null"] },
+              "status": { "enum": ["installed", "disabled", "missing"] },
+              "version": { "$ref": "#/$defs/nullableString" },
+              "plugin_schema": { "$ref": "#/$defs/nullableString" },
+              "effect_name": { "$ref": "#/$defs/nullableString" },
+              "effect_media": { "$ref": "#/$defs/nullableString" },
+              "manifest_archive_path": { "$ref": "#/$defs/nullableString" },
+              "manifest_sha256": { "$ref": "#/$defs/nullableString" },
+              "manifest_size": { "type": ["integer", "null"], "minimum": 0 },
+              "wasm_archive_path": { "$ref": "#/$defs/nullableString" },
+              "wasm_sha256": { "$ref": "#/$defs/nullableString" },
+              "wasm_size": { "type": ["integer", "null"], "minimum": 0 },
+              "references": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["node", "precomp", "attachment_index", "enabled"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "node": { "type": "string", "minLength": 1 },
+                    "precomp": { "$ref": "#/$defs/nullableString" },
+                    "attachment_index": { "type": "integer", "minimum": 0 },
+                    "enabled": { "type": "boolean" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "unresolved": { "type": "array", "uniqueItems": true, "items": { "type": "string" } }
+      }
+    },
+    "memory": {
+      "type": "object",
+      "required": ["present", "included", "status", "archive_path", "sha256", "size", "schema"],
+      "additionalProperties": false,
+      "properties": {
+        "present": { "type": "boolean" },
+        "included": { "type": "boolean" },
+        "status": { "enum": ["absent", "included"] },
+        "archive_path": { "$ref": "#/$defs/nullableString" },
+        "sha256": { "$ref": "#/$defs/nullableString" },
+        "size": { "type": ["integer", "null"], "minimum": 0 },
+        "schema": { "$ref": "#/$defs/nullableString" }
+      }
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "sha256", "size", "kind"],
+        "additionalProperties": false,
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "sha256": { "$ref": "#/$defs/sha256" },
+          "size": { "type": "integer", "minimum": 0 },
+          "kind": { "enum": ["project", "asset", "font", "plugin_manifest", "plugin_wasm", "memory"] }
+        }
+      }
+    },
+    "skipped": { "type": "array", "items": { "$ref": "#/$defs/note" } },
+    "unresolved": { "type": "array", "items": { "$ref": "#/$defs/note" } },
+    "limits": {
+      "type": "object",
+      "required": [
+        "max_entries",
+        "max_file_bytes",
+        "max_total_bytes",
+        "max_path_len",
+        "max_path_segment_len",
+        "max_project_json_bytes",
+        "max_memory_bytes",
+        "max_user_font_bytes",
+        "max_plugin_wasm_bytes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "max_entries": { "type": "integer", "minimum": 1 },
+        "max_file_bytes": { "type": "integer", "minimum": 1 },
+        "max_total_bytes": { "type": "integer", "minimum": 1 },
+        "max_path_len": { "type": "integer", "minimum": 1 },
+        "max_path_segment_len": { "type": "integer", "minimum": 1 },
+        "max_project_json_bytes": { "type": "integer", "minimum": 1 },
+        "max_memory_bytes": { "type": "integer", "minimum": 1 },
+        "max_user_font_bytes": { "type": "integer", "minimum": 1 },
+        "max_plugin_wasm_bytes": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "required": [
+        "restore_command",
+        "import_command",
+        "bundles_user_fonts",
+        "bundles_system_fonts",
+        "bundles_bundled_fonts",
+        "bundles_installed_plugin_binaries",
+        "bundles_missing_plugins",
+        "timestamps",
+        "signatures",
+        "encryption",
+        "network",
+        "note"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "restore_command": { "type": "boolean" },
+        "import_command": { "type": "boolean" },
+        "bundles_user_fonts": { "type": "boolean" },
+        "bundles_system_fonts": { "type": "boolean" },
+        "bundles_bundled_fonts": { "type": "boolean" },
+        "bundles_installed_plugin_binaries": { "type": "boolean" },
+        "bundles_missing_plugins": { "type": "boolean" },
+        "timestamps": { "type": "boolean" },
+        "signatures": { "type": "boolean" },
+        "encryption": { "type": "boolean" },
+        "network": { "type": "boolean" },
+        "note": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

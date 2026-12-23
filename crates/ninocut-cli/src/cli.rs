@@ -1447,6 +1447,17 @@ pub enum ProjectCommand {
         project: ProjectArg,
     },
 
+    /// Collect the project, referenced media, used user fonts, installed plugin payloads, and agent memory into a deterministic self-contained `.ncpkg` package.
+    Collect {
+        /// Destination `.ncpkg` ZIP archive. Must stay inside the active session folder; an existing regular file is atomically replaced.
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+
+        /// Project or scene file. Defaults to the open session.
+        #[arg(long, value_name = "FILE")]
+        project: Option<PathBuf>,
+    },
+
     /// Update project name, frame rate, dimensions, background, or metadata.
     Update {
         #[command(flatten)]
@@ -1514,6 +1525,7 @@ impl ProjectCommand {
             Self::State { .. } => "project.state",
             Self::Info { .. } => "project.info",
             Self::Context { .. } => "project.context",
+            Self::Collect { .. } => "project.collect",
             Self::Doctor { .. } => "project.doctor",
             Self::Memory { command } => command.path(),
             Self::Update { .. } => "project.update",

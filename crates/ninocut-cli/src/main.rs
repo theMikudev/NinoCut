@@ -862,6 +862,7 @@ fn capabilities() -> Vec<Capability> {
         "project.close",
         "project.info",
         "project.context",
+        "project.collect",
         "project.doctor",
         "project.memory.show",
         "project.memory.set",
@@ -8110,6 +8111,9 @@ fn dispatch_project(
         }
         ProjectCommand::Context { node, project } => {
             editor::context::context(node, project, session_id, output)
+        }
+        ProjectCommand::Collect { output: output_path, project } => {
+            editor::collect::collect(output_path, project, session_id, output)
         }
         ProjectCommand::Doctor { apply_safe, project } => {
             editor::doctor::doctor(apply_safe, project, session_id, output)

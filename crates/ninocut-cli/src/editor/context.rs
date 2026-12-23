@@ -178,7 +178,7 @@ fn max_clip_end(max_end: &mut Option<Time>, clips: &[AnimationClip]) {
     }
 }
 
-fn project_duration(project: &Project) -> Value {
+pub(crate) fn project_duration(project: &Project) -> Value {
     if let Some(timeline) = &project.timeline {
         return json!({
             "frames": timeline.duration_frames(),
@@ -829,7 +829,7 @@ fn strip_matching_quotes(value: &str) -> &str {
     value
 }
 
-fn parse_font_families(raw: &str) -> Vec<String> {
+pub(crate) fn parse_font_families(raw: &str) -> Vec<String> {
     let mut entries = Vec::new();
     let mut seen = BTreeSet::new();
     for part in raw.split(',') {
