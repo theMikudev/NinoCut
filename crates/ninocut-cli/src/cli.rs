@@ -1453,9 +1453,9 @@ pub enum ProjectCommand {
         #[arg(long, value_name = "FILE")]
         output: PathBuf,
 
-        /// Project or scene file. Defaults to the open session.
-        #[arg(long, value_name = "FILE")]
-        project: Option<PathBuf>,
+        /// Project file. Defaults to the open session.
+        #[command(flatten)]
+        project: ProjectArg,
     },
 
     /// Update project name, frame rate, dimensions, background, or metadata.

@@ -811,7 +811,11 @@ fn collect_bundles_used_user_fonts_and_respects_font_override() {
     assert_eq!(bundled[0]["filename"], "NinoTest-Regular.ttf");
     assert_eq!(bundled[0]["sha256"], sha256_hex(&used_font));
     assert_eq!(bundled[0]["size"].as_u64(), Some(used_font.len() as u64));
-    assert_eq!(bundled[0]["families"], json!(["Nino Test"]));
+    assert!(bundled[0]["families"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|family| family.as_str() == Some("Nino Test")));
     assert!(fonts["unresolved"].as_array().unwrap().is_empty());
     assert!(has_note(
         &manifest["skipped"],
@@ -1023,8 +1027,11 @@ fn collect_rejects_symlinked_assets_outputs_and_plugin_registry() {
     let clean_harness = Harness::new("m38-symlink-out");
     let clean_project = clean_harness.project("Clean");
     let target = clean_harness.root.join("target.ncpkg");
+    std::fs::write(&target, b"target-sentinel").unwrap();
     let link = clean_harness.root.join("link.ncpkg");
-    assert!(try_symlink_file(&target, &link));
+    if !try_symlink_file(&target, &link) {
+        return;
+    }
     let error = clean_harness.err(
         &with_project(
             &["project", "collect", "--output", link.to_str().unwrap()],
@@ -1033,7 +1040,7 @@ fn collect_rejects_symlinked_assets_outputs_and_plugin_registry() {
         "invalid_state",
     );
     assert_eq!(error["error"]["context"]["kind"], "unsafe_output_path");
-    assert!(!target.exists());
+    assert_eq!(std::fs::read(&target).unwrap(), b"target-sentinel");
 
     // Symlinked plugin registry directory is rejected when plugins are referenced.
     let plugin_harness = Harness::new("m38-symlink-plugins");

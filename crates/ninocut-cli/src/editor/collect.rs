@@ -1103,7 +1103,7 @@ fn verify_archive(
     expected_names.sort();
     let mut names = Vec::with_capacity(archive.len());
     for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(|error| {
+        let entry = archive.by_index(index).map_err(|error| {
             internal(format!("read package archive entry {index}: {error}"))
         })?;
         let name = std::str::from_utf8(entry.name_raw())
