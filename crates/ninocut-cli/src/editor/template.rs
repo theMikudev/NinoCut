@@ -5140,8 +5140,9 @@ fn reject_symlink_variation_path(path: &Path, label: &str) -> Result<(), ErrorIn
                     &current,
                 ));
             }
+            Ok(metadata) if !metadata.is_dir() => break,
             Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
             Err(error) => {
                 let context = format!("inspect {label}");
                 return Err(ErrorInfo::io(&context, error));
