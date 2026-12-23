@@ -807,9 +807,9 @@ fn vary_rejects_invalid_axes_and_bounds_typed() {
         .unwrap_or("")
         .contains("1024"));
 
-    let absent_project = h.project("VaryAbsent");
+    std::fs::remove_file(template_path(&project)).expect("remove template for absent check");
     let absent = h.err(
-        &vary_args(&absent_project, &["--axis", "palette"]),
+        &vary_args(&project, &["--axis", "palette"]),
         "not_found",
     );
     assert_eq!(absent["error"]["context"]["kind"], "template_not_found");

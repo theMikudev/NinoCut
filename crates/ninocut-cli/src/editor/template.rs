@@ -5223,8 +5223,9 @@ fn prepare_variation_out_dir(
             ));
         }
         Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(root_error) => {
             let mut parent = root.parent();
+            let mut ancestor_error = None;
             while let Some(candidate) = parent {
                 match std::fs::symlink_metadata(candidate) {
                     Ok(metadata) if metadata.file_type().is_symlink() => {
@@ -5255,19 +5256,23 @@ fn prepare_variation_out_dir(
                         parent = candidate.parent();
                     }
                     Err(error) => {
-                        return Err(ErrorInfo::io(
-                            "inspect variation output parent directory",
-                            error,
-                        ));
+                        ancestor_error = Some(error);
+                        break;
                     }
                 }
             }
-        }
-        Err(error) => {
-            return Err(ErrorInfo::io(
-                "inspect variation output directory",
-                error,
-            ));
+            if let Some(error) = ancestor_error {
+                return Err(ErrorInfo::io(
+                    "inspect variation output parent directory",
+                    error,
+                ));
+            }
+            if root_error.kind() != std::io::ErrorKind::NotFound {
+                return Err(ErrorInfo::io(
+                    "inspect variation output directory",
+                    root_error,
+                ));
+            }
         }
     }
     let manifest_path = root.join(VARIATION_MANIFEST_FILE);
