@@ -1938,12 +1938,34 @@ Collected feature ideas (2026-12-22):
   output resolution rather than pre-rasterized pixels; animate position/
   rotation/scale/opacity, combine with masks/effects, preserve transparency
   and vector paths as faithfully as feasible.
-- **Motion-Design Quality Checks:** automatic animation QA over frames
-  detecting offscreen elements, safe-area violations, judder, unnatural
-  easing, insufficient text hold time, unintended overlap, low text/background
-  contrast, flash intensity/frequency, crowd (too many independently moving
-  elements), and invalid perspective pin areas; return agent-oriented issues
-  with node/frame range/severity/message and machine-readable fix suggestions.
+- **Motion-Design Quality Checks v1 (implemented, branch CI 51371536415):**
+  `ninocut project qa [--project FILE] [--frame-range START:END] [--step N]
+  [--min-text-hold-frames N] [--max-issues N] [--crowd-threshold N]
+  [--json]` (`schema: ninocut.motion.qa/v1`,
+  `schemas/motion-qa.schema.json`) is read-only, deterministic, analytic and
+  validated before JSON emit. Defaults full duration (0:1 static), auto step
+  sampling <=300 frames, min_text_hold 45, max_issues 256 (1..=1000),
+  crowd_threshold 8; typed invalid_argument for bad range/step/bounds,
+  not_found for missing project. Issues aggregate `frame_range [start,end)`,
+  sorted/deduped, truncated at max_issues with full summary counts/by_code/
+  truncated; fields code/severity/node(s)/frame_range/message/fix/
+  suggested_actions. Implemented checks: offscreen/clipped_offscreen;
+  out_of_safe_area (5% inset, text + logo-tagged); overlap excluding groups/
+  adjustment/precomps/HTML containers/ancestors/matte pairs; text_hold with
+  fix.duration_frames; crowd strict > threshold; judder (>=2000 px/s^2
+  world-center translation heuristic); analytic flash proxy on solid-color/
+  bounds/opacity full-frame changes (>=0.35 adjacent + reversal); low_contrast
+  for opaque solid text/background (WCAG <3.0); pin_validation reported
+  not_applicable (no corner-pin/perspective model, no fake issues).
+  `SceneRenderer::evaluate_scene_at_frame` single-pass analytic evaluation.
+  Limits documented: no pixel render/OCR/thumbnails, bounds omit effect/mask/
+  glyph overhang, flash excludes gradients/images/video/HTML/meshes/text/
+  effects/masks and is not pixel-accurate, contrast skips gradients/images/
+  partial/translucent/effects/masks/blends, text hold only closed intervals
+  ended by observed invisible sample (open-at-range-end/sub-step transitions
+  unreported), crowd/judder/flash depend on step, judder only translation
+  center. Capabilities/help/docs/skills/schema/tests updated. Easing/optical-
+  flow pixel-accurate QA and pin validation remain for future models.
 - **Slot-Based Templates:** reusable project templates with typed editable
   slots (text, color, image, video, number; ranges/validation), locked layers
   and properties, per-instance values, automatic text fit/overflow checks, and

@@ -9,6 +9,20 @@ may contain breaking changes.
 
 ### Added
 
+- **Motion-design quality checks v1 (M39, branch CI 51371536415):**
+  `ninocut project qa [--project FILE] [--frame-range START:END] [--step N]
+  [--min-text-hold-frames N] [--max-issues N] [--crowd-threshold N] [--json]`
+  (`ninocut.motion.qa/v1`, `schemas/motion-qa.schema.json`) performs
+  deterministic read-only analytic QA over sampled frames with aggregated
+  frame-range issues/fix suggestions for offscreen/clipped content, safe-area
+  violations, overlaps (with container/ancestor/precomp/matte exclusions),
+  short text holds, crowd of moving elements, judder, analytic flash proxy,
+  and solid-background low contrast; pin validation is reported
+  not_applicable when no perspective model exists. Single-pass
+  `evaluate_scene_at_frame` added; typed option errors/caps/limits documented
+  (analytic heuristics, not pixel-render/OCR/optical flow). Docs/skills/schema/
+  capabilities/tests updated.
+
 - **Native motion blur engine v1 (M38, branch CI 51309597521, ADR 0044):**
   additive scene `motion_blur` settings (`enabled`, `shutter_angle_degrees`
   0..=360, `samples` 1..=32) and per-node `motion_blur` opt-out, plus CLI
