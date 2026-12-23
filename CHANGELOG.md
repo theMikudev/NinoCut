@@ -9,6 +9,18 @@ may contain breaking changes.
 
 ### Added
 
+- **HTML text-flow enhancements (M40, branch CI 51439711629):**
+  HTML/CSS now supports inherited `overflow-wrap: normal|break-word|anywhere`
+  (`word-wrap` alias) and `word-break: normal|break-all|keep-all`, including
+  long-word breaking across layout, intrinsic flex/grid/inline-block sizing,
+  rendered/materialized/forced-state HTML and semantic export, with
+  deterministic UTF-8 scalar-safe breaks. Added `white-space: break-spaces`
+  (documented approximation) and UA default `<pre>` `white-space: pre`
+  (author-overridable). Invalid values report typed CSS diagnostics; supported
+  properties no longer emit unsupported-property warnings. Limits: no full
+  UAX #14/CJK/bidi line-breaking; `keep-all` behaves like `normal` in this
+  subset. Docs/skills/tests updated.
+
 - **Automatic video variations v1 (M39, branch CI 51426005471):**
   `ninocut project template vary --axis SLOT ... [--count N] [--seed S]
   [--out-dir DIR] [--dry-run] [--json]` generates deterministic unique

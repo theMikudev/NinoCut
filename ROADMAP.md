@@ -2075,10 +2075,10 @@ Progress:
   inline-block sizing, appended HTML rendering, forced states, materialized
   HTML text/metrics, and HTML-frame semantic export CSS/line text. Invalid/
   unsupported values emit `html_invalid_value`/`html_unsupported_value`;
-  supported values no longer emit `html_unsupported_property`. Limits:
-  `break-spaces` unsupported, no full Unicode/bidi line-breaking (space/
-  newline based), unbroken long words do not soft-break, `pre-wrap` line-end
-  preserved whitespace may hang, `<pre>` does not implicitly set white-space.
+  supported values no longer emit `html_unsupported_property`. Initial v1
+  limits (later addressed by the text-flow enhancements below): `break-spaces`,
+  long-word soft-break, and `<pre>` default white-space; no full Unicode/bidi
+  line-breaking remains, `pre-wrap` line-end preserved whitespace may hang.
   Tests/docs/html-scenes skill updated.
 - **HTML frame export adjustment-layer raster fallback (implemented, branch CI
   51271781597):** effective adjustment layers rasterize the affected
@@ -2095,9 +2095,26 @@ Progress:
   counts unsupported. Limits: baked blocks trade DOM editability for pixel
   fidelity, tiles cropped to affected alpha bounds (bounded by target frame),
   browser sRGB compositing of semi-transparent tiles remains approximate.
-  Tests/docs/schema/ADR 0014/0040/skills updated. Remaining M40 scope: further
-  HTML import subset gaps and special export improvements (precomp/export
-  limitations).
+  Tests/docs/schema/ADR 0014/0040/skills updated.
+- **HTML text-flow enhancements (implemented, branch CI 51439711629):**
+  inherited `overflow-wrap: normal|break-word|anywhere` (legacy alias
+  `word-wrap`) and `word-break: normal|break-all|keep-all` across style/
+  cascade/layout/intrinsic sizing/rendered HTML/forced states/materialized
+  text/HTML-frame semantic export; `break-word`/`anywhere` split unbreakable
+  words only when they cannot fit a line, `break-all` fills remaining line
+  space and breaks between any scalars, `anywhere`/`break-all` reduce
+  min-content width to widest scalar while `break-word` preserves longest-word
+  min-content; breaks are deterministic UTF-8 scalar-boundary safe; invalid/
+  malformed values emit `html_invalid_value`/`html_unsupported_value` and
+  supported properties no longer warn unsupported. Added
+  `white-space: break-spaces` (preserved spaces incl. trailing and wrapping at
+  preserved spaces, documented approximation). `<pre>` now receives UA default
+  `white-space: pre` overridable by author CSS. Limits: no full UAX #14/CJK
+  per-character/bidi rules; `keep-all` behaves like `normal` (soft breaks only
+  at whitespace/explicit newlines); pre-wrap trailing-space hanging remains
+  approximated. Tests/docs/html-scenes skill updated. Remaining M40 scope:
+  further HTML import subset gaps and special export improvements (precomp/
+  export limitations).
 
 ## 11. Status and change policy
 
