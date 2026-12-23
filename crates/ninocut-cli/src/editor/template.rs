@@ -5142,7 +5142,10 @@ fn reject_symlink_variation_path(path: &Path, label: &str) -> Result<(), ErrorIn
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(ErrorInfo::io(format!("inspect {label}"), error)),
+            Err(error) => {
+                let context = format!("inspect {label}");
+                return Err(ErrorInfo::io(&context, error));
+            }
         }
     }
     Ok(())
