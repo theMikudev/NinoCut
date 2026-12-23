@@ -1458,7 +1458,9 @@ linear `{r,g,b,a}`):
   use the `.ncpkg` extension). The archive contains the exact original
   `project.json` bytes (raw SHA-256 and scene hash recorded in the manifest),
   only media assets referenced by scene nodes/precomps or timeline clips under
-  `assets/` (unused mappings are skipped and reported, never bundled), used
+  `assets/` (a leading `assets/` in the project-relative path is not doubled;
+  the manifest records both `path` and `archive_path`; unused mappings are
+  skipped and reported, never bundled), used
   user font files under `fonts/<filename>`, `plugins/<id>/marketplace.json` and
   `plugins/<id>/plugin.wasm` for installed referenced plugins, valid
   `.ninocut/agent.json` under `metadata/agent.json`, and `manifest.json`

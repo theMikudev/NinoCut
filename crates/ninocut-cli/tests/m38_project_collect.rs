@@ -460,7 +460,7 @@ fn collect_rich_project_is_deterministic_verified_and_complete() {
     harness.ok(&with_project(
         &[
             "node", "create", "--kind", "html", "--id", "banner", "--size", "200,100", "--markup",
-            "<div style=\"font-family: Georgia, serif\">Hi</div>",
+            "<div style=\"font-family: DefinitelyMissingHtmlFont, serif\">Hi</div>",
         ],
         &project,
     ));
@@ -640,7 +640,7 @@ fn collect_rich_project_is_deterministic_verified_and_complete() {
     assert!(has_note(&manifest["skipped"], "asset", "unused", "unreferenced"));
     assert_eq!(manifest["dependencies"]["assets"], json!(["logo", "tone"]));
 
-    // Fonts inventory: text + HTML families, bundled Noto Sans not copied, missing Georgia unresolved.
+    // Fonts inventory: text + HTML families, bundled Noto Sans not copied, missing HTML family unresolved.
     let fonts = &manifest["fonts"];
     assert_eq!(fonts["status"]["loaded"], true);
     let noto = find_item(&fonts["items"], "family", "Noto Sans");
@@ -652,10 +652,10 @@ fn collect_rich_project_is_deterministic_verified_and_complete() {
         .unwrap()
         .iter()
         .any(|reference| reference["node"] == "title" && reference["kind"] == "text"));
-    let georgia = find_item(&fonts["items"], "family", "Georgia");
-    assert_eq!(georgia["available"], false);
-    assert_eq!(georgia["source"], "missing");
-    assert!(georgia["references"]
+    let missing_html = find_item(&fonts["items"], "family", "DefinitelyMissingHtmlFont");
+    assert_eq!(missing_html["available"], false);
+    assert_eq!(missing_html["source"], "missing");
+    assert!(missing_html["references"]
         .as_array()
         .unwrap()
         .iter()
@@ -664,8 +664,17 @@ fn collect_rich_project_is_deterministic_verified_and_complete() {
     assert_eq!(serif["available"], true);
     assert_eq!(serif["source"], "generic");
     assert!(fonts["bundled_files"].as_array().unwrap().is_empty());
-    assert!(fonts["unresolved"].as_array().unwrap().iter().any(|entry| entry == "Georgia"));
-    assert!(has_note(&manifest["unresolved"], "font", "Georgia", "missing_font"));
+    assert!(fonts["unresolved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry == "DefinitelyMissingHtmlFont"));
+    assert!(has_note(
+        &manifest["unresolved"],
+        "font",
+        "DefinitelyMissingHtmlFont",
+        "missing_font"
+    ));
     assert!(has_note(
         &manifest["skipped"],
         "font",
@@ -731,7 +740,10 @@ fn collect_rich_project_is_deterministic_verified_and_complete() {
     assert_eq!(memory["schema"], "ninocut.agent/v1");
     assert_eq!(entries.get("metadata/agent.json").expect("memory entry"), &memory_bytes);
     assert_eq!(manifest["dependencies"]["memory"], true);
-    assert_eq!(manifest["dependencies"]["fonts"], json!(["Georgia", "Noto Sans", "serif"]));
+    assert_eq!(
+        manifest["dependencies"]["fonts"],
+        json!(["DefinitelyMissingHtmlFont", "Noto Sans", "serif"])
+    );
     assert_eq!(
         manifest["dependencies"]["plugins"],
         json!(["com.example.tint", "missing-plugin"])
