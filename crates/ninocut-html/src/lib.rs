@@ -383,5 +383,5 @@ pub use style::{
     Easing, Edges, FlexDirection, FlexWrap, FontStyle, GradientStop, GridAutoFlow, GridLine,
     GridPlacement, IterationCount, JustifyContent, LineHeight, LinearGradient, Overflow, Position,
     RadialGradient, RadialShape, Radius, Size, TextAlign, TextShadow, TextTransform, TextStyle,
-    TrackSize, TransformOp, TransitionSpec,
+    TrackSize, TransformOp, TransitionSpec, WhiteSpace,
 };

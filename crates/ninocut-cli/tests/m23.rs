@@ -728,7 +728,7 @@ fn render_warnings_are_nonempty_objects_with_html_diagnostics() {
         &[
             "node", "create", "--kind", "html", "--id", "page", "--size", "120,80",
             "--markup",
-            "<div id='panel' style='width:80px;height:60px;padding:10px;overflow:hidden;white-space:nowrap'>Hello<p>one<div>two</p></div>",
+            "<div id='panel' style='width:80px;height:60px;padding:10px;overflow:hidden;white-space:nowrap;float:left'>Hello<p>one<div>two</p></div>",
         ],
     );
     let png = session.root.join("html-warnings.png");
@@ -757,10 +757,19 @@ fn render_warnings_are_nonempty_objects_with_html_diagnostics() {
         );
     }
     assert!(
-        warnings
-            .iter()
-            .any(|warning| warning["code"] == "html_unsupported_property"),
-        "expected white-space unsupported diagnostic: {warnings:?}"
+        warnings.iter().any(|warning| {
+            warning["code"] == "html_unsupported_property"
+                && warning["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("float"))
+        }),
+        "expected float unsupported diagnostic: {warnings:?}"
+    );
+    assert!(
+        warnings.iter().all(|warning| warning["message"]
+            .as_str()
+            .is_none_or(|message| !message.contains("white-space"))),
+        "supported white-space must not emit an unsupported-property warning: {warnings:?}"
     );
     assert!(
         warnings

@@ -312,3 +312,63 @@ fn unsupported_state_combinations_are_diagnosed_not_mismatched() {
     let plain = compile(html, &[css], &options()).expect("compile");
     assert_eq!(forced_hover.styles, plain.styles);
 }
+
+#[test]
+fn forced_hover_can_switch_white_space_layout_mode() {
+    let html = r#"<div id="box">aa   bb</div>"#;
+    let css = r#"
+        body { margin: 0; font-size: 10px; line-height: 12px; }
+        #box { width: 20px; white-space: normal; }
+        #box:hover { white-space: pre; }
+    "#;
+    let text_run = |compilation: &Compilation, id: &str| {
+        let element = element(compilation, id);
+        let parent = compilation.layout_box(element).expect("box layout");
+        let child = *parent.children.first().expect("text child");
+        compilation
+            .layout
+            .get(child)
+            .and_then(|layout_box| layout_box.text.clone())
+            .expect("text run")
+    };
+
+    let plain = compile(html, &[css], &options()).expect("compile");
+    assert_eq!(
+        plain.style(element(&plain, "box")).expect("style").white_space,
+        ninocut_html::WhiteSpace::Normal
+    );
+    let plain_text = text_run(&plain, "box");
+    assert_eq!(plain_text.lines.len(), 2);
+    assert_eq!(plain_text.lines[0].text, "aa");
+    assert_eq!(plain_text.lines[1].text, "bb");
+    assert!(
+        plain
+            .diagnostics
+            .with_code(DiagnosticCode::UnsupportedProperty)
+            .all(|diagnostic| !diagnostic.message.contains("white-space"))
+    );
+
+    let hovered = compile_with_states(
+        html,
+        &[css],
+        &options(),
+        &forced(&[("box", &[InteractionState::Hover])]),
+    )
+    .expect("compile with hover");
+    assert_eq!(
+        hovered.style(element(&hovered, "box")).expect("style").white_space,
+        ninocut_html::WhiteSpace::Pre
+    );
+    let hovered_text = text_run(&hovered, "box");
+    assert_eq!(hovered_text.lines.len(), 1);
+    assert_eq!(hovered_text.lines[0].text, "aa   bb");
+    approx(hovered_text.lines[0].rect.width, 35.0);
+    approx(
+        hovered
+            .layout_box(element(&hovered, "box"))
+            .expect("box layout")
+            .content
+            .height,
+        12.0,
+    );
+}

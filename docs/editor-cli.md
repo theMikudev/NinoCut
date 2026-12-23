@@ -705,7 +705,12 @@ pivot:
   (vertical percentages behave as `auto` when its height is indefinite);
   percentage `line-height` computes to an inherited pixel length while unitless
   values stay multipliers; `currentColor` resolves against the final cascaded
-  `color`. See the `html-scenes` skill.
+  `color`; inherited `white-space` supports `normal`, `nowrap`, `pre`,
+  `pre-wrap`, and `pre-line` with deterministic 8-space tab stops (other
+  values such as `break-spaces` report `html_unsupported_value`, malformed
+  values `html_invalid_value`; `nowrap`/preserved modes apply to layout,
+  materialization, and HTML frame semantic export). See the `html-scenes`
+  skill.
 - **mesh3d**: `--asset ID`, optional `--size W,H` / `--clear-size`.
 - **path**: `--commands JSON` or `--commands-file FILE`, `--closed BOOL`,
   `--fill-rule RULE`. Commands are a non-empty JSON array of

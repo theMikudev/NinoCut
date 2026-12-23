@@ -254,6 +254,7 @@ fn apply_value(
         (PropertyId::TextTransform, PropertyValue::TextTransform(value)) => {
             style.text_transform = value
         }
+        (PropertyId::WhiteSpace, PropertyValue::WhiteSpace(value)) => style.white_space = value,
         (PropertyId::Opacity, PropertyValue::Opacity(value)) => style.opacity = value,
         (PropertyId::Overflow, PropertyValue::Overflow(value)) => style.overflow = value,
         (PropertyId::Transform, PropertyValue::Transform(value)) => style.transform = value,

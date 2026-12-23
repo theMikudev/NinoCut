@@ -402,6 +402,61 @@ pub enum TextTransform {
     Capitalize,
 }
 
+/// CSS white-space processing mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WhiteSpace {
+    /// Collapse spaces and tabs; wrap at soft break opportunities and preserve explicit line breaks only through elements.
+    #[default]
+    Normal,
+    /// Collapse spaces and tabs; suppress automatic wrapping at soft break opportunities.
+    NoWrap,
+    /// Preserve spaces, tabs, and explicit newlines; do not wrap automatically.
+    Pre,
+    /// Preserve spaces, tabs, and explicit newlines; wrap at preserved break opportunities.
+    PreWrap,
+    /// Collapse spaces and tabs; preserve explicit newlines; allow wrapping at soft break opportunities.
+    PreLine,
+}
+
+impl WhiteSpace {
+    /// Canonical CSS keyword.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::NoWrap => "nowrap",
+            Self::Pre => "pre",
+            Self::PreWrap => "pre-wrap",
+            Self::PreLine => "pre-line",
+        }
+    }
+
+    /// Whether runs of spaces and tabs collapse to a single space.
+    #[must_use]
+    pub const fn collapses_spaces(self) -> bool {
+        matches!(self, Self::Normal | Self::NoWrap | Self::PreLine)
+    }
+
+    /// Whether explicit newline characters are preserved as line breaks.
+    #[must_use]
+    pub const fn preserves_newlines(self) -> bool {
+        matches!(self, Self::Pre | Self::PreWrap | Self::PreLine)
+    }
+
+    /// Whether spaces and tabs are preserved verbatim.
+    #[must_use]
+    pub const fn preserves_spaces(self) -> bool {
+        matches!(self, Self::Pre | Self::PreWrap)
+    }
+
+    /// Whether automatic soft wrapping at break opportunities is enabled.
+    #[must_use]
+    pub const fn wraps(self) -> bool {
+        matches!(self, Self::Normal | Self::PreWrap | Self::PreLine)
+    }
+}
+
 /// A linear gradient color stop.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GradientStop {
@@ -804,6 +859,9 @@ pub struct TextStyle {
     pub text_align: TextAlign,
     /// Case transformation.
     pub text_transform: TextTransform,
+    /// White-space processing mode.
+    #[serde(default)]
+    pub white_space: WhiteSpace,
 }
 
 /// Fully computed style for one element.
@@ -862,6 +920,9 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     /// Text case transformation.
     pub text_transform: TextTransform,
+    /// White-space processing mode.
+    #[serde(default)]
+    pub white_space: WhiteSpace,
     /// Opacity in `0..=1`.
     pub opacity: f32,
     /// Overflow behavior.
@@ -961,6 +1022,7 @@ impl ComputedStyle {
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
             text_transform: TextTransform::None,
+            white_space: WhiteSpace::Normal,
             opacity: 1.0,
             overflow: Overflow::Visible,
             transform: Vec::new(),
@@ -1004,6 +1066,7 @@ impl ComputedStyle {
         style.line_height = parent.line_height;
         style.text_align = parent.text_align;
         style.text_transform = parent.text_transform;
+        style.white_space = parent.white_space;
         style.custom_properties = parent.custom_properties.clone();
         style
     }
@@ -1047,6 +1110,7 @@ impl ComputedStyle {
             color: self.color,
             text_align: self.text_align,
             text_transform: self.text_transform,
+            white_space: self.white_space,
         }
     }
 

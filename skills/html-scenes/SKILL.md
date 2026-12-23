@@ -125,11 +125,7 @@ alignment, justify-content, and max-content flex base sizing are implemented.
 Text directly inside a `display:flex` or `display:grid` container is
 ignored with `html_layout_fallback` (`"text directly inside a flex or grid
 container is ignored; wrap it in an element"`) - always wrap flex/grid text in
-an element such as `<div>`/`<span>`. `white-space` is unsupported and
-ignored with `html_unsupported_property` (`property "white-space" is outside
-the supported CSS subset`); there is no `nowrap`, so long text wraps at the
-available content width (use explicit widths/nowrap-free layout or native text
-nodes if you need unbounded single-line text). `overflow:hidden` clipping is
+an element such as `<div>`/`<span>`. `overflow:hidden` clipping is
 approximated by clipping layers to the HTML node box and emits `html_overflow`;
 clipped text may additionally emit `text_truncated` (`"text was clipped by
 the text box or canvas; N line(s) were hidden"`). `html_malformed_html`
@@ -138,6 +134,28 @@ tokenizer state) when available; html5ever's `RcDom` sink does not expose
 source line/column/offset spans, so those are not reported for malformed HTML
 (CSS diagnostics do carry selector, line, and column).
 
+**White-space and text flow:** `white-space` is inherited and supports
+`normal` (default; collapse spaces/tabs/newlines into single spaces and wrap
+at spaces/soft breaks), `nowrap` (collapse whitespace but never wrap
+automatically; explicit `<br>` and block boundaries still break lines; long
+text overflows its box unchanged and clipping follows `overflow`), `pre`
+(preserve spaces/tabs and explicit newlines; no automatic wrapping),
+`pre-wrap` (preserve spaces/tabs and explicit newlines; wrap at preserved
+break opportunities, keeping trailing spaces on the previous line), and
+`pre-line` (collapse spaces/tabs, preserve explicit newlines, allow
+wrapping). Tabs expand deterministically to the next multiple of eight space
+advances from the start of the line and are emitted as spaces. The modes apply
+to layout line boxes, height/width measurement, flex/grid max-content sizing,
+inline-block widths, appended HTML rendering, forced states, materialized text
+nodes, and HTML frame semantic export. Unsupported values such as
+`break-spaces` report `html_unsupported_value`; malformed or multi-keyword
+values report `html_invalid_value`; supported values never emit
+`html_unsupported_property`. Limits: long unbroken words do not soft-break,
+line breaking remains space/newline based (no full Unicode/bidi break rules),
+the `<pre>` element does not implicitly set `white-space: pre` (set the CSS
+property explicitly), and preserved whitespace at a pre-wrap line end may
+remain/hang rather than being trimmed as in a full browser text engine.
+
 **Text stroke:** native text nodes do not render `material.stroke` or
 `material.stroke_gradient`. Setting a stroke is accepted by the editor but
 paints without it and emits deterministic `unsupported_stroke_on_text` on CPU
@@ -145,7 +163,7 @@ and GPU (fails `--strict-warnings`); build outlined lettering from path
 contours with `stroke.width`/`stroke.color` if needed.
 
 Unsupported/unpainted: `@media`, `@import`, `@font-face`, `calc()`, tables,
-floats, pseudo-elements, `white-space`, URL images, multiple background image layers (more
+floats, pseudo-elements, URL images, multiple background image layers (more
 than one gradient; the shorthand supports one gradient plus the final color
 layer only), background positions/repeats, inset box shadows, dashed/dotted
 borders, and borders whose four sides differ, full bidi and line-breaking

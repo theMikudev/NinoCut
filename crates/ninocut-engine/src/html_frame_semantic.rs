@@ -184,6 +184,7 @@ fn emit_element(
     css.push("transform-origin", "0 0");
     css.push("transform", &matrix_at(world, border.x, border.y));
     css.push("opacity", &number(opacity));
+    css.push("white-space", style.white_space.as_str());
     if opacity < 1.0 {
         add_feature(
             features,

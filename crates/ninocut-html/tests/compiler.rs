@@ -30,6 +30,16 @@ fn layout_box<'a>(compilation: &'a Compilation, id: &str) -> &'a LayoutBox {
         .unwrap_or_else(|| panic!("missing layout box for html:{id}"))
 }
 
+fn text_run<'a>(compilation: &'a Compilation, id: &str) -> &'a ninocut_html::TextRun {
+    let parent = layout_box(compilation, id);
+    let child = *parent.children.first().expect("text child");
+    compilation
+        .layout
+        .get(child)
+        .and_then(|layout_box| layout_box.text.as_ref())
+        .expect("text run")
+}
+
 fn approx(actual: f32, expected: f32) {
     assert!(
         (actual - expected).abs() <= 0.05,
@@ -812,7 +822,7 @@ fn absolute_flex_layout_uses_content_width_and_stays_single_line() {
 }
 
 #[test]
-fn malformed_html_reports_token_and_unsupported_white_space_diagnostic() {
+fn malformed_html_reports_token_and_white_space_is_supported() {
     let compilation = compile(
         "<div><p>one<div>two</p></div><div style='white-space: nowrap'>x</div>",
         &[],
@@ -834,12 +844,13 @@ fn malformed_html_reports_token_and_unsupported_white_space_diagnostic() {
         }),
         "malformed HTML diagnostics must include parser token details: {malformed:?}"
     );
-    let white_space = compilation
-        .diagnostics
-        .with_code(DiagnosticCode::UnsupportedProperty)
-        .find(|diagnostic| diagnostic.message.contains("white-space"))
-        .expect("white-space diagnostic");
-    assert!(white_space.message.contains("outside the supported CSS subset"));
+    assert!(
+        compilation
+            .diagnostics
+            .with_code(DiagnosticCode::UnsupportedProperty)
+            .all(|diagnostic| !diagnostic.message.contains("white-space")),
+        "supported white-space must not report an unsupported-property warning"
+    );
 }
 
 #[test]
@@ -1365,6 +1376,262 @@ fn relative_percentage_insets_resolve_against_containing_block() {
     approx(indef_child.content.y - indef.content.y, 0.0);
 }
 
+
+#[test]
+
+#[test]
+fn white_space_parses_cascades_inherits_and_diagnoses_invalid_values() {
+    assert!(ninocut_html::is_supported_property("white-space"));
+    let context = ninocut_html::ValueContext::default();
+    assert_eq!(
+        ninocut_html::parse_declared_value(
+            ninocut_html::PropertyId::WhiteSpace,
+            "pre-wrap",
+            context,
+        )
+        .expect("parse pre-wrap"),
+        ninocut_html::PropertyValue::WhiteSpace(ninocut_html::WhiteSpace::PreWrap)
+    );
+    assert_eq!(
+        ninocut_html::parse_declared_value(
+            ninocut_html::PropertyId::WhiteSpace,
+            "pre-line",
+            context,
+        )
+        .expect("parse pre-line"),
+        ninocut_html::PropertyValue::WhiteSpace(ninocut_html::WhiteSpace::PreLine)
+    );
+
+    let html = r#"
+        <div id="n"><span id="nc">x</span></div>
+        <div id="nw"><span id="nwc">x</span></div>
+        <div id="p" style="white-space: pre"><span id="pc">x</span></div>
+        <div id="pw" style="white-space: pre-wrap"></div>
+        <div id="pl" style="white-space: pre-line"></div>
+        <div id="css"></div>
+        <div id="ov" style="white-space: nowrap"><span id="ovc" style="white-space: normal">x</span></div>
+        <div id="bad-break" style="white-space: break-spaces"></div>
+        <div id="bad-word" style="white-space: wat"></div>
+        <div id="bad-multi" style="white-space: pre nowrap"></div>
+    "#;
+    let css = r#"
+        #n { white-space: pre-line; }
+        #nw { white-space: nowrap; }
+        #css { white-space: pre-wrap; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    let mode = |id: &str| {
+        compilation
+            .style(element(&compilation, id))
+            .expect("style")
+            .white_space
+    };
+    assert_eq!(mode("n"), ninocut_html::WhiteSpace::PreLine);
+    assert_eq!(mode("nc"), ninocut_html::WhiteSpace::PreLine);
+    assert_eq!(mode("nw"), ninocut_html::WhiteSpace::NoWrap);
+    assert_eq!(mode("nwc"), ninocut_html::WhiteSpace::NoWrap);
+    assert_eq!(mode("p"), ninocut_html::WhiteSpace::Pre);
+    assert_eq!(mode("pc"), ninocut_html::WhiteSpace::Pre);
+    assert_eq!(mode("pw"), ninocut_html::WhiteSpace::PreWrap);
+    assert_eq!(mode("pl"), ninocut_html::WhiteSpace::PreLine);
+    assert_eq!(mode("css"), ninocut_html::WhiteSpace::PreWrap);
+    assert_eq!(mode("ov"), ninocut_html::WhiteSpace::NoWrap);
+    assert_eq!(mode("ovc"), ninocut_html::WhiteSpace::Normal);
+    assert_eq!(mode("bad-break"), ninocut_html::WhiteSpace::Normal);
+    assert_eq!(mode("bad-word"), ninocut_html::WhiteSpace::Normal);
+    assert_eq!(mode("bad-multi"), ninocut_html::WhiteSpace::Normal);
+
+    assert!(
+        compilation
+            .diagnostics
+            .with_code(DiagnosticCode::UnsupportedProperty)
+            .all(|diagnostic| !diagnostic.message.contains("white-space")),
+        "supported white-space must not emit html_unsupported_property"
+    );
+    let invalid = compilation
+        .diagnostics
+        .with_code(DiagnosticCode::InvalidValue)
+        .find(|diagnostic| diagnostic.message.contains("white-space"))
+        .expect("multi-keyword white-space should be invalid");
+    assert_eq!(invalid.selector.as_deref(), Some("inline style"));
+    let unsupported: Vec<&str> = compilation
+        .diagnostics
+        .with_code(DiagnosticCode::UnsupportedValue)
+        .filter(|diagnostic| diagnostic.message.contains("white-space"))
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert!(
+        unsupported
+            .iter()
+            .any(|message| message.contains("break-spaces")),
+        "break-spaces must be reported unsupported: {unsupported:?}"
+    );
+    assert!(
+        unsupported.iter().any(|message| message.contains("wat")),
+        "unknown keyword must be reported unsupported: {unsupported:?}"
+    );
+}
+
+#[test]
+fn white_space_layout_modes_preserve_collapse_wrap_and_expand_tabs() {
+    let html = "<div id=\"normal\">aa   bb cc</div>\
+        <div id=\"nowrap\">aa   bb cc</div>\
+        <div id=\"pre\">aa  bb\ncc\tdd</div>\
+        <div id=\"prewrap\">aa   bb   cc</div>\
+        <div id=\"preline\">aa   bb\ncc\tdd</div>\
+        <div id=\"br-nowrap\">aa<br>bb</div>";
+    let css = r#"
+        body { margin: 0; font-size: 10px; line-height: 12px; }
+        #normal, #nowrap, #pre, #prewrap, #preline, #br-nowrap { width: 30px; overflow: hidden; }
+        #normal { white-space: normal; }
+        #nowrap { white-space: nowrap; }
+        #pre { white-space: pre; }
+        #prewrap { white-space: pre-wrap; }
+        #preline { white-space: pre-line; }
+        #br-nowrap { white-space: nowrap; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    assert!(
+        compilation
+            .diagnostics
+            .with_code(DiagnosticCode::UnsupportedProperty)
+            .all(|diagnostic| !diagnostic.message.contains("white-space"))
+    );
+
+    let normal = text_run(&compilation, "normal");
+    assert_eq!(normal.lines.len(), 2);
+    assert_eq!(normal.lines[0].text, "aa bb");
+    assert_eq!(normal.lines[1].text, "cc");
+    approx(normal.lines[0].rect.width, 25.0);
+    approx(normal.lines[1].rect.y, 12.0);
+    approx(layout_box(&compilation, "normal").content.height, 24.0);
+
+    let nowrap = text_run(&compilation, "nowrap");
+    assert_eq!(nowrap.lines.len(), 1);
+    assert_eq!(nowrap.lines[0].text, "aa bb cc");
+    approx(nowrap.lines[0].rect.width, 40.0);
+    approx(layout_box(&compilation, "nowrap").content.height, 12.0);
+
+    let pre = text_run(&compilation, "pre");
+    assert_eq!(pre.lines.len(), 2);
+    assert_eq!(pre.lines[0].text, "aa  bb");
+    assert_eq!(pre.lines[1].text, "cc      dd");
+    approx(pre.lines[0].rect.width, 30.0);
+    approx(pre.lines[1].rect.width, 50.0);
+    approx(pre.lines[1].rect.y, 12.0);
+    approx(layout_box(&compilation, "pre").content.height, 24.0);
+
+    let prewrap = text_run(&compilation, "prewrap");
+    assert_eq!(prewrap.lines.len(), 3);
+    assert_eq!(prewrap.lines[0].text, "aa   ");
+    assert_eq!(prewrap.lines[1].text, "bb   ");
+    assert_eq!(prewrap.lines[2].text, "cc");
+    approx(prewrap.lines[0].rect.width, 25.0);
+    approx(prewrap.lines[1].rect.width, 25.0);
+    approx(prewrap.lines[2].rect.width, 10.0);
+    approx(prewrap.lines[2].rect.y, 24.0);
+    approx(layout_box(&compilation, "prewrap").content.height, 36.0);
+
+    let preline = text_run(&compilation, "preline");
+    assert_eq!(preline.lines.len(), 2);
+    assert_eq!(preline.lines[0].text, "aa bb");
+    assert_eq!(preline.lines[1].text, "cc dd");
+    approx(preline.lines[0].rect.width, 25.0);
+    approx(preline.lines[1].rect.y, 12.0);
+    approx(layout_box(&compilation, "preline").content.height, 24.0);
+
+    let br = text_run(&compilation, "br-nowrap");
+    assert_eq!(br.lines.len(), 2);
+    assert_eq!(br.lines[0].text, "aa");
+    assert_eq!(br.lines[1].text, "bb");
+    approx(br.lines[1].rect.y, 12.0);
+}
+
+#[test]
+fn white_space_nested_spans_inherit_and_override_modes() {
+    let html = r#"
+        <div id="parent"><span id="child">aa   bb</span></div>
+        <div id="parent2"><span id="child2">aa   bb</span></div>
+        <div id="nest"><span id="a">aa </span><span id="b">bb</span></div>
+    "#;
+    let css = r#"
+        body { margin: 0; font-size: 10px; line-height: 12px; }
+        #parent { width: 20px; white-space: pre; }
+        #child { white-space: normal; }
+        #parent2 { width: 20px; white-space: normal; }
+        #child2 { white-space: pre; }
+        #nest { width: 20px; white-space: pre-wrap; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+
+    let child = text_run(&compilation, "child");
+    assert_eq!(child.lines.len(), 2);
+    assert_eq!(child.lines[0].text, "aa");
+    assert_eq!(child.lines[1].text, "bb");
+    approx(layout_box(&compilation, "parent").content.height, 24.0);
+
+    let child2 = text_run(&compilation, "child2");
+    assert_eq!(child2.lines.len(), 1);
+    assert_eq!(child2.lines[0].text, "aa   bb");
+    approx(child2.lines[0].rect.width, 35.0);
+    approx(layout_box(&compilation, "parent2").content.height, 12.0);
+
+    let a = text_run(&compilation, "a");
+    let b = text_run(&compilation, "b");
+    assert_eq!(a.lines[0].text, "aa ");
+    assert_eq!(b.lines[0].text, "bb");
+    approx(a.lines[0].rect.width, 15.0);
+    approx(b.lines[0].rect.y, 12.0);
+    approx(layout_box(&compilation, "nest").content.height, 24.0);
+}
+
+#[test]
+fn white_space_intrinsic_sizing_applies_to_flex_grid_and_inline_blocks() {
+    let html = r#"
+        <div id="flex"><div id="flex-pre">aa   bb</div><div id="flex-nowrap">aa   bb</div></div>
+        <div id="grid"><div id="grid-pre">aa   bb</div></div>
+        <span id="ib-pre">aa   bb</span>
+        <span id="ib-nowrap">aa   bb</span>
+    "#;
+    let css = r#"
+        body { margin: 0; font-size: 10px; line-height: 12px; }
+        #flex { display: flex; width: 200px; gap: 10px; }
+        #flex-pre { white-space: pre; flex: none; }
+        #flex-nowrap { white-space: nowrap; flex: none; }
+        #grid { display: grid; grid-template-columns: auto; width: 200px; }
+        #grid-pre { white-space: pre; }
+        #ib-pre { display: inline-block; white-space: pre; }
+        #ib-nowrap { display: inline-block; white-space: nowrap; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+
+    let flex_pre = layout_box(&compilation, "flex-pre");
+    let flex_nowrap = layout_box(&compilation, "flex-nowrap");
+    approx(flex_pre.content.width, 35.0);
+    approx(flex_nowrap.content.width, 25.0);
+    approx(flex_nowrap.content.x - flex_pre.content.x, 45.0);
+    let flex_pre_text = text_run(&compilation, "flex-pre");
+    assert_eq!(flex_pre_text.lines.len(), 1);
+    assert_eq!(flex_pre_text.lines[0].text, "aa   bb");
+    let flex_nowrap_text = text_run(&compilation, "flex-nowrap");
+    assert_eq!(flex_nowrap_text.lines.len(), 1);
+    assert_eq!(flex_nowrap_text.lines[0].text, "aa bb");
+
+    let grid_pre = layout_box(&compilation, "grid-pre");
+    approx(grid_pre.content.width, 35.0);
+    assert_eq!(text_run(&compilation, "grid-pre").lines[0].text, "aa   bb");
+
+    let ib_pre = layout_box(&compilation, "ib-pre");
+    approx(ib_pre.content.width, 35.0);
+    let ib_pre_text = text_run(&compilation, "ib-pre");
+    assert_eq!(ib_pre_text.lines.len(), 1);
+    assert_eq!(ib_pre_text.lines[0].text, "aa   bb");
+    let ib_nowrap = layout_box(&compilation, "ib-nowrap");
+    approx(ib_nowrap.content.width, 25.0);
+    let ib_nowrap_text = text_run(&compilation, "ib-nowrap");
+    assert_eq!(ib_nowrap_text.lines.len(), 1);
+    assert_eq!(ib_nowrap_text.lines[0].text, "aa bb");
+}
 
 #[test]
 fn transform_skew_functions_map_angles_to_css_axes() {

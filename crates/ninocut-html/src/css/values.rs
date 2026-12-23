@@ -11,7 +11,7 @@ use crate::style::{
     BorderStyle, BoxShadow, BoxSizing, Dimension, Display, Easing, FlexDirection, FlexWrap,
     FontStyle, GradientStop, GridAutoFlow, GridLine, GridPlacement, IterationCount,
     JustifyContent, LineHeight, LinearGradient, Overflow, Position, RadialGradient, RadialShape,
-    Radius, TextAlign, TextTransform, TextShadow, TrackSize, TransformOp,
+    Radius, TextAlign, TextTransform, TextShadow, TrackSize, TransformOp, WhiteSpace,
 };
 
 use super::syntax::{
@@ -65,6 +65,7 @@ pub enum PropertyId {
     LineHeight,
     TextAlign,
     TextTransform,
+    WhiteSpace,
     Opacity,
     Overflow,
     Transform,
@@ -153,6 +154,7 @@ impl PropertyId {
             Self::LineHeight => "line-height",
             Self::TextAlign => "text-align",
             Self::TextTransform => "text-transform",
+            Self::WhiteSpace => "white-space",
             Self::Opacity => "opacity",
             Self::Overflow => "overflow",
             Self::Transform => "transform",
@@ -241,6 +243,7 @@ impl PropertyId {
             "line-height" => Self::LineHeight,
             "text-align" => Self::TextAlign,
             "text-transform" => Self::TextTransform,
+            "white-space" => Self::WhiteSpace,
             "opacity" => Self::Opacity,
             "overflow" => Self::Overflow,
             "transform" => Self::Transform,
@@ -364,6 +367,7 @@ pub enum PropertyValue {
     LineHeight(LineHeight),
     TextAlign(TextAlign),
     TextTransform(TextTransform),
+    WhiteSpace(WhiteSpace),
     Opacity(f32),
     Overflow(Overflow),
     Transform(Vec<TransformOp>),
@@ -1594,6 +1598,36 @@ fn parse_text_transform(components: &[Component], property: &str) -> Result<Prop
     }
 }
 
+fn parse_white_space(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let Some(component) = single(components) else {
+        return Err(ValueError::invalid(property, "expected a single white-space keyword"));
+    };
+    let Component::Ident(value) = component else {
+        return Err(ValueError::invalid(property, "expected a white-space keyword"));
+    };
+    let value = value.to_ascii_lowercase();
+    let mode = match value.as_str() {
+        "normal" => WhiteSpace::Normal,
+        "nowrap" => WhiteSpace::NoWrap,
+        "pre" => WhiteSpace::Pre,
+        "pre-wrap" => WhiteSpace::PreWrap,
+        "pre-line" => WhiteSpace::PreLine,
+        "break-spaces" => {
+            return Err(ValueError::unsupported(
+                property,
+                "white-space: break-spaces is not supported",
+            ))
+        }
+        other => {
+            return Err(ValueError::unsupported(
+                property,
+                format!("white-space: {other} is not supported"),
+            ))
+        }
+    };
+    Ok(PropertyValue::WhiteSpace(mode))
+}
+
 fn parse_overflow(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
     match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
         Some(value) => match value.as_str() {
@@ -1988,6 +2022,7 @@ pub(crate) fn parse_property(
         PropertyId::LineHeight => parse_line_height(components, context, name),
         PropertyId::TextAlign => parse_text_align(components, name),
         PropertyId::TextTransform => parse_text_transform(components, name),
+        PropertyId::WhiteSpace => parse_white_space(components, name),
         PropertyId::Opacity => parse_opacity(components, name),
         PropertyId::Overflow => parse_overflow(components, name),
         PropertyId::Transform => parse_transform(components, context, name),
