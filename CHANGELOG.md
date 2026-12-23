@@ -9,6 +9,19 @@ may contain breaking changes.
 
 ### Added
 
+- **Agent workflow engine (M37, branch CI 51216534420, ADR 0043):**
+  `ninocut workflow validate|run|status|resume` with strict bounded
+  `ninocut.workflow/v1` definitions (`schemas/workflow.schema.json`), dependency
+  DAG validation, deterministic topological execution, bounded immediate retries,
+  stop-on-failure, atomic per-attempt checkpoints at
+  `<project>/.ninocut/workflows/<run_id>.json`
+  (`schemas/workflow-checkpoint.schema.json`), and resume that verifies workflow
+  hash/project binding and skips succeeded steps. Executes allowlisted real
+  NinoCut CLI operations via explicit argv (no shell/PATH lookup), with typed
+  errors/capabilities/help/docs/skills/ADR 0043/tests. Limits: allowlisted ops
+  only, no input substitution/piping/conditionals/loops/timeouts/wall-clock
+  backoff/OS lock/cross-machine sync.
+
 - **Project memory and agent instructions (M37, branch CI 51193144806):**
   per-project `.ninocut/agent.json` (`ninocut.agent/v1`,
   `schemas/agent-memory.schema.json`) storing bounded advisory style, target,

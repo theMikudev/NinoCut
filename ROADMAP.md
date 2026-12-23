@@ -1665,9 +1665,9 @@ Acceptance evidence: branch CI 50413667051 Linux+Windows green;
 schedule file `<cache>/schedule.json` (`ninocut.marketplace-schedule/v1`);
 Actions endpoint `GET {api}/repos/{owner}/{repo}/actions/workflows/plugin-marketplace.yml/runs?per_page=1`.
 
-### M37 - Agent-first project operations ideas (Project Context Generator implemented; remaining proposed)
+### M37 - Agent-first project operations (implemented)
 
-Collected feature ideas (2026-12-22), in priority order from the idea list:
+Collected feature ideas (2026-12-22), all implemented across branch CIs:
 
 - **P0 Project Context Generator (implemented, branch CI 50945554384):**
   `ninocut project context [--node <id>] [--project <file>]` (`--json`
@@ -1739,10 +1739,31 @@ Collected feature ideas (2026-12-22), in priority order from the idea list:
   project/checkpoint schemas, capabilities/help/docs/skills/tests updated.
   Tags are static metadata only (not rendered/animated/resolved, no renaming/
   implicit references); non-empty tags affect scene content hash.
-- **P0 Agent Workflow Engine:** built-in multi-step workflow orchestration
-  (import, voiceover, composition, effects, preview render, inspect, repair,
-  final render) with inputs/outputs, dependencies, status, error reports,
-  retries, checkpoints and exact resume from last successful step.
+- **P0 Agent Workflow Engine (implemented, branch CI 51216534420, ADR 0043):**
+  `ninocut.workflow/v1` (`schemas/workflow.schema.json`, strict closed bounded
+  validation: unique step ids, dependency existence/self/cycles, reserved/global
+  flag rejection, clap-validated argv) and commands `workflow validate`, `run`,
+  `status [RUN_ID]`, `resume` (single JSON envelope or human output;
+  capabilities/help updated). Executes the current `ninocut` executable
+  directly with explicit argv (no shell/PATH lookup), cwd = session folder,
+  injected `--session-id`, `--json`, resolved project context; v1 allowlist:
+  project validate/context/info/doctor/patch apply; core node read/edit ops;
+  render start/capture/inspect; audio synth/analyze/compose/master. Deterministic
+  Kahn topological order (lowest definition index among ready steps), immediate
+  bounded retries 1..=5 with per-attempt errors/exit/output summary/truncation,
+  stop on first unrecoverable failure. Atomic per-attempt checkpoints at
+  `<project>/.ninocut/workflows/<run_id>.json` (`schemas/
+  workflow-checkpoint.schema.json`, create-new temp + fsync + rename + readback,
+  2 MiB cap, containment/symlink checks, deterministic derived run ids, typed
+  collisions); checkpoint/status include workflow hash/run id/status/steps with
+  attempts/errors/bounded outputs. Resume verifies raw workflow SHA-256, project
+  binding and checkpoint/definition integrity, increments resume_count, resets
+  non-succeeded steps, preserves/never re-executes succeeded steps; status list
+  capped 128 files/16 MiB aggregate skipping invalid entries. Limits: allowlisted
+  NinoCut ops only (no shell/external programs/install/update/uninstall/nested
+  workflows/input substitution/data piping/conditionals/loops/timeouts/wall-clock
+  backoff/OS lock/cross-machine sync); same-run concurrent processes can race
+  outside no-lock window. Docs/skills/ADR 0043/schemas/tests updated.
 - **Live Agent Event Stream (implemented, branch CI 51168473070):**
   `ninocut events [--follow] [--project FILE] [--inspect FILE]...
   [--evidence PATH]... [--interval-ms MS] [--max-events N] [--since N]
