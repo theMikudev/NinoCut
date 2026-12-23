@@ -376,6 +376,6 @@ fn forced_hover_can_switch_white_space_layout_mode() {
             .expect("box layout")
             .content
             .height,
-        12.0,
+        16.0,
     );
 }
