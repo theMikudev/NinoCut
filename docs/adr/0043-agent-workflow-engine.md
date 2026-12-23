@@ -84,9 +84,10 @@ programs, use shell interpolation, or escape the active session/project.
   fsync, rename, and exact readback verification before reporting success;
   a crash leaves the previous complete checkpoint. No wall-clock timestamps
   or random values are written.
-- A checkpoint records workflow hash (SHA-256 of raw workflow bytes), workflow
-  id/path (relative to session folder), project (relative to session folder),
-  status (`running|failed|succeeded`), `resume_count`, limits, and per-step
+- A checkpoint records workflow hash (SHA-256 of raw workflow bytes),
+  workflow schema/id/name/path (relative to session folder), project (relative
+  to session folder), status (`running|failed|succeeded`), `resume_count`,
+  limits, and per-step
   id/command/depends_on/status/attempts/max_attempts/exit_code/error/
   attempt_errors/output summary.
 - `capture_output: true` captures the final attempt's parsed `ninocut.cli/v1`

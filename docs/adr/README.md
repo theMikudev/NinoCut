@@ -43,3 +43,4 @@ current design; superseding records must reference the one they replace.
 | 0040 | M34 adjustment layers: childless group adjustment compositing over lower siblings |
 | 0041 | Reusable precompositions (precomps): definitions, instances, rational time mapping, isolation groups, CLI/schema |
 | 0042 | M34 track mattes: sibling alpha/luma/inverted mattes in scene, CPU/GPU render, CLI, schemas, bounds/caching |
+| 0043 | M37 P0 agent workflow engine: strict ninocut.workflow/v1, allowlisted direct NinoCut CLI steps, deterministic ordering/retries, atomic checkpoints, resume/status |

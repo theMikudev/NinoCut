@@ -573,7 +573,7 @@ fn run_executes_real_allowlisted_operations_records_checkpoints_and_status() {
     assert_eq!(data["workflow_schema"], "ninocut.workflow/v1");
     assert_eq!(data["workflow_hash"], workflow_hash);
     assert_eq!(data["workflow_path"], "run.json");
-    assert_eq!(data["status"], "succeeded");
+    assert_eq!(data["status"], "succeeded", "workflow run checkpoint: {data}");
     assert_eq!(data["resume_count"], 0);
     let steps = data["steps"].as_array().expect("steps");
     assert_eq!(steps.len(), 9);
@@ -1107,8 +1107,20 @@ fn capabilities_help_and_human_run_cover_workflow_commands() {
         String::from_utf8_lossy(&help_output.stdout),
         String::from_utf8_lossy(&help_output.stderr)
     );
-    for token in ["validate", "run", "status", "resume", "--run-id"] {
+    for token in ["validate", "run", "status", "resume"] {
         assert!(help_text.contains(token), "workflow --help missing {token}: {help_text}");
+    }
+    let mut run_help = h.session.command();
+    run_help.args(["workflow", "run", "--help"]);
+    let run_help_output = run_help.output().expect("workflow run help");
+    assert!(run_help_output.status.success());
+    let run_help_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&run_help_output.stdout),
+        String::from_utf8_lossy(&run_help_output.stderr)
+    );
+    for token in ["--run-id", "--project", "FILE"] {
+        assert!(run_help_text.contains(token), "workflow run --help missing {token}: {run_help_text}");
     }
 
     let project = h.project("WorkflowHumanProject");
