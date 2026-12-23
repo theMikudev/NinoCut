@@ -28,8 +28,8 @@ jobs:
           workspaces: ". -> target"
       - name: Check workspace
         run: cargo check --workspace --all-targets --locked
-      - name: Test workflow integration
-        run: cargo test --locked -p ninocut-cli --test m37_workflow -- --nocapture
+      - name: Test requested crates
+        run: cargo test --locked -p ninocut-cli -p ninocut-engine -p ninocut-scene
       - name: Test workflow schemas
         run: cargo test --locked -p ninocut-schemas
 
@@ -47,7 +47,7 @@ jobs:
           workspaces: ". -> target"
       - name: Check workspace
         run: cargo check --workspace --all-targets --locked
-      - name: Test workflow integration
-        run: cargo test --locked -p ninocut-cli --test m37_workflow -- --nocapture
+      - name: Test requested crates
+        run: cargo test --locked -p ninocut-cli -p ninocut-engine -p ninocut-scene
       - name: Test workflow schemas
         run: cargo test --locked -p ninocut-schemas

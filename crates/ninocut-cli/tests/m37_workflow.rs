@@ -673,9 +673,20 @@ fn run_executes_real_allowlisted_operations_records_checkpoints_and_status() {
         .collect();
     assert_eq!(names, vec!["full-run.json".to_owned()], "unexpected temp files: {names:?}");
 
+    let checkpoint_bytes = std::fs::read(&checkpoint_path).expect("checkpoint bytes");
     let status = h.ok(&sv(&["workflow", "status", "full-run"]));
     assert_eq!(status, data);
+    assert_eq!(
+        std::fs::read(&checkpoint_path).expect("checkpoint after status"),
+        checkpoint_bytes,
+        "status must be read-only"
+    );
     let list = h.ok(&sv(&["workflow", "status"]));
+    assert_eq!(
+        std::fs::read(&checkpoint_path).expect("checkpoint after list"),
+        checkpoint_bytes,
+        "status list must be read-only"
+    );
     assert_eq!(list["schema"], "ninocut.workflow.runs/v1");
     assert_eq!(list["count"], 1);
     assert_eq!(list["skipped"], 0);
@@ -1079,6 +1090,67 @@ fn containment_run_id_and_checkpoint_path_safety_reject_unsafe_state() {
     std::fs::write(&corrupt_path, b"{\"schema\":\"ninocut.workflow.checkpoint/v1\"}").expect("write corrupt");
     let corrupt = h.err(&sv(&["workflow", "status", "corrupt-run"]), "invalid_state");
     assert_eq!(corrupt["error"]["context"]["kind"], "invalid_checkpoint");
+}
+
+#[test]
+fn capture_output_is_bounded_and_marks_large_envelopes_truncated() {
+    let h = Harness::new("m37-workflow-capture-bound");
+    let project = h.project("WorkflowCaptureProject");
+    let operations: Vec<Value> = (0..30)
+        .map(|index| {
+            json!({
+                "op": "node.create",
+                "id": format!("n{index:02}"),
+                "kind": "rect",
+                "set": {"size": [10, 10], "fill": "#ff0000"}
+            })
+        })
+        .collect();
+    h.write_json(
+        "many.patch.json",
+        &json!({"schema": "ninocut.patch/v1", "operations": operations}),
+    );
+    let wf = workflow(
+        "truncate-flow",
+        vec![
+            {
+                let mut s = step("patch_many", &["project", "patch", "apply", "many.patch.json"]);
+                s["capture_output"] = json!(true);
+                s
+            },
+            {
+                let mut s = step("context_many", &["project", "context"]);
+                s["depends_on"] = json!(["patch_many"]);
+                s["capture_output"] = json!(true);
+                s
+            },
+        ],
+    );
+    let path = h.workflow_path("truncate.json", &wf);
+    let data = h.ok(&sv(&[
+        "workflow",
+        "run",
+        path.to_str().expect("workflow path UTF-8"),
+        "--run-id",
+        "truncate-run",
+    ]));
+    assert_eq!(data["status"], "succeeded");
+    let _ = project;
+    for id in ["patch_many", "context_many"] {
+        let output = &step_by_id(&data, id)["output"];
+        assert_eq!(output["capture_requested"], true);
+        assert_eq!(output["stdout_truncated"], false);
+        assert_eq!(output["stderr_truncated"], false);
+        assert_eq!(output["envelope_truncated"], true, "{id}: {output}");
+        assert!(output["envelope"].is_null(), "{id}: {output}");
+        assert_eq!(output["max_envelope_bytes"], 4096);
+        let envelope_bytes = output["envelope_bytes"].as_u64().expect("envelope_bytes");
+        assert!(
+            envelope_bytes > 4096,
+            "{id}: expected compact envelope > 4096 bytes, got {envelope_bytes}"
+        );
+        assert!(output["stdout_bytes"].as_u64().unwrap_or(0) >= envelope_bytes);
+    }
 }
 
 #[test]
