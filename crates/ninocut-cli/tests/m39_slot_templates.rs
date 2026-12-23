@@ -457,6 +457,7 @@ fn validate_show_apply_roundtrip_all_typed_slots_defaults_and_idempotence() {
         &project,
         &[("pic", "assets/pic.png"), ("vid", "assets/clip.mp4")],
     );
+    h.ok(&with_project(&["project", "save"], &project));
     h.settle(&project);
 
     let template = json!({
