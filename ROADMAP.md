@@ -1911,13 +1911,31 @@ Collected feature ideas (2026-12-22):
   targets, optional stretch, and animatable target positions for simplified
   character/object animation.
 
-### M40 - HTML import and special export focused release (proposed)
+### M40 - HTML import and special export focused release (in progress)
 
 A dedicated release should focus exclusively on substantially improving HTML
 import and special/dedicated export, with no unrelated features competing for
 scope. The goal is concentrated improvements, docs, skills, tests, and
 verification for the HTML import path and special export path so HTML-based
 workflows become significantly more capable and reliable.
+
+Progress:
+- **HTML/CSS import fidelity fixes (implemented, branch CI 51230997457):**
+  CSS `rotate()` is clockwise in y-down coordinates and `skewX()`/`skewY()`
+  parse/apply on correct axes (shared by render/appended HTML/html-frame
+  semantic export; list composition unchanged); root `html` relative
+  `font-size` resolves against configured initial root while descendants' rem
+  uses computed root (skips duplicate pass when unchanged); relative
+  positioning percentage insets resolve against nearest block-container
+  ancestor content box (definite height required for vertical, else auto;
+  inline ancestors skipped); `line-height` percentages (and font shorthand)
+  compute to fixed `Px` against element font-size and inherit as length while
+  unitless numbers remain inherited multipliers; `currentColor` resolves
+  against final cascaded color independent of declaration/specificity order
+  (`color: currentColor` uses inherited parent color). Tests/docs/html-scenes
+  skill updated. Remaining M40 scope: HTML import subset gaps (`white-space`,
+  group/HTML blend-mode and container opacity flattening, etc.) and special
+  export improvements (adjustment/precomp/export limitations).
 
 ## 11. Status and change policy
 

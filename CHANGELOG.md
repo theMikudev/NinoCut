@@ -130,6 +130,17 @@ may contain breaking changes.
 
 ### Fixed
 
+- **HTML/CSS import fidelity (M40, branch CI 51230997457):** CSS `rotate()`
+  now rotates clockwise in y-down coordinates and `skewX()`/`skewY()` parse
+  and shear on the correct axes; root `html` relative `font-size` no longer
+  applies twice while rem/em inheritance stays correct; relative positioning
+  percentage insets resolve against the containing block content box (vertical
+  needs definite height, inline ancestors skipped); `line-height` percentages
+  (including `font` shorthand) compute to fixed lengths and inherit as such
+  while unitless numbers stay multipliers; `currentColor` resolves against
+  the final cascaded color independent of declaration/specificity order.
+  Unit/integration tests, docs and html-scenes skill updated.
+
 - **M37 security/robustness hardening (branch CI 51134034605):** doctor
   `--apply-safe` now verifies raw project SHA-256 before save (typed
   stale_revision), verifies post-save bytes/re-analysis, preserves external
