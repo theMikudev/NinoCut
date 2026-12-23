@@ -9,6 +9,22 @@ may contain breaking changes.
 
 ### Added
 
+- **Slot-based project templates v1 (M39, branch CI 51393215999):**
+  `.ninocut/template.json` (`ninocut.template/v1`, `schemas/template.schema.json`)
+  defines bounded typed slots (`text|color|image|video|number|boolean` with
+  defaults/required/ranges/enums/max length) bound to allowlisted node
+  properties and locked nodes/properties. CLI `project template validate`,
+  `show`, and `apply --values FILE [--dry-run]` validate values/resulting
+  project, reject locked edits with typed `invalid_state` (`template_locked`),
+  report visibility impact and unanimated text-fit/overflow diagnostics
+  (warning-only), and apply atomically with rollback/idempotent changed:false/
+  stale-revision checks. Lock guards also apply to patch apply and direct node
+  mutations; invalid/unsafe templates fail closed. Context/doctor include
+  bounded template summary/diagnostics; docs/skills/schema/tests/capabilities
+  updated. Limits: project-local manifest only (no marketplace/placeholders/
+  loops/auto-resize); some low-level commands remain outside the lock guard
+  surface as documented.
+
 - **Motion-design quality checks v1 (M39, branch CI 51371536415):**
   `ninocut project qa [--project FILE] [--frame-range START:END] [--step N]
   [--min-text-hold-frames N] [--max-issues N] [--crowd-threshold N] [--json]`

@@ -1966,10 +1966,36 @@ Collected feature ideas (2026-12-22):
   unreported), crowd/judder/flash depend on step, judder only translation
   center. Capabilities/help/docs/skills/schema/tests updated. Easing/optical-
   flow pixel-accurate QA and pin validation remain for future models.
-- **Slot-Based Templates:** reusable project templates with typed editable
-  slots (text, color, image, video, number; ranges/validation), locked layers
-  and properties, per-instance values, automatic text fit/overflow checks, and
-  visibility-impact validation so agents can edit only approved slots.
+- **Slot-Based Templates v1 (implemented, branch CI 51393215999):** project-
+  local `.ninocut/template.json` (`ninocut.template/v1`,
+  `schemas/template.schema.json`, closed/bounded 256 KiB, max 64 slots/locks,
+  unknown fields rejected, safe path containment/symlink/non-regular
+  rejection) with typed slots `text|color|image|video|number|boolean`
+  (defaults/required/min/max/enum/one_of/max_length) bound to allowed node
+  properties (text/font/layout fields, colors via deterministic CSS hex <->
+  linear scene color, asset ids validated for kind, numbers/booleans for
+  opacity/transform/volume/speed/shape/text settings) and `locked` node IDs/
+  properties. CLI `project template validate`, `show`, `apply --values FILE
+  [--dry-run] [--project FILE]` with JSON envelopes/human output/capabilities/
+  help; apply validates values + resulting project, only applies bound
+  properties, rejects locked targets typed `invalid_state`
+  `kind=template_locked`, dry-run returns planned changes without writes,
+  atomic save/readback/single notify/rollback/idempotent changed:false/
+  stale-revision checks; diagnostics include visibility impact
+  (`visibility_changed`, effective opacity/visible before/after,
+  `hidden_node_change`) and unanimated CPU text layout (`text_layout`,
+  `text_overflow`, `text_missing_font`, `text_missing_glyph`, warning-only no
+  auto-resize). Lock guard also enforced in patch apply (`node.update/create/
+  delete/reparent`) and direct node create/update/delete/duplicate/reparent/
+  reorder/import; invalid/unsafe present templates fail closed typed
+  `template_invalid`. Context/doctor include bounded template summary/
+  diagnostics; doctor never modifies manifest. Limits: project-local manifest
+  over existing editable nodes (no composition language/marketplace/
+  placeholders/loops/conditionals/expressions/auto-resize); text fit is warning
+  only and may miss horizontal glyph overhang; low-level commands outside the
+  guard surface (`node effect/mask/plugin-effect`, `animation`, `precomp`,
+  `timeline`, `asset`, `project update`, `doctor --apply-safe`) may bypass
+  locks. Tests/docs/skills/schema updated.
 - **Automatic Video Variations:** generate multiple independent variants from
   a master project via declarative axes (palette, copy length, aspect ratio,
   timing, media, branding) with seeded deterministic combinations (e.g.
