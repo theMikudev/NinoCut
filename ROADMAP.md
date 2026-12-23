@@ -1948,8 +1948,25 @@ Progress:
   HTML frame export marks group/HTML-container non-normal blend as
   `raster_fallback` (`blend_mode: approximate`) and group/container opacity<1
   as `opacity: approximate`; precomp isolation unchanged. CPU+GPU parity tests/
-  docs/skills updated. Remaining M40 scope: HTML import subset gaps (`white-space`,
-  etc.) and special export improvements (adjustment/precomp/export limitations).
+  docs/skills updated.
+- **CSS white-space modes (implemented, branch CI 51263020735):** inherited
+  `white-space` supports `normal` (existing default unchanged), `nowrap`
+  (collapse, no automatic wrapping; `<br>`/block boundaries still break),
+  `pre` (preserve spaces/tabs/newlines, no automatic wrap), `pre-wrap`
+  (preserve and wrap at preserved break opportunities), and `pre-line`
+  (collapse spaces/tabs, preserve explicit newlines, wrap); tabs expand to
+  next multiple of 8 space advances from line start and emit as spaces. Applied
+  consistently in layout line boxes, width/height and intrinsic flex/grid/
+  inline-block sizing, appended HTML rendering, forced states, materialized
+  HTML text/metrics, and HTML-frame semantic export CSS/line text. Invalid/
+  unsupported values emit `html_invalid_value`/`html_unsupported_value`;
+  supported values no longer emit `html_unsupported_property`. Limits:
+  `break-spaces` unsupported, no full Unicode/bidi line-breaking (space/
+  newline based), unbroken long words do not soft-break, `pre-wrap` line-end
+  preserved whitespace may hang, `<pre>` does not implicitly set white-space.
+  Tests/docs/html-scenes skill updated. Remaining M40 scope: further HTML
+  import subset gaps and special export improvements (adjustment/precomp/export
+  limitations).
 
 ## 11. Status and change policy
 

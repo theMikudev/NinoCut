@@ -9,6 +9,15 @@ may contain breaking changes.
 
 ### Added
 
+- **CSS white-space modes (M40, branch CI 51263020735):** HTML/CSS now
+  supports inherited `white-space: normal|nowrap|pre|pre-wrap|pre-line` across
+  layout measurement, intrinsic flex/grid/inline-block sizing, appended
+  rendering, forced states, materialized HTML text/metrics, and HTML-frame
+  semantic export. Tabs expand deterministically to 8-space stops; invalid/
+  unsupported values (`break-spaces`) report typed CSS diagnostics and
+  supported values no longer emit `html_unsupported_property`. Docs/skills/
+  tests updated.
+
 - **Agent workflow engine (M37, branch CI 51216534420, ADR 0043):**
   `ninocut workflow validate|run|status|resume` with strict bounded
   `ninocut.workflow/v1` definitions (`schemas/workflow.schema.json`), dependency
