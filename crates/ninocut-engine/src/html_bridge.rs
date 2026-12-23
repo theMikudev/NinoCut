@@ -493,18 +493,22 @@ pub(crate) fn append_html(
             "HTML overflow clipping is approximated for rotated nodes",
         );
     }
+    let start = display.layers.len();
     paint_box(
         &compilation,
         root,
         Vec2::new(local_bounds.x, local_bounds.y),
         world,
-        opacity,
         clip,
         node,
         text_renderer,
         display,
         warnings,
     );
+    if opacity.is_finite() && opacity >= 0.0 && opacity < 1.0 && display.layers.len() > start {
+        let inner = display.layers.split_off(start);
+        display.push(Layer::group(node.clone(), inner).with_opacity(opacity));
+    }
 }
 
 pub(crate) fn css_transform_affine(
@@ -563,7 +567,6 @@ fn paint_box(
     box_id: BoxId,
     origin: Vec2,
     world: Affine,
-    parent_opacity: f32,
     clip: Rect,
     html_node: &NodeId,
     text_renderer: &Mutex<TextRenderer>,
@@ -574,10 +577,21 @@ fn paint_box(
         return;
     };
     let style = compilation.style(layout_box.dom);
-    let opacity = (parent_opacity * style.map_or(1.0, |style| style.opacity)).clamp(0.0, 1.0);
-    if opacity <= 0.0 {
+    let box_opacity = style.map_or(1.0, |style| {
+        if style.opacity.is_finite() {
+            style.opacity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    });
+    if box_opacity <= 0.0 {
         return;
     }
+    // CSS opacity applies once to the element's flattened paint result (box
+    // decorations, text, and descendants), not per painted layer. Boxes with
+    // opacity 1 paint directly and keep the existing layer structure.
+    let isolate = box_opacity < 1.0;
+    let start = display.layers.len();
     let world = world.compose(css_transform_affine(style, layout_box, origin));
 
     if let Some(style) = style {
@@ -586,7 +600,7 @@ fn paint_box(
             layout_box,
             origin,
             world,
-            opacity,
+            1.0,
             clip,
             html_node,
             display,
@@ -608,20 +622,19 @@ fn paint_box(
                 radius,
             )
             .with_affine(world)
-            .with_opacity(opacity)
             .with_clip(clip);
             display.push(layer);
         }
         // CSS paints the background image over the background color.
         paint_background_gradient(
-            style, layout_box, origin, world, opacity, clip, html_node, display,
+            style, layout_box, origin, world, 1.0, clip, html_node, display,
         );
         paint_border(
             style,
             layout_box,
             origin,
             world,
-            opacity,
+            1.0,
             clip,
             html_node,
             display,
@@ -677,7 +690,6 @@ fn paint_box(
                                 frame,
                             )
                             .with_affine(world)
-                            .with_opacity(opacity)
                             .with_clip(clip);
                             if shadow.blur > 0.0 {
                                 if shadow.blur > ninocut_render::MAX_BLUR_RADIUS {
@@ -693,7 +705,7 @@ fn paint_box(
                                 });
                             }
                             // Text shadows paint below glyphs and inside the
-                            // same clip/opacity as the text they belong to.
+                            // same clip and element opacity group as the text.
                             display.push(layer);
                         }
                         Err(error) => push_warning(
@@ -721,7 +733,6 @@ fn paint_box(
                         frame,
                     )
                     .with_affine(world)
-                    .with_opacity(opacity)
                     .with_clip(clip);
                     display.push(layer);
                 }
@@ -741,12 +752,19 @@ fn paint_box(
             *child,
             origin,
             world,
-            opacity,
             clip,
             html_node,
             text_renderer,
             display,
             warnings,
+        );
+    }
+
+    if isolate && display.layers.len() > start {
+        let inner = display.layers.split_off(start);
+        display.push(
+            Layer::group(layer_id(layout_box, html_node, "opacity"), inner)
+                .with_opacity(box_opacity),
         );
     }
 }

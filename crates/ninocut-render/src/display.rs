@@ -1179,6 +1179,21 @@ impl Layer {
         self
     }
 
+    /// True when this layer or any descendant group layer uses a non-normal
+    /// blend mode. Flattening a group without an offscreen isolation buffer is
+    /// only valid when every descendant blends normally, because a non-normal
+    /// descendant must blend against the group's transparent buffer instead of
+    /// the surrounding scene backdrop.
+    #[must_use]
+    pub(crate) fn subtree_has_non_normal_blend(&self) -> bool {
+        self.blend != BlendMode::Normal
+            || matches!(
+                &self.content,
+                LayerContent::Group(children)
+                    if children.iter().any(Layer::subtree_has_non_normal_blend)
+            )
+    }
+
     /// True when this layer, a nested group, or its track matte layers contain
     /// a plugin effect.
     #[must_use]

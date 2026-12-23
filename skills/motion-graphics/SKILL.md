@@ -87,6 +87,15 @@ ninocut node create --kind rect --id card --size 320,180 --position 540,960 --an
   `generic.scalar:effect.<index>.radius`. MainFX `directional_blur` is an
   FX plugin option with its own fuel limits and issues tracked in the
   `NinoCut-MainFX` repository, not native blur.
+- **Composite groups and opacity**: a `group`, an `html` container with
+  materialized children, or any node with own content plus children composites
+  its subtree in an isolated group; node opacity and blend mode apply once to
+  the flattened result (masks -> track matte -> effects -> opacity/blend).
+  Overlapping children under parent opacity 0.5 flatten to alpha 0.5, not
+  per-layer accumulation. CSS element opacity below 1 does the same for HTML
+  content. Groups flatten only when all descendants blend normally; a
+  non-normal descendant blend stays isolated in the group's transparent buffer
+  on CPU and GPU.
 
 - **Text**: `--box-size auto` (also omitted or `--clear-box`) measures laid-out
   text honoring `--max-width` and renders into the measured box; `node bounds`

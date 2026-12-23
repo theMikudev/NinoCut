@@ -1673,6 +1673,7 @@ fn visit(
         return Ok(());
     }
     let has_children = !graph.children(node_id).is_empty();
+    let is_precomp = matches!(&node.kind, NodeKind::Precomp { .. });
     let wrapper_plugin_effects = if has_children
         && matches!(&node.kind, NodeKind::Group | NodeKind::Html { .. })
     {
@@ -1686,11 +1687,28 @@ fn visit(
     } else {
         layer_matte.clone()
     };
-    let wrap_subtree = (!layer_masks.is_empty()
-        || !wrapper_plugin_effects.is_empty()
-        || subtree_matte)
-        && has_children
-        && (!matches!(&node.kind, NodeKind::Precomp { .. }) || subtree_matte);
+    // Any non-precomp node with children composites its own content and its
+    // children as one isolated group so that the node's opacity, blend mode,
+    // masks, plugin effects, and track matte apply once to the flattened
+    // subtree. Precomp keeps its own definition isolation group and only wraps
+    // a subtree matte (the historical behavior for precomp instances with
+    // children).
+    let wrap_subtree = has_children && (!is_precomp || subtree_matte);
+    let content_opacity = if wrap_subtree && !is_precomp {
+        1.0
+    } else {
+        effective_opacity
+    };
+    let content_blend = if wrap_subtree && !is_precomp {
+        BlendMode::Normal
+    } else {
+        node.blend_mode
+    };
+    let child_parent_opacity = if wrap_subtree && !is_precomp {
+        1.0
+    } else {
+        effective_opacity
+    };
     let node_masks: &[LayerMask] = if wrap_subtree { &[] } else { &layer_masks };
     let mask_start = wrap_subtree.then(|| display.layers.len());
 
@@ -1808,8 +1826,8 @@ fn visit(
                 id,
                 local_bounds,
                 world,
-                effective_opacity,
-                node.blend_mode,
+                content_opacity,
+                content_blend,
                 &material,
                 StrokeShape::RoundedRect { radius },
                 effects,
@@ -1826,8 +1844,8 @@ fn visit(
                 id,
                 local_bounds,
                 world,
-                effective_opacity,
-                node.blend_mode,
+                content_opacity,
+                content_blend,
                 &material,
                 StrokeShape::Ellipse,
                 effects,
@@ -1917,8 +1935,8 @@ fn visit(
                     display,
                     id,
                     world,
-                    effective_opacity,
-                    node.blend_mode,
+                    content_opacity,
+                    content_blend,
                     effects,
                     plugin_effects.clone(),
                     node_masks,
@@ -1970,8 +1988,8 @@ fn visit(
                     display,
                     id,
                     world,
-                    effective_opacity,
-                    node.blend_mode,
+                    content_opacity,
+                    content_blend,
                     effects,
                     plugin_effects.clone(),
                     node_masks,
@@ -2018,8 +2036,8 @@ fn visit(
                                 display,
                                 id,
                                 world,
-                                effective_opacity,
-                                node.blend_mode,
+                                content_opacity,
+                                content_blend,
                                 effects,
                                 plugin_effects.clone(),
                                 node_masks,
@@ -2065,8 +2083,8 @@ fn visit(
                         display,
                         id,
                         world,
-                        effective_opacity,
-                        node.blend_mode,
+                        content_opacity,
+                        content_blend,
                         effects,
                         plugin_effects.clone(),
                         node_masks,
@@ -2087,30 +2105,22 @@ fn visit(
             if !has_children {
                 let effects = layer_effects(&animated_effects, id, warnings);
                 let start = display.layers.len();
-                let needs_group = !effects.is_empty()
-                    || !plugin_effects.is_empty()
-                    || !node_masks.is_empty()
-                    || direct_matte.is_some();
-                // With effects or masks the layers are rendered into a group
-                // and the group's opacity is applied once at composite time.
-                let opacity = if needs_group {
-                    1.0
-                } else {
-                    effective_opacity
-                };
+                // Paint the static HTML document at full opacity so effects,
+                // masks, matte, opacity, and blend mode apply once to the
+                // flattened HTML result through the outer group.
                 html_bridge::append_html(
                     id,
                     markup,
                     html_states.get(id),
                     local_bounds,
                     world,
-                    opacity,
+                    1.0,
                     html_cache,
                     text_renderer,
                     display,
                     warnings,
                 );
-                if needs_group && display.layers.len() > start {
+                if display.layers.len() > start {
                     let inner = display.layers.split_off(start);
                     let mut group = Layer::group(id.clone(), inner)
                         .with_opacity(effective_opacity)
@@ -2240,8 +2250,8 @@ fn visit(
                                     display,
                                     id,
                                     world,
-                                    effective_opacity,
-                                    node.blend_mode,
+                                    content_opacity,
+                                    content_blend,
                                     effects,
                                     plugin_effects.clone(),
                                     node_masks,
@@ -2288,7 +2298,7 @@ fn visit(
             child,
             &child_display,
             world,
-            effective_opacity,
+            child_parent_opacity,
             effective_visible,
             time,
             text_renderer,
@@ -2305,10 +2315,18 @@ fn visit(
     if let Some(start) = mask_start {
         if display.layers.len() > start {
             let inner = display.layers.split_off(start);
-            let mut group = Layer::group(id.clone(), inner)
-                .with_opacity(1.0)
-                .with_plugin_effects(wrapper_plugin_effects)
-                .with_masks(layer_masks);
+            let mut group = if is_precomp {
+                Layer::group(id.clone(), inner)
+                    .with_opacity(1.0)
+                    .with_plugin_effects(wrapper_plugin_effects)
+                    .with_masks(layer_masks)
+            } else {
+                Layer::group(id.clone(), inner)
+                    .with_opacity(effective_opacity)
+                    .with_blend(node.blend_mode)
+                    .with_plugin_effects(wrapper_plugin_effects)
+                    .with_masks(layer_masks)
+            };
             if let Some(matte) = layer_matte {
                 group = group.with_matte(matte);
             }

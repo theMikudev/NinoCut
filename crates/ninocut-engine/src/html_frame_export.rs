@@ -481,6 +481,7 @@ impl FrameExporter<'_> {
                         .plugin_effects
                         .iter()
                         .any(|effect| effect.enabled)
+                        || eval.node.blend_mode != BlendMode::Normal
                     {
                         representation = "raster_fallback";
                         add_effect_features(&mut parity, &eval.node, &eval);
@@ -489,7 +490,7 @@ impl FrameExporter<'_> {
                             &mut parity,
                             "hierarchy",
                             HtmlParity::RasterFallback,
-                            "group plugin effects are evaluated by NinoCut over the composed subtree inside a per-group PNG tile; descendant elements are baked into the tile",
+                            "group plugin effects or a non-normal composite blend mode are evaluated by NinoCut over the composed subtree inside a per-group PNG tile; descendant elements are baked into the tile",
                         );
                         if self.fallback_body(&eval.node, &eval, ancestors, &mut inner)? {
                             skip_children = true;
@@ -502,6 +503,14 @@ impl FrameExporter<'_> {
                             HtmlParity::Exact,
                             "group has no own paint; children are emitted in scene paint order",
                         );
+                        if eval.node.opacity < 1.0 {
+                            add_feature(
+                                &mut parity,
+                                "opacity",
+                                HtmlParity::Approximate,
+                                "composite group opacity flattens children before compositing in NinoCut; per-child browser opacity can differ for overlapping content",
+                            );
+                        }
                         add_mask_features(&mut parity, &eval, ancestors);
                     }
                 }
@@ -830,6 +839,7 @@ impl FrameExporter<'_> {
                             .plugin_effects
                             .iter()
                             .any(|effect| effect.enabled)
+                            || eval.node.blend_mode != BlendMode::Normal
                         {
                             meta.insert("mode".to_owned(), json!("raster_fallback"));
                             extra.insert("html".to_owned(), Value::Object(meta));
@@ -838,7 +848,7 @@ impl FrameExporter<'_> {
                                 &mut parity,
                                 "html",
                                 HtmlParity::RasterFallback,
-                                "HTML container plugin effects are evaluated over the scene children inside a per-node PNG tile",
+                                "HTML container plugin effects or a non-normal composite blend mode are evaluated over the scene children inside a per-node PNG tile",
                             );
                             add_effect_features(&mut parity, &eval.node, &eval);
                             add_mask_features(&mut parity, &eval, ancestors);
@@ -853,6 +863,14 @@ impl FrameExporter<'_> {
                                 HtmlParity::Exact,
                                 "scene children render; the HTML node's own markup is ignored by the renderer",
                             );
+                            if eval.node.opacity < 1.0 {
+                                add_feature(
+                                    &mut parity,
+                                    "opacity",
+                                    HtmlParity::Approximate,
+                                    "HTML container opacity flattens scene children before compositing in NinoCut; per-child browser opacity can differ for overlapping content",
+                                );
+                            }
                             add_mask_features(&mut parity, &eval, ancestors);
                         }
                     } else if base_fallback_required(&eval, &eval.node, ancestors) {

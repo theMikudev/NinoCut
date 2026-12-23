@@ -567,6 +567,36 @@ Structural changes use `reparent`, `reorder`, and `duplicate`.
 | `--blend-mode normal|multiply|screen|add|overlay` | Blend mode |
 | `--adjustment [BOOL]` | Group adjustment layer (bare flag means `true`; `false` clears); see Adjustment layers |
 
+### Composite groups, opacity, and blend modes
+
+- **Container compositing:** a `group` node with children, an `html` node
+  with materialized children, and any node with both own content and children
+  composite their own paint and descendants into an isolated group. The node's
+  `opacity` and `blend_mode` apply once to the flattened result, not
+  separately to each child, so two overlapping opaque children inside an
+  opacity-0.5 group flatten to alpha 0.5 (sRGB ~188 over black) instead of
+  ~0.75. Masks, track matte, and plugin effects share that group wrapper in the
+  documented order (masks -> matte -> effects -> opacity/blend); native
+  effects on `group` or materialized `html` nodes remain unsupported with
+  `unsupported_effect_on_group`.
+- **Leaf HTML/CSS opacity:** a childless `html` node paints its whole
+  document into one group so node opacity, blend mode, masks, effects, and
+  matte apply once to the flattened HTML result. CSS `opacity` below 1 on an
+  HTML element likewise wraps that element's box decorations, text, and
+  descendants in a group before applying the element opacity once. Single
+  box/text layers keep their existing opacity result.
+- **Renderer isolation:** CPU and GPU renderers flatten a `normal`/opacity-1/
+  unclipped/unmasked/unaffected group only when no descendant uses a non-normal
+  blend mode; otherwise the group renders into its transparent isolation
+  buffer so a descendant `multiply`/`screen`/`add`/`overlay` blends
+  against the group content rather than the scene backdrop. Simple neutral
+  groups keep the direct-paint fast path.
+- **HTML frame export parity:** a group or HTML-container node with a
+  non-normal blend mode is emitted as a per-node `raster_fallback` tile with
+  `blend_mode: approximate`; group/container opacity below 1 is reported as
+  `opacity: approximate` because browser per-child opacity can differ from
+  NinoCut's flattened group opacity.
+
 ### Anchor and pivot semantics
 
 With intrinsic size W,H, anchor `(ax, ay)`, and position `(px, py)`, the

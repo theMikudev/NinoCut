@@ -1034,7 +1034,8 @@ impl<'a, 'p> RenderState<'a, 'p> {
             && layer.matte.is_none()
             && layer.clip.is_none()
             && layer.blend == BlendMode::Normal
-            && (layer.opacity - 1.0).abs() <= 1.0e-4;
+            && (layer.opacity - 1.0).abs() <= 1.0e-4
+            && !layer.subtree_has_non_normal_blend();
         let offscreen = has_effects
             || !layer.masks.is_empty()
             || layer.matte.is_some()

@@ -31,8 +31,11 @@ ninocut node update html-card --markup-file scene.html --size 640,360 --session-
 
 - `--size W,H` is the viewport; layout starts at the node's local origin. The
   node transform, opacity, masks, effects, and blend mode apply to the whole
-  document. Each element gets a stable scene id (`html:<id>` or
-  `html:dom:<path>`). Built-in `node effect add/update` is allowed on
+  flattened document in one isolated group (overlapping boxes do not accumulate
+  per-layer alpha). CSS `opacity < 1` on an element similarly flattens that
+  element's decorations, text, and descendants before applying opacity once;
+  single-box/text opacity is unchanged. Each element gets a stable scene id
+  (`html:<id>` or `html:dom:<path>`). Built-in `node effect add/update` is allowed on
   unmaterialized HTML nodes but rejected typed `invalid_argument` once the
   HTML node has child scene nodes (`project materialize-html`); apply effects
   before materializing or to child nodes. Non-adjustment group nodes also
@@ -158,7 +161,10 @@ change compiled state.
 ## Materialize and force interaction states
 
 Turn every HTML box into an addressable native scene node (group + background
-rect + text nodes with `html:<id>` IDs):
+rect + text nodes with `html:<id>` IDs). After materialization the `html`
+node is a container: its own markup is ignored, and its node opacity/blend
+compose the materialized child subtree as one isolated group, with each
+materialized element group also flattening its own opacity/blend once:
 
 ```pwsh
 ninocut project materialize-html --session-id <ID> --json
