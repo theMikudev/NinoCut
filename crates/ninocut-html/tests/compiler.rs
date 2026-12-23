@@ -1365,3 +1365,37 @@ fn relative_percentage_insets_resolve_against_containing_block() {
     approx(indef_child.content.y - indef.content.y, 0.0);
 }
 
+
+#[test]
+fn transform_skew_functions_map_angles_to_css_axes() {
+    let compilation = compile(
+        "<div id=\"sk\"></div>",
+        &["#sk { transform: skewX(10deg) skewY(20deg) skew(30deg, 40deg); }"],
+        &options(),
+    )
+    .expect("compile");
+    let style = compilation.style(element(&compilation, "sk")).expect("style");
+    assert_eq!(style.transform.len(), 3);
+    match style.transform[0] {
+        ninocut_html::TransformOp::Skew { x, y } => {
+            approx(x, 10.0);
+            approx(y, 0.0);
+        }
+        other => panic!("unexpected skewX transform: {other:?}"),
+    }
+    match style.transform[1] {
+        ninocut_html::TransformOp::Skew { x, y } => {
+            approx(x, 0.0);
+            approx(y, 20.0);
+        }
+        other => panic!("unexpected skewY transform: {other:?}"),
+    }
+    match style.transform[2] {
+        ninocut_html::TransformOp::Skew { x, y } => {
+            approx(x, 30.0);
+            approx(y, 40.0);
+        }
+        other => panic!("unexpected skew transform: {other:?}"),
+    }
+}
+

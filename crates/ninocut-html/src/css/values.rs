@@ -1354,6 +1354,22 @@ fn parse_transform(components: &[Component], context: ResolveContext, property: 
                             .unwrap_or(0.0);
                         TransformOp::Skew { x, y }
                     }
+                    "skewx" => {
+                        let x = arguments
+                            .first()
+                            .and_then(|group| single(group))
+                            .and_then(parse_angle)
+                            .ok_or_else(|| ValueError::invalid(property, "skewX() needs an angle"))?;
+                        TransformOp::Skew { x, y: 0.0 }
+                    }
+                    "skewy" => {
+                        let y = arguments
+                            .first()
+                            .and_then(|group| single(group))
+                            .and_then(parse_angle)
+                            .ok_or_else(|| ValueError::invalid(property, "skewY() needs an angle"))?;
+                        TransformOp::Skew { x: 0.0, y }
+                    }
                     other => {
                         return Err(ValueError::unsupported(
                             property,
