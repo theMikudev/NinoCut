@@ -44,3 +44,4 @@ current design; superseding records must reference the one they replace.
 | 0041 | Reusable precompositions (precomps): definitions, instances, rational time mapping, isolation groups, CLI/schema |
 | 0042 | M34 track mattes: sibling alpha/luma/inverted mattes in scene, CPU/GPU render, CLI, schemas, bounds/caching |
 | 0043 | M37 P0 agent workflow engine: strict ninocut.workflow/v1, allowlisted direct NinoCut CLI steps, deterministic ordering/retries, atomic checkpoints, resume/status |
+| 0044 | M38 native motion blur engine v1: scene/node settings, exact rational subframe times, linear premultiplied temporal accumulation, CLI overrides, cache/dirty/split semantics |
