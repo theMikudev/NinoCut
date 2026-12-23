@@ -506,7 +506,7 @@ fn run_executes_real_allowlisted_operations_records_checkpoints_and_status() {
                         "render",
                         "start",
                         "--output",
-                        "renders/dry.mp4",
+                        "WorkflowRunProject/renders/dry.mp4",
                         "--frame",
                         "0",
                         "--dry-run",
@@ -535,7 +535,7 @@ fn run_executes_real_allowlisted_operations_records_checkpoints_and_status() {
                         "audio",
                         "synth",
                         "--output",
-                        "tone.wav",
+                        "WorkflowRunProject/tone.wav",
                         "--waveform",
                         "sine",
                         "--duration",
@@ -547,7 +547,7 @@ fn run_executes_real_allowlisted_operations_records_checkpoints_and_status() {
                 s
             },
             {
-                let mut s = step("audio_analyze", &["audio", "analyze", "tone.wav"]);
+                let mut s = step("audio_analyze", &["audio", "analyze", "WorkflowRunProject/tone.wav"]);
                 s["depends_on"] = json!(["audio_synth"]);
                 s["capture_output"] = json!(true);
                 s
@@ -636,7 +636,8 @@ fn run_executes_real_allowlisted_operations_records_checkpoints_and_status() {
     assert!(
         render_dry["output"]
             .as_str()
-            .is_some_and(|output| output.ends_with("renders/dry.mp4") || output.ends_with("renders\\dry.mp4")),
+            .is_some_and(|output| output.ends_with("WorkflowRunProject/renders/dry.mp4")
+                || output.ends_with("WorkflowRunProject\\renders\\dry.mp4")),
         "unexpected dry-run output path: {}",
         render_dry["output"]
     );
@@ -644,7 +645,10 @@ fn run_executes_real_allowlisted_operations_records_checkpoints_and_status() {
         step_by_id(&data, "audio_analyze")["output"]["envelope"]["command"],
         "audio.analyze"
     );
-    assert!(h.session.folder.join("tone.wav").is_file(), "audio synth output missing");
+    assert!(
+        project.parent().expect("project dir").join("tone.wav").is_file(),
+        "audio synth output missing"
+    );
     let node = h.ok(&sv(&[
         "node",
         "show",
