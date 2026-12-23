@@ -44,6 +44,13 @@ fn background(compilation: &Compilation, id: &str) -> [u8; 4] {
         .to_srgba8()
 }
 
+fn approx(actual: f32, expected: f32) {
+    assert!(
+        (actual - expected).abs() <= 0.05,
+        "expected {expected}, got {actual}"
+    );
+}
+
 #[test]
 fn hover_changes_background_and_text_color() {
     let html = r#"<div id="card" class="card">Card</div>"#;
