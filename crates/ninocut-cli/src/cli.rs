@@ -31,7 +31,7 @@ pub struct MotionBlurArgs {
     pub no_motion_blur: bool,
 
     /// Shutter openness in degrees 0..=360 (0 bypasses blur; default scene value 180).
-    #[arg(long, value_name = "DEGREES")]
+    #[arg(long, value_name = "DEGREES", allow_hyphen_values = true)]
     pub shutter_angle: Option<f32>,
 
     /// Temporal subframe samples per output frame 1..=32 (1 bypasses blur; default scene value 8).
