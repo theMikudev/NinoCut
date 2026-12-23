@@ -2011,7 +2011,7 @@ mod tests {
             "operations": [
                 {"op": "node.update", "id": "n000", "set": {"name": "Updated"}},
                 {"op": "node.create", "id": "broken", "kind": "rect",
-                 "set": {"track_matte": "broken"}}
+                 "set": {"size": [4, 5], "track_matte": "missing-matte"}}
             ]
         });
         let parsed = parse_patch_document(&document.to_string()).unwrap();

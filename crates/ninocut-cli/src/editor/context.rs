@@ -969,7 +969,7 @@ fn font_load_error_status(error: ErrorInfo, diagnostics: &mut Vec<Value>) -> Val
     })
 }
 
-pub(crate) fn collect_fonts_filtered(
+fn collect_fonts_filtered(
     project: &Project,
     focus: Option<&NodeId>,
     diagnostics: &mut Vec<Value>,
@@ -1059,7 +1059,7 @@ pub(crate) fn collect_fonts_filtered(
     }
 }
 
-pub(crate) fn collect_fonts(project: &Project, diagnostics: &mut Vec<Value>) -> FontReport {
+fn collect_fonts(project: &Project, diagnostics: &mut Vec<Value>) -> FontReport {
     collect_fonts_filtered(project, None, diagnostics)
 }
 fn font_section(report: &FontReport, focus: Option<&str>) -> Value {
@@ -1435,7 +1435,7 @@ fn collect_plugins_impl(
     }
 }
 
-pub(crate) fn collect_plugins(project: &Project, diagnostics: &mut Vec<Value>) -> PluginReport {
+fn collect_plugins(project: &Project, diagnostics: &mut Vec<Value>) -> PluginReport {
     collect_plugins_impl(project, None, diagnostics, true)
 }
 
