@@ -227,7 +227,7 @@ fn primary_template() -> Value {
             },
             "headline": {
                 "type": "text",
-                "one_of": ["Alpha", "Beta"],
+                "one_of": ["Hello", "Beta"],
                 "default": "Hello",
                 "target": {"node": "title", "property": "content"}
             },
