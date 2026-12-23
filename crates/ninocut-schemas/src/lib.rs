@@ -93,6 +93,9 @@ pub const HTML_FRAME_EXPORT_SCHEMA: &str =
 /// Raw JSON text of the ninocut.patch/v1 atomic project patch schema.
 pub const PATCH_SCHEMA: &str =
     include_str!("../../../schemas/patch.schema.json");
+/// Raw JSON text of the ninocut.template/v1 slot-based project template schema.
+pub const TEMPLATE_SCHEMA: &str =
+    include_str!("../../../schemas/template.schema.json");
 /// Raw JSON text of the ninocut.event/v1 live agent event record schema.
 pub const EVENT_SCHEMA: &str =
     include_str!("../../../schemas/event.schema.json");
@@ -246,6 +249,13 @@ pub const ALL_SCHEMAS: &[SchemaDocument] = &[
         id: "ninocut.patch/v1",
         title: "NinoCut atomic project patch",
         json: PATCH_SCHEMA,
+    },
+    SchemaDocument {
+        name: "template",
+        file: "template.schema.json",
+        id: "ninocut.template/v1",
+        title: "NinoCut slot-based project template",
+        json: TEMPLATE_SCHEMA,
     },
     SchemaDocument {
         name: "event",

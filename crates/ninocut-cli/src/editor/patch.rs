@@ -19,6 +19,7 @@ use crate::editor::common::{
 };
 use crate::editor::node::{apply_node_edits, parse_kind, placeholder_kind};
 use crate::editor::precomp::validate_precomp_source;
+use crate::editor::template::{self, TemplateLocks};
 use crate::editor_cli::NodeEditArgs;
 use crate::output::Output;
 
@@ -119,6 +120,7 @@ impl PatchOperation {
 
 struct PatchContext<'a> {
     project: &'a mut Project,
+    locks: Option<&'a TemplateLocks>,
     touched: BTreeMap<(String, String), usize>,
     deleted: BTreeMap<String, usize>,
     created: BTreeMap<String, usize>,
@@ -1093,6 +1095,14 @@ fn apply_update(
             format!("scene node `{id}` does not exist"),
         ));
     };
+    if let Some(locks) = ctx.locks {
+        let fields: Vec<&str> = set.fields.iter().map(String::as_str).collect();
+        locks.check_update_fields(
+            &format!("patch operation {op_index} (node.update)"),
+            id,
+            &fields,
+        )?;
+    }
     for field in &set.fields {
         check_field_conflict(ctx, op_index, id, field)?;
     }
@@ -1199,6 +1209,13 @@ fn apply_create(
             ));
         }
     }
+    if let Some(locks) = ctx.locks {
+        locks.check_create(
+            &format!("patch operation {op_index} (node.create)"),
+            id,
+            parent.as_ref(),
+        )?;
+    }
     for field in &set.fields {
         check_field_conflict(ctx, op_index, id, field)?;
     }
@@ -1279,6 +1296,13 @@ fn apply_delete(
             "id",
             format!("scene node `{id}` does not exist"),
         ));
+    }
+    if let Some(locks) = ctx.locks {
+        locks.check_delete(
+            &format!("patch operation {op_index} (node.delete)"),
+            &ctx.project.scene,
+            id,
+        )?;
     }
     let removed = ctx
         .project
@@ -1379,6 +1403,14 @@ fn apply_reparent(
             ));
         }
     }
+    if let Some(locks) = ctx.locks {
+        locks.check_reparent(
+            &format!("patch operation {op_index} (node.reparent)"),
+            &ctx.project.scene,
+            id,
+            parent.as_ref(),
+        )?;
+    }
     check_field_conflict(ctx, op_index, id, "parent")?;
     let before_parent = before_node.parent.as_ref().map(ToString::to_string);
     let before_index = sibling_index(&ctx.project.scene, id)?;
@@ -1474,9 +1506,13 @@ fn run_operations(
     Ok(())
 }
 
-fn new_patch_context(project: &mut Project) -> PatchContext<'_> {
+fn new_patch_context<'a>(
+    project: &'a mut Project,
+    locks: Option<&'a TemplateLocks>,
+) -> PatchContext<'a> {
     PatchContext {
         project,
+        locks,
         touched: BTreeMap::new(),
         deleted: BTreeMap::new(),
         created: BTreeMap::new(),
@@ -1490,13 +1526,22 @@ fn apply_operations(
     operations: &[PatchOperation],
     session_id: Option<&str>,
 ) -> Result<(Vec<Value>, Vec<String>), ErrorInfo> {
+    apply_operations_with_locks(project, operations, session_id, None)
+}
+
+fn apply_operations_with_locks(
+    project: &mut Project,
+    operations: &[PatchOperation],
+    session_id: Option<&str>,
+    locks: Option<&TemplateLocks>,
+) -> Result<(Vec<Value>, Vec<String>), ErrorInfo> {
     if operations.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
     let preexisting_asset_error = validate_asset_references(project).is_err();
     let mut working = project.clone();
     let (changes, changed_nodes) = {
-        let mut ctx = new_patch_context(&mut working);
+        let mut ctx = new_patch_context(&mut working, locks);
         run_operations(
             &mut ctx,
             operations,
@@ -1515,7 +1560,7 @@ fn apply_operations(
         // fails, replay the old per-operation validation path to preserve the
         // first failing operation index and exact error.
         let mut replay = project.clone();
-        let mut replay_ctx = new_patch_context(&mut replay);
+        let mut replay_ctx = new_patch_context(&mut replay, locks);
         run_operations(
             &mut replay_ctx,
             operations,
@@ -1726,6 +1771,7 @@ fn apply_patch(
     let before_revision = sha256_hex(project_raw.as_bytes());
     let before_scene_hash = project.scene.content_hash_hex().map_err(scene_error)?;
     let before_node_count = project.scene.node_count();
+    let template_locks = template::load_guard_for_project(&project_file, &project)?;
 
     let patch_raw = read_session_text_file(patch_file, session_id, "patch", MAX_PATCH_BYTES)?;
     let operations = parse_patch_document(&patch_raw)?;
@@ -1746,7 +1792,12 @@ fn apply_patch(
         }
     }
 
-    let (changes, changed_nodes) = apply_operations(&mut project, &operations, session_id)?;
+    let (changes, changed_nodes) = apply_operations_with_locks(
+        &mut project,
+        &operations,
+        session_id,
+        template_locks.as_ref(),
+    )?;
     let changed = !changes.is_empty();
     let after_scene_hash = if changed {
         project.scene.content_hash_hex().map_err(scene_error)?

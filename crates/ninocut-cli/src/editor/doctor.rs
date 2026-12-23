@@ -36,6 +36,7 @@ use crate::editor::common::{
 };
 use crate::editor::context::shared_static_diagnostics;
 use crate::editor::memory::{self, AgentMemory, MemoryFile};
+use crate::editor::template;
 use crate::output::Output;
 
 /// Schema identifier of the project doctor payload.
@@ -205,6 +206,9 @@ fn suggested_action(code: &str, issue: &Value) -> String {
         }
         "memory_fps_mismatch" => {
             "Update `.ninocut/agent.json` with `ninocut project memory set --file <FILE> --project <FILE>` or run `ninocut project update --fps <rate>` if the project should match memory.".to_owned()
+        }
+        code if code.starts_with("template_") || code.starts_with("slot_") || code.starts_with("lock_") => {
+            "Fix `.ninocut/template.json` (schema, slots, targets, locks) and rerun `ninocut project template validate --json`.".to_owned()
         }
         "missing_node"
         | "missing_parent"
@@ -1159,6 +1163,30 @@ fn analyze_parsed_project(
     if let Some(memory) = memory_state.memory() {
         issues.extend(memory_advisory_issues(&project, &memory_state, memory));
     }
+    let template_state = template::load_template_state(project_file, &project);
+    let template_path = template_state.path().display().to_string();
+    for entry in template_state.issues() {
+        let mut targets: Vec<(&str, Value)> = vec![("path", json!(&template_path))];
+        if let Some(field) = &entry.field {
+            targets.push(("field", json!(field)));
+        }
+        if let Some(slot) = &entry.slot {
+            targets.push(("slot", json!(slot)));
+        }
+        if let Some(node) = &entry.node {
+            targets.push(("node", json!(node)));
+        }
+        if let Some(property) = &entry.property {
+            targets.push(("property", json!(property)));
+        }
+        issues.push(issue(
+            entry.code,
+            entry.severity,
+            entry.message.clone(),
+            &targets,
+            false,
+        ));
+    }
     if validation_ok {
         issues.extend(precomp_extra_issues(&project));
     }
@@ -1530,6 +1558,8 @@ fn report_payload(
         "max_list_items": MAX_DOCTOR_LIST_ITEMS,
         "max_project_json_bytes": MAX_PROJECT_JSON_BYTES,
         "max_memory_json_bytes": memory::MAX_AGENT_MEMORY_BYTES,
+        "max_template_json_bytes": template::MAX_TEMPLATE_JSON_BYTES,
+        "template_checked": "Project template .ninocut/template.json schema, bindings, types, locks, and defaults validation (read-only; never modified by --apply-safe).",
         "memory_checked": "Project memory .ninocut/agent.json validation, preferred plugin availability/disabled state (installed registry), and resolution/fps mismatch info; advisory only, never enforced at render and never modified by --apply-safe.",
         "issues_truncated": issues_truncated,
         "safe_fixes_truncated": safe_fixes_truncated,

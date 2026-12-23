@@ -19,6 +19,7 @@ use crate::editor::common::{
     ProjectArg,
 };
 use crate::editor::memory;
+use crate::editor::template;
 use crate::editor::project::{
     color_hex, diagnostic, focused_static_project_diagnostics, static_project_diagnostics,
     AssetFileProblem, AssetFileState,
@@ -100,6 +101,10 @@ fn limits_value() -> Value {
         "max_memory_preferred_plugins": memory::MAX_MEMORY_PREFERRED_PLUGINS,
         "max_memory_resolution_dimension": memory::MAX_MEMORY_RESOLUTION,
         "max_memory_errors": memory::MAX_MEMORY_ISSUES,
+        "max_template_json_bytes": template::MAX_TEMPLATE_JSON_BYTES,
+        "max_template_slots": template::MAX_TEMPLATE_SLOTS,
+        "max_template_locked_entries": template::MAX_TEMPLATE_LOCK_ENTRIES,
+        "max_template_errors": template::MAX_TEMPLATE_ISSUES,
         "note": "Static read-only context. Lists are truncated at these limits with truncated flags; asset SHA-256 hashes are skipped above max_asset_hash_bytes or after the aggregate max_asset_hash_total_bytes budget is exhausted; metadata is summarized; checkpoints are capped; media dimensions/durations and render-time warnings are not probed.",
     })
 }
@@ -2007,6 +2012,10 @@ fn build_payload(
     for entry in memory::diagnostic_entries(&memory_state) {
         diagnostics.push(entry);
     }
+    let template_state = template::load_template_state(project_file, project);
+    for entry in template::diagnostic_entries(&template_state) {
+        diagnostics.push(entry);
+    }
     let state = state_section(project, project_file, session_id, &checkpoints)?;
     let mut payload = json!({
         "schema": PROJECT_CONTEXT_SCHEMA,
@@ -2023,6 +2032,7 @@ fn build_payload(
         "metadata": metadata_summary(project.scene.metadata()),
         "duration": project_duration(project),
         "memory": memory::context_section(&memory_state),
+        "template": template::context_section(&template_state),
         "state": state,
         "limits": limits_value(),
     });

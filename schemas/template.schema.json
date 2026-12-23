@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ninocut.template/v1",
+  "title": "NinoCut slot-based project template",
+  "description": "Bounded project-local template manifest stored at .ninocut/template.json. Slots bind typed values to existing node/property targets; locked entries protect nodes and properties. Unknown fields, unsafe paths, wrong types, and invalid bindings are rejected by NinoCut validation.",
+  "type": "object",
+  "required": ["schema"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "ninocut.template/v1"},
+    "id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"},
+    "name": {"type": "string", "minLength": 1, "maxLength": 128},
+    "description": {"type": "string", "maxLength": 1024},
+    "slots": {
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
+      "patternProperties": {
+        "^[A-Za-z][A-Za-z0-9_-]*$": {"$ref": "#/$defs/slot"}
+      },
+      "additionalProperties": false
+    },
+    "locked": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {"$ref": "#/$defs/lock"}
+    }
+  },
+  "$defs": {
+    "node_id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "slot": {
+      "type": "object",
+      "required": ["type", "target"],
+      "additionalProperties": false,
+      "not": {"required": ["enum", "one_of"]},
+      "properties": {
+        "type": {"type": "string", "enum": ["text", "color", "image", "video", "number", "boolean"]},
+        "required": {"type": "boolean"},
+        "default": {},
+        "min": {"type": "number"},
+        "max": {"type": "number"},
+        "enum": {"type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true},
+        "one_of": {"type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true},
+        "max_length": {"type": "integer", "minimum": 1, "maximum": 4096},
+        "description": {"type": "string", "maxLength": 1024},
+        "target": {
+          "type": "object",
+          "required": ["node", "property"],
+          "additionalProperties": false,
+          "properties": {
+            "node": {"$ref": "#/$defs/node_id"},
+            "property": {
+              "type": "string",
+              "enum": [
+                "visible", "opacity", "position", "position.x", "position.y", "position.z",
+                "rotation", "rotation.x", "rotation.y", "rotation.z",
+                "scale", "scale.x", "scale.y", "scale.z",
+                "fill", "stroke_color", "stroke_width", "size", "size.width", "size.height",
+                "corner_radius", "adjustment", "asset", "looped", "volume", "speed",
+                "content", "font_family", "font_size", "font_weight", "font_style",
+                "text_color", "line_height", "letter_spacing", "max_width", "box_size"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "lock": {
+      "oneOf": [
+        {"$ref": "#/$defs/node_id"},
+        {
+          "type": "object",
+          "required": ["node", "properties"],
+          "additionalProperties": false,
+          "properties": {
+            "node": {"$ref": "#/$defs/node_id"},
+            "properties": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {"type": "string", "minLength": 1, "maxLength": 64}
+            }
+          }
+        }
+      ]
+    }
+  }
+}

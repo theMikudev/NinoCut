@@ -691,6 +691,8 @@ fn capability_path_is_mutating(path: &str) -> bool {
             | "workflow.validate"
             | "workflow.status"
             | "project.qa"
+            | "project.template.validate"
+            | "project.template.show"
     ) {
         return false;
     }
@@ -877,6 +879,9 @@ fn capabilities() -> Vec<Capability> {
         "project.validate",
         "project.save",
         "project.patch.apply",
+        "project.template.validate",
+        "project.template.show",
+        "project.template.apply",
         "workflow.validate",
         "workflow.run",
         "workflow.status",
@@ -8158,6 +8163,9 @@ fn dispatch_project(
         }
         ProjectCommand::Patch { command } => {
             editor::patch::dispatch(command, session_id, output)
+        }
+        ProjectCommand::Template { command } => {
+            editor::template::dispatch(command, session_id, output)
         }
         ProjectCommand::Open { project } => {
             let record = active_session(session_id)?;

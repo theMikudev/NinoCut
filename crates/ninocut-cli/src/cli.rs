@@ -1556,6 +1556,12 @@ pub enum ProjectCommand {
         command: ProjectPatchCommand,
     },
 
+    /// Validate, inspect, and apply slot-based project templates (.ninocut/template.json).
+    Template {
+        #[command(subcommand)]
+        command: ProjectTemplateCommand,
+    },
+
     /// Open an existing project.
     Open {
         /// Path to the project file.
@@ -1587,6 +1593,7 @@ impl ProjectCommand {
             Self::Validate { .. } => "project.validate",
             Self::Save { .. } => "project.save",
             Self::Patch { command } => command.path(),
+            Self::Template { command } => command.path(),
             Self::Open { .. } => "project.open",
             Self::Close => "project.close",
         }
@@ -1623,6 +1630,46 @@ impl ProjectPatchCommand {
     fn path(&self) -> &'static str {
         match self {
             Self::Apply { .. } => "project.patch.apply",
+        }
+    }
+}
+
+/// Project template subcommands.
+#[derive(Debug, Subcommand)]
+pub enum ProjectTemplateCommand {
+    /// Validate .ninocut/template.json schema, bindings, types, locks, and defaults against the project (read-only).
+    Validate {
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+
+    /// Show the validated project template report plus current bound slot values (read-only).
+    Show {
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+
+    /// Validate slot values and apply bound node properties atomically.
+    Apply {
+        /// Slot values JSON object inside the active session folder (max 256 KiB).
+        #[arg(long, value_name = "FILE")]
+        values: PathBuf,
+
+        /// Validate and report planned changes, diagnostics, and visibility without writing the project or notifying the session watcher.
+        #[arg(long)]
+        dry_run: bool,
+
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+}
+
+impl ProjectTemplateCommand {
+    fn path(&self) -> &'static str {
+        match self {
+            Self::Validate { .. } => "project.template.validate",
+            Self::Show { .. } => "project.template.show",
+            Self::Apply { .. } => "project.template.apply",
         }
     }
 }

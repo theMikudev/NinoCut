@@ -1759,7 +1759,129 @@ linear `{r,g,b,a}`):
   `stale_revision`), `--expected-revision` must be supplied separately for a
   retry, and validation is structural/static (installed font/plugin availability,
   render-time diagnostics, and media decode are not checked; missing fonts remain
-  valid fallback behavior as in `node update`).
+  valid fallback behavior as in `node update`). When a valid
+  `.ninocut/template.json` exists, locked nodes/properties are also enforced by
+  `project patch apply` (see `project template` below).
+- `project template validate [--project FILE]` - read-only
+  `project.template.validate`. Reads `<project folder>/.ninocut/template.json`
+  (schema `ninocut.template/v1`, `schemas/template.schema.json`, max 256 KiB),
+  validates strict schema/fields, typed slots, defaults/ranges/enums/max_length,
+  target nodes/properties/node kinds, locked entries, and image/video asset
+  mappings against the current project, and returns
+  `schema: "ninocut.project.template/v1"`, `template_path`, `present:true`,
+  `status` (`valid`/`invalid`), `valid`, `revision` (raw template SHA-256),
+  `size_bytes`, `errors`, `warnings`, bounded deterministic `diagnostics`,
+  `errors_truncated`, `summary` (`slot_count`, `locked_count`,
+  `locked_entry_count`, `locked_property_count`), normalized `template` (or
+  null when invalid), and `limits`. Missing template returns typed `not_found`
+  (`error.context.kind="template_not_found"`). Invalid manifests report
+  `valid:false` diagnostics with stable codes (`template_unsafe_path`,
+  `template_oversized`, `template_unreadable`, `template_invalid_utf8`,
+  `template_invalid_json`, `template_invalid_schema`, `template_unknown_field`,
+  `template_invalid_field`, `slot_unknown_field`, `slot_invalid_name`,
+  `slot_invalid_type`, `slot_invalid_field`, `slot_invalid_target`,
+  `slot_invalid_property`, `slot_target_missing`, `slot_target_kind_unsupported`,
+  `slot_target_type_mismatch`, `slot_target_locked`, `slot_duplicate_target`,
+  `slot_target_conflict`, `slot_invalid_range`, `slot_invalid_max_length`,
+  `slot_invalid_enum`, `slot_invalid_default`, `lock_invalid_entry`,
+  `lock_unknown_field`, `lock_invalid_node`, `lock_node_missing`,
+  `lock_invalid_field`, `lock_invalid_property`, `lock_duplicate`,
+  `lock_conflict`). Never writes.
+- `project template show [--project FILE]` - read-only
+  `project.template.show`. Requires a fully valid template and returns the
+  normalized `template`, `summary`, sorted `slots` entries (definition fields +
+  `name`, `current_value`, `current {node,property,value}`, `locked`),
+  `current_values` keyed by slot name, `locked` entries, `revision`,
+  `size_bytes`, and `limits`. Never writes.
+- `project template apply --values FILE [--dry-run] [--project FILE]` -
+  validates and applies `project.template.apply` atomically. `FILE` must be a
+  session-contained regular UTF-8 JSON object mapping slot names to values
+  (max 256 KiB; symlinks rejected). Unknown slots, wrong types, min/max
+  violations, enum/one_of violations, max_length violations, missing required
+  slots, and target intrinsic violations fail typed `invalid_argument` with
+  `error.context.field="values.<slot>"` and `error.context.kind` set to
+  `template_value_invalid`, `template_value_missing`, or
+  `template_value_unknown_slot`; unsupported/missing resulting node edits fail
+  typed with `error.context.kind="template_apply"` and node/property context.
+  Supplying a slot whose target is locked fails `invalid_state` with
+  `error.context.kind="template_locked"`. Result reports `dry_run`, `applied`,
+  `changed`, ordered `changes` (`slot`, `source` value/default, node,
+  property, before/after), `changed_nodes`, `resolved_values`, `unset_slots`,
+  `visibility` (effective visible/opacity before/after and
+  `visibility_changed` per changed node), `text_layout` (bounded unanimated
+  CPU text metrics for changed text/font/box nodes: width/height/measured,
+  lines, truncated, clipped_lines, overflow, fits, bounded warnings),
+  `warnings` count, `warnings_truncated`, `diagnostics` warning entries
+  (`text_overflow`, `text_missing_font`, `text_missing_glyph`,
+  `hidden_node_change`, `text_measure_unavailable`), `before`/`after`
+  revision+scene_hash+nodes, `state`, and `limits`. Text overflow is a
+  diagnostic warning only (never auto-resizes or rejects). `--dry-run` returns
+  planned changes/diagnostics without writing or notifying; no-op apply
+  (`changed:false`) does not rewrite or notify. Apply saves atomically,
+  verifies exact saved bytes, notifies the watcher once, and rolls back exact
+  original bytes on verification/notify failure while preserving external
+  edits; stale revisions fail `invalid_state` `stale_revision`. The template
+  manifest is never modified by any command.
+- Template manifest details (`.ninocut/template.json`, schema
+  `ninocut.template/v1`): closed root with required `schema` and optional
+  bounded `id` (<=128 chars), `name` (<=128), `description` (<=1024), `slots`
+  (<=64 typed slots; slot names 1..=64 chars starting with an ASCII letter,
+  letters/digits/`_`/`-`), and `locked` (<=64 entries). Each slot has required
+  `type` (`text|color|image|video|number|boolean`), required `target {node,
+  property}`, optional `required` (default false), `default`, `min`/`max`
+  (finite numbers; number slots only, min <= max), `enum` or `one_of` as
+  aliases (not both; 1..=64 typed unique entries), `max_length` (text only,
+  integer 1..=4096; default text limit 4096 chars), `description` (<=1024).
+  Required slots must be supplied explicitly and cannot declare defaults;
+  optional slots use their declared `default` when omitted, and omitted slots
+  without defaults leave the current project value unchanged. Colors accept CSS
+  `#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa` (sRGB converted to linear RGBA via
+  `Color::from_srgba8`) or existing scene color JSON `{r,g,b,a}` (linear
+  components, finite numbers, alpha 0..=1); both resolve to the exact linear
+  `Color` stored on the target and reports/diffs show scene color JSON.
+  Supported slot targets/kinds: all nodes - `visible` (boolean),
+  `opacity` (number 0..=1), `position`/`rotation`/`scale` (text vector
+  strings `x,y[,z]`), `position.x/y/z`, `rotation.x/y/z`, `scale.x/y/z`
+  (number), `fill`/`stroke_color` (color), `stroke_width` (number >=0); rect/
+  ellipse/image/video/html/mesh3d - `size` (text `w,h`), `size.width/height`
+  (number >=0; mesh3d needs existing size); rect/image - `corner_radius`
+  (number >=0); group - `adjustment` (boolean); image/video - `asset`
+  (image slot for image nodes, video slot for video nodes; asset id must exist
+  in `project.assets` with matching image or video extension; file existence/
+  decode is not checked by templates); video - `looped` (boolean),
+  `volume` (number >=0), `speed` (number >0); text - `content`,
+  `font_family` (text), `font_size` (number >0), `font_weight` (number
+  integer 1..=1000), `font_style` (text normal/italic/oblique), `text_color`
+  (color), `line_height` (number >0), `letter_spacing` (number),
+  `max_width` (number >0), `box_size` (text `auto` or `w,h` positive).
+  `locked` entries are node id strings (whole node locked) or
+  `{"node":"ID","properties":["property",...]}` objects (1..=32 canonical
+  properties). Lockable canonical properties include all patch set fields;
+  vector components normalize to their parent (`position.x` -> `position`,
+  `size.width` -> `size`) and all corner radii normalize to `corner_radius`.
+  Locks are enforced by `project template apply`, `project patch apply`
+  (`node.update/create/delete/reparent`), and direct `node` create/update/
+  delete/duplicate/reparent/reorder/import commands: locked whole nodes block
+  updates, deletes of their subtree/ancestors' descendant deletes, creates under
+  them, reparenting them or children under them, reordering/duplicating them,
+  and imports touching them; locked properties block updates touching those
+  canonical properties, delete of the node, and template targets. Violations
+  fail `invalid_state` with `error.context.kind="template_locked"` plus
+  operation/node/property context. A present invalid/unsafe template fails
+  closed for those mutating commands with `invalid_state`
+  `error.context.kind="template_invalid"`. Honest limits: this is a project-
+  local manifest over existing editable nodes/properties, not a composition
+  language (no template marketplace, placeholders, loops, conditionals,
+  expressions, or auto-resizing); text fit is a diagnostic warning measured on
+  unanimated CPU text layout (horizontal glyph overhang beyond fixed box width
+  may not be reported); low-level commands outside the enforced surface
+  (`node effect/mask/plugin-effect`, `animation`, `precomp`, `timeline`,
+  `asset`, `project update`, `doctor --apply-safe`) are not intercepted and
+  may bypass locks; project context includes a bounded `template` summary
+  (`path`, `present`, `valid`, `status`, `id`, `name`, counts, bounded
+  `errors`, `errors_truncated`) and template diagnostics; `project doctor`
+  reports malformed/unsafe manifests and invalid bindings/locks with
+  suggested actions and never modifies `.ninocut/template.json`.
 - `project state --node ID --element ELEMENT --state hover` forces a state;
   `--clear [--state S]` clears one or all states on the element.
   `project state --list [--node ID] [--element ID] [--state S]` lists forced

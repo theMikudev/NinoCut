@@ -18,6 +18,7 @@ use crate::editor::common::{
 use crate::editor::precomp::{
     parse_time_remap_json, precomp_instance_info, validate_precomp_source,
 };
+use crate::editor::template;
 use crate::editor_cli::{
     NodeCommand, NodeEditArgs, NodeEffectCommand, NodeMaskCommand, NodePluginEffectCommand,
 };
@@ -2365,6 +2366,10 @@ pub fn dispatch(
                     ));
                 }
             }
+            let template_locks = template::load_guard_for_project(&project_file, &project)?;
+            if let Some(locks) = template_locks.as_ref() {
+                locks.check_create("node.create", &id, parent_id.as_ref())?;
+            }
             let mut node = Node::new(id.clone(), placeholder_kind(kind_name)?);
             apply_node_edits(&mut node, &edit, true, project.fps, session_id)?;
             validate_precomp_source(&project.scene, &node)?;
@@ -2646,6 +2651,10 @@ pub fn dispatch(
                     format!("scene node `{id}` does not exist"),
                 )
             })?;
+            let template_locks = template::load_guard_for_project(&project_file, &project)?;
+            if let Some(locks) = template_locks.as_ref() {
+                template::check_node_edit_allowed(locks, "node.update", &id, &edit)?;
+            }
             apply_node_edits(&mut updated, &edit, false, project.fps, session_id)?;
             validate_precomp_source(&project.scene, &updated)?;
             project
@@ -2689,6 +2698,10 @@ pub fn dispatch(
                     format!("scene node `{id}` does not exist"),
                 ));
             }
+            let template_locks = template::load_guard_for_project(&project_file, &project)?;
+            if let Some(locks) = template_locks.as_ref() {
+                locks.check_delete("node.delete", &project.scene, &id)?;
+            }
             let removed = project.scene.remove_subtree(&id).map_err(scene_error)?;
             project.scene.validate().map_err(scene_error)?;
             save_project(&project_file, &project, session_id)?;
@@ -2723,6 +2736,10 @@ pub fn dispatch(
                     ErrorCode::InvalidState,
                     format!("scene node `{new_root}` already exists"),
                 ));
+            }
+            let template_locks = template::load_guard_for_project(&project_file, &project)?;
+            if let Some(locks) = template_locks.as_ref() {
+                locks.check_duplicate("node.duplicate", &project.scene, &source_id, &new_root)?;
             }
             let order = project.scene.subtree_preorder(&source_id);
             let mut mapping = Vec::new();
@@ -2844,6 +2861,15 @@ pub fn dispatch(
                 }
                 Some(parent_id)
             };
+            let template_locks = template::load_guard_for_project(&project_file, &project)?;
+            if let Some(locks) = template_locks.as_ref() {
+                locks.check_reparent(
+                    "node.reparent",
+                    &project.scene,
+                    &id,
+                    parent_id.as_ref(),
+                )?;
+            }
             if let Err(error) = project.scene.reparent(&id, parent_id.as_ref(), index) {
                 return Err(match error {
                     ninocut_scene::SceneError::InvalidIndex { index, length } => {
@@ -2896,6 +2922,10 @@ pub fn dispatch(
                     format!("scene node `{id}` does not exist"),
                 )
             })?;
+            let template_locks = template::load_guard_for_project(&project_file, &project)?;
+            if let Some(locks) = template_locks.as_ref() {
+                locks.check_reorder("node.reorder", &project.scene, &id)?;
+            }
             project
                 .scene
                 .reorder_sibling(&id, index)
@@ -2944,6 +2974,15 @@ pub fn dispatch(
                 .as_deref()
                 .map(parse_node_id)
                 .transpose()?;
+            let template_locks = template::load_guard_for_project(&project_file, &project)?;
+            if let Some(locks) = template_locks.as_ref() {
+                locks.check_import(
+                    "node.import",
+                    &project.scene,
+                    &nodes,
+                    parent_id.as_ref(),
+                )?;
+            }
             let (ids, replaced_ids) =
                 import_nodes_into_scene(&mut project.scene, nodes, parent_id.clone(), replace)?;
             project.scene.validate().map_err(scene_error)?;

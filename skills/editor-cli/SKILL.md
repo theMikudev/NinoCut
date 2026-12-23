@@ -2216,6 +2216,41 @@ WebP outputs are silent.
   no OS file lock (small race between final revision re-check and atomic
   rename; retry on `stale_revision`); validation is structural/static
   (font/plugin availability and render-time diagnostics are not resolved).
+  Capability names `project.template.validate`, `project.template.show`, and
+  `project.template.apply` are implemented as
+  `project template validate [--project FILE]`, `project template show [--project FILE]`,
+  and `project template apply --values FILE [--dry-run] [--project FILE]` and are
+  available with `--session-id <ID> --json`. They read the project-local
+  `.ninocut/template.json` (schema `ninocut.template/v1`, closed/bounded,
+  max 256 KiB, `schemas/template.schema.json`); validate/show are read-only,
+  apply validates a session-contained values JSON object (max 256 KiB) and
+  applies only bound node properties atomically with dry-run/planned changes,
+  visibility impact, and unanimated CPU text fit/overflow warning diagnostics.
+  Slot types are `text|color|image|video|number|boolean`; colors accept CSS
+  hex (`#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa`) or scene color JSON
+  `{r,g,b,a}`; image/video slots must reference existing
+  `project.assets` entries with matching image/video extensions; optional
+  slots use their `default` when omitted and omitted slots without defaults
+  leave the current value unchanged; required slots must be supplied and cannot
+  declare defaults. Supported targets include `visible`, `opacity`,
+  `position`/`rotation`/`scale` plus component paths,
+  `fill`/`stroke_color`/`stroke_width`, `size` plus components,
+  `corner_radius`, `adjustment`, `asset`, `looped`/`volume`/`speed`,
+  text `content`/`font_family`/`font_size`/`font_weight`/`font_style`/
+  `text_color`/`line_height`/`letter_spacing`/`max_width`/`box_size`.
+  `locked` entries lock whole node ids or per-node canonical properties;
+  locks are enforced by `project template apply`, `project patch apply`, and
+  direct `node` create/update/delete/duplicate/reparent/reorder/import with
+  typed `invalid_state` `template_locked` errors (invalid/unsafe templates fail
+  closed with `template_invalid`). Context includes a bounded `template`
+  summary and diagnostics; doctor reports template issues without modifying the
+  manifest. Honest limits: templates are project-local manifests over existing
+  editable nodes, not a composition language; no marketplace, placeholders,
+  loops, conditionals, expressions, or auto-resizing; text overflow is a
+  warning, not rejection; other low-level commands (node effect/mask/
+  plugin-effect, animation, precomp, timeline, asset, project update, doctor
+  --apply-safe) are not intercepted and may bypass locks. See
+  `docs/editor-cli.md`.
 - Legacy helpers remain available: `project add-node` (primitive nodes) and
   `project add-preset` (presets `fade-in`, `fade-out`, `slide-in`, `pop-in`
   with `--node`, `--start`, `--duration`, plus preset-specific flags).
