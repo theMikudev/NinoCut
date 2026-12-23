@@ -32,11 +32,15 @@ changing existing scene rendering when unused.
 3. **Bounds/cache/HTML:** visible adjustment layers return the full target
    rectangle from `node_world_bounds`/`dirty_rect_for_nodes` (expanded by
    effect/plugin padding conservatively); scene content hash includes
-   `adjustment` and cache keys use it. `scene_to_html` emits
-   `data-adjustment="true"` plus a diagnostic; HTML frame export records
-   `adjustment: true`, feature parity `adjustment: unsupported`, and warning
-   `adjustment_html_export_unsupported` because per-node HTML cannot apply
-   cross-layer adjustments. Raster render remains the pixel-accurate output.
+   `adjustment` and cache keys use it. `scene_to_html` still emits
+   `data-adjustment="true"` plus a diagnostic. HTML frame export rasterizes
+   the affected lower-sibling block through the last effective adjustment in
+   each sibling scope into one shared scope PNG tile carried by that
+   adjustment; adjustment metadata keeps `adjustment: true` with feature
+   parity `adjustment: raster_fallback`, affected siblings stay addressable
+   metadata-only wrappers with `adjustment_scope: raster_fallback`, and no
+   `adjustment_html_export_unsupported` warning is emitted. Raster render
+   remains the pixel-accurate output.
 4. **CLI/JSON:** `node create/update --adjustment [BOOL]` (bare means true,
    explicit true/false accepted), capabilities expose the flag from clap.
    `node show`, `node query`, `node bounds`, `node show --frame`, `node tree`,

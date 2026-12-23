@@ -279,3 +279,67 @@ fn export_html_integrates_m19_paths_gradients_masks_effects_and_timeline_metadat
     assert!(!html.contains("<script"));
     assert!(!html.contains("http://") && !html.contains("https://"));
 }
+
+
+#[test]
+fn export_html_reports_adjustment_scope_raster_fallback() {
+    let session = common::TestSession::new("html-frame-adjustment");
+    let root = session.root.clone();
+    let mut project = Project::new("Adjustment HTML", 32.0, 16.0).expect("project");
+    let lower_id = NodeId::new("lower").expect("node id");
+    let mut lower = Node::rect(lower_id, Vec2::new(32.0, 16.0));
+    lower.material.fill = Some(Color::from_srgba8(255, 0, 0, 255));
+    project.scene.add_node(lower).expect("lower rect");
+    let grade_id = NodeId::new("grade").expect("node id");
+    let mut grade = Node::adjustment_group(grade_id);
+    grade.effects.push(Effect::ColorAdjust {
+        brightness: 0.5,
+        contrast: 1.0,
+        saturation: 1.0,
+    });
+    project.scene.add_node(grade).expect("adjustment");
+    let project_path = root.join("adjustment-project.json");
+    project.save(&project_path).expect("save project");
+    let output = root.join("adjustment.html");
+
+    let result = session.run_session_json(&[
+        "project",
+        "export-html",
+        "--project",
+        project_path.to_str().expect("project path"),
+        "--output",
+        output.to_str().expect("output path"),
+        "--frame",
+        "0",
+        "--fps",
+        "30",
+        "--backend",
+        "cpu",
+        "--json",
+    ]);
+    assert_eq!(result["ok"], true, "export failed: {result}");
+    let data = &result["data"];
+    assert_eq!(data["schema"], "ninocut.htmlframe/v1");
+    assert_eq!(data["frame"], 0);
+    assert_eq!(data["nodes"], 2);
+    assert_eq!(data["parity"]["raster_fallback"], 2);
+    assert_eq!(data["parity"]["unsupported"], 0);
+    assert_eq!(data["parity"]["exact"], 0);
+    let warnings = data["warnings"].as_array().expect("warnings");
+    assert!(
+        warnings
+            .iter()
+            .all(|warning| warning["code"] != "adjustment_html_export_unsupported"),
+        "stale adjustment warning: {warnings:?}"
+    );
+
+    let html = std::fs::read_to_string(&output).expect("export file");
+    assert!(html.contains("data-node-id=\"lower\""));
+    assert!(html.contains("data-node-id=\"grade\""));
+    assert!(html.contains("data-adjustment-scope=\"true\""));
+    assert!(html.contains("data-node-ref=\"grade\""));
+    assert!(html.contains("src=\"data:image/png;base64,"));
+    assert!(html.contains("\"adjustment\":true"));
+    assert!(!html.contains("<script"));
+    assert!(!html.contains("http://") && !html.contains("https://"));
+}

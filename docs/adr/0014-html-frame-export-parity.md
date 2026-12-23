@@ -41,7 +41,13 @@ to a rendered NinoCut frame.
    video nodes, Mesh3D nodes, and nodes that rely on native effects or
    non-normal blend modes instead contain a per-node PNG tile rendered by
    NinoCut at the target playhead and cropped to that node's opaque pixel
-   bounds. A whole-frame bitmap is never embedded.
+   bounds. Adjustment layers (M34) instead rasterize their affected
+   lower-sibling block through the last effective adjustment in that sibling
+   scope into one shared scope PNG tile carried by the last adjustment; the
+   block's node wrappers stay addressable as metadata-only entries with
+   `raster_fallback` parity (`adjustment` and `adjustment_scope`), trading DOM
+   editability for pixel fidelity in that block. A whole-frame bitmap is never
+   embedded unless one affected scope tile covers the target.
 3. Never present approximate output as exact. Each node/feature is classified
    as `exact`, `approximate`, `raster_fallback`, or `unsupported` in
    the node's metadata comment and in the machine-readable export report. The

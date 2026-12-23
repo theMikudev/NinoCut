@@ -202,6 +202,12 @@ struct Tile {
     data_uri: String,
 }
 
+struct BakedScope<'a> {
+    carrier: &'a NodeId,
+    block_ids: &'a [String],
+    tile: &'a Tile,
+}
+
 struct FrameExporter<'a> {
     renderer: &'a SceneRenderer,
     scene: &'a Scene,
@@ -334,8 +340,8 @@ pub(crate) fn export_html_frame_with_timeline(
         "timeline": timeline_value,
         "limitations": [
             "Browser rendering is not verified byte-identical to NinoCut raster output.",
-            "Per-node raster fallback tiles cover only that node; browser compositing of semi-transparent tiles in sRGB can differ from NinoCut linear-light compositing.",
-            "Non-normal blend modes on raster fallback tiles use CSS mix-blend-mode as an approximation.",
+            "Per-node raster fallback tiles cover only that node; adjustment layers rasterize their affected lower-sibling block into a shared scope tile (possibly covering the full affected bounds), trading DOM editability for pixel fidelity in that block. Browser compositing of semi-transparent tiles in sRGB can differ from NinoCut linear-light compositing.",
+            "Non-normal blend modes on per-node raster fallback tiles use CSS mix-blend-mode as an approximation; adjustment scope tiles bake internal blends in NinoCut and composite normally.",
             "Path nodes use semantic SVG and are approximate; masks, native gradients on non-path shapes, new effects, and non-normal blends use per-node NinoCut tiles.",
             "HTML node text, gradients, shadows, and opacity use browser primitives and may differ from NinoCut paint."
         ]
@@ -413,10 +419,502 @@ impl FrameExporter<'_> {
         ancestors: &mut Vec<Ancestor>,
         path: &mut Vec<String>,
     ) -> EngineResult<()> {
+        if let Some(block_end) =
+            self.adjustment_scope_block_end(ids, parent_affine, parent_opacity, parent_visible)?
+        {
+            let block_ids = &ids[..=block_end];
+            if let Some(tile) = self.render_scope_tile(block_ids, ancestors)? {
+                let carrier = ids[block_end].clone();
+                let scope_ids: Vec<String> = block_ids
+                    .iter()
+                    .map(|id| id.as_str().to_owned())
+                    .collect();
+                let scope = BakedScope {
+                    carrier: &carrier,
+                    block_ids: &scope_ids,
+                    tile: &tile,
+                };
+                for (index, id) in block_ids.iter().enumerate() {
+                    self.write_baked_node(
+                        id,
+                        parent_affine,
+                        parent_opacity,
+                        parent_visible,
+                        ancestors,
+                        path,
+                        &scope,
+                        index + 1 == block_ids.len(),
+                    )?;
+                }
+                for id in &ids[block_end + 1..] {
+                    self.write_node(
+                        id,
+                        parent_affine,
+                        parent_opacity,
+                        parent_visible,
+                        ancestors,
+                        path,
+                    )?;
+                }
+                return Ok(());
+            }
+        }
         for id in ids {
             self.write_node(id, parent_affine, parent_opacity, parent_visible, ancestors, path)?;
         }
         Ok(())
+    }
+
+    fn adjustment_scope_block_end(
+        &self,
+        ids: &[NodeId],
+        parent_affine: Affine,
+        parent_opacity: f32,
+        parent_visible: bool,
+    ) -> EngineResult<Option<usize>> {
+        let mut seen_lower_paint = false;
+        let mut last_effective = None;
+        for (index, id) in ids.iter().enumerate() {
+            let Some(node) = self.scene.node(id) else {
+                continue;
+            };
+            let eval = evaluate_node(
+                node,
+                self.scene,
+                self.samples.get(id),
+                parent_affine,
+                parent_opacity,
+                parent_visible,
+                self.renderer.text_renderer(),
+            )?;
+            if !eval.rendered {
+                continue;
+            }
+            if eval.node.adjustment {
+                if seen_lower_paint {
+                    last_effective = Some(index);
+                }
+            } else {
+                seen_lower_paint = true;
+            }
+        }
+        Ok(last_effective)
+    }
+
+    fn render_scope_tile(
+        &mut self,
+        block_ids: &[NodeId],
+        ancestors: &[Ancestor],
+    ) -> EngineResult<Option<Tile>> {
+        let mut temp = Scene::new(self.scene.width(), self.scene.height(), Color::TRANSPARENT)?;
+        let precomps = self
+            .scene
+            .precomps()
+            .map(|(id, definition)| (id.clone(), definition.clone()))
+            .collect();
+        temp.set_precomps(precomps)?;
+        let mut parent: Option<NodeId> = None;
+        for ancestor in ancestors {
+            let mut group = Node::group(ancestor.id.clone());
+            group.parent = parent.clone();
+            group.transform = ancestor_group_transform(
+                ancestor.transform,
+                ancestor.local_bounds,
+                ancestor.anchor_mode,
+            );
+            group.opacity = ancestor.opacity;
+            group.visible = ancestor.visible;
+            group.masks = ancestor.masks.clone();
+            temp.add_node(group)?;
+            parent = Some(ancestor.id.clone());
+        }
+        for child_id in block_ids {
+            self.copy_subtree_from_scene(&mut temp, child_id, &parent)?;
+        }
+        let rendered = self.renderer.render_with_plugins(
+            &temp,
+            self.assets,
+            self.frame,
+            self.frame_rate,
+            RenderOptions {
+                width: Some(self.width),
+                height: Some(self.height),
+                backend: self.renderer.backend(),
+            },
+            self.plugins,
+        )?;
+        self.merge_warnings(rendered.warnings);
+        encode_tile(&rendered.frame)
+    }
+
+    fn copy_subtree_from_scene(
+        &self,
+        temp: &mut Scene,
+        id: &NodeId,
+        parent: &Option<NodeId>,
+    ) -> EngineResult<()> {
+        let Some(mut node) = self.scene.node(id).cloned() else {
+            return Ok(());
+        };
+        if let Some(sample) = self.samples.get(id) {
+            apply_animation_sample(&mut node, sample);
+        }
+        let children = std::mem::take(&mut node.children);
+        let node_id = node.id.clone();
+        node.parent = parent.clone();
+        temp.add_node(node)?;
+        let child_parent = Some(node_id);
+        for child_id in &children {
+            self.copy_subtree_from_scene(temp, child_id, &child_parent)?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_baked_node(
+        &mut self,
+        id: &NodeId,
+        parent_affine: Affine,
+        parent_opacity: f32,
+        parent_visible: bool,
+        ancestors: &mut Vec<Ancestor>,
+        path: &mut Vec<String>,
+        scope: &BakedScope<'_>,
+        emit_scope_tile: bool,
+    ) -> EngineResult<()> {
+        let Some(node) = self.scene.node(id).cloned() else {
+            return Ok(());
+        };
+        let sample = self.samples.get(id).cloned();
+        let eval = evaluate_node(
+            &node,
+            self.scene,
+            sample.as_ref(),
+            parent_affine,
+            parent_opacity,
+            parent_visible,
+            self.renderer.text_renderer(),
+        )?;
+        let paint_index = self.paint_index;
+        self.paint_index += 1;
+        path.push(node.id.as_str().to_owned());
+
+        let mut parity = Vec::new();
+        let mut extra = Map::new();
+        let mut inner = String::new();
+        let representation;
+        if !eval.rendered {
+            representation = "hidden";
+            add_feature(
+                &mut parity,
+                "visibility",
+                HtmlParity::Exact,
+                "not painted: the node or an ancestor is hidden or effective opacity is zero; the element stays in the document with display:none",
+            );
+        } else if let Some((feature, detail)) =
+            baked_missing_feature(self.scene, self.assets, self.time, &eval.node)
+        {
+            representation = "unsupported";
+            add_feature(&mut parity, feature, HtmlParity::Unsupported, &detail);
+            add_effect_features(&mut parity, &eval.node, &eval);
+            add_mask_features(&mut parity, &eval, ancestors);
+        } else if eval.node.adjustment {
+            representation = "raster_fallback";
+            add_effect_features(&mut parity, &eval.node, &eval);
+            add_mask_features(&mut parity, &eval, ancestors);
+            let detail = if emit_scope_tile {
+                "adjustment layer wraps lower siblings in its composition scope and is baked by NinoCut into the shared scope PNG tile carried by this node; native/plugin effects, masks, own opacity, and blend are included and this wrapper is metadata-only"
+            } else {
+                "adjustment layer is baked by NinoCut into the shared adjustment-scope PNG tile for this sibling block; native/plugin effects, masks, own opacity, and blend are included and this wrapper is metadata-only"
+            };
+            add_feature(
+                &mut parity,
+                "adjustment",
+                HtmlParity::RasterFallback,
+                detail,
+            );
+            let mut adjustment_raster = json!({
+                "baked_into_scope_tile": true,
+                "carrier": emit_scope_tile,
+                "scope_carrier": scope.carrier.as_str(),
+                "block_nodes": scope.block_ids,
+            });
+            if emit_scope_tile {
+                adjustment_raster["tile"] = json!({
+                    "left": scope.tile.left,
+                    "top": scope.tile.top,
+                    "width": scope.tile.width,
+                    "height": scope.tile.height
+                });
+            }
+            extra.insert("adjustment_raster".to_owned(), adjustment_raster);
+        } else {
+            representation = "raster_fallback";
+            add_effect_features(&mut parity, &eval.node, &eval);
+            add_mask_features(&mut parity, &eval, ancestors);
+            add_feature(
+                &mut parity,
+                "adjustment_scope",
+                HtmlParity::RasterFallback,
+                "node is composited by NinoCut inside the shared adjustment-scope PNG tile for its sibling block; this DOM wrapper carries metadata only and its visuals are not separately editable",
+            );
+        }
+
+        if eval.rendered {
+            for (key, value) in self.baked_kind_extra(&node, &eval)? {
+                extra.insert(key, value);
+            }
+            if emit_scope_tile {
+                inner = scope_tile_markup(scope);
+            }
+        }
+
+        self.open_node_element(
+            &node,
+            &eval,
+            ancestors,
+            path,
+            paint_index,
+            representation,
+            &parity,
+            extra,
+            &inner,
+        )?;
+        let ancestor = Ancestor {
+            id: node.id.clone(),
+            transform: eval.node.transform,
+            anchor_mode: eval.node.anchor_mode,
+            opacity: eval.node.opacity,
+            visible: eval.node.visible,
+            local_bounds: eval.local_bounds,
+            masks: eval.node.masks.clone(),
+        };
+        ancestors.push(ancestor);
+        for child_id in &node.children {
+            self.write_baked_node(
+                child_id,
+                eval.world,
+                eval.effective_opacity,
+                eval.effective_visible,
+                ancestors,
+                path,
+                scope,
+                false,
+            )?;
+        }
+        ancestors.pop();
+        self.close_node_element();
+        path.pop();
+        Ok(())
+    }
+
+    fn baked_kind_extra(&self, node: &Node, eval: &Evaluated) -> EngineResult<Map<String, Value>> {
+        let mut extra = Map::new();
+        match &node.kind {
+            NodeKind::Image {
+                asset,
+                fit,
+                corner_radii,
+                ..
+            } => {
+                let image = self.assets.image_at(asset, self.time);
+                let mut meta = Map::new();
+                meta.insert("asset".to_owned(), json!(asset.as_str()));
+                meta.insert("fit".to_owned(), json!(image_fit_name(*fit)));
+                if !corner_radii.is_zero() {
+                    meta.insert(
+                        "corner_radii".to_owned(),
+                        json!({
+                            "top_left": corner_radii.top_left,
+                            "top_right": corner_radii.top_right,
+                            "bottom_right": corner_radii.bottom_right,
+                            "bottom_left": corner_radii.bottom_left,
+                        }),
+                    );
+                }
+                if let Some(frame) = image {
+                    meta.insert("intrinsic".to_owned(), json!([frame.width(), frame.height()]));
+                }
+                extra.insert("image".to_owned(), Value::Object(meta));
+            }
+            NodeKind::Text {
+                content,
+                style,
+                box_size,
+            } => {
+                let mut meta = Map::new();
+                meta.insert("content".to_owned(), json!(content));
+                meta.insert("style".to_owned(), to_json(style)?);
+                match box_size {
+                    Some(TextBoxSize::Fixed(size)) => {
+                        meta.insert("box_size".to_owned(), json!([size.x, size.y]));
+                    }
+                    Some(TextBoxSize::Auto) | None => {
+                        meta.insert("box_size".to_owned(), json!("auto"));
+                    }
+                }
+                if let Some(metrics) = &eval.text_metrics {
+                    meta.insert("metrics".to_owned(), to_json(metrics)?);
+                }
+                extra.insert("text".to_owned(), Value::Object(meta));
+            }
+            NodeKind::Video {
+                asset,
+                size,
+                source_in,
+                source_out,
+                speed,
+                volume,
+                looped,
+            } => {
+                let decoded = self.assets.video_frame(asset);
+                let mut meta = Map::new();
+                meta.insert("asset".to_owned(), json!(asset.as_str()));
+                meta.insert("size".to_owned(), json!([size.x, size.y]));
+                meta.insert("source_in".to_owned(), time_json(*source_in));
+                meta.insert(
+                    "source_out".to_owned(),
+                    source_out.map_or(Value::Null, time_json),
+                );
+                meta.insert("speed".to_owned(), json!(speed));
+                meta.insert("volume".to_owned(), json!(volume));
+                meta.insert("looped".to_owned(), json!(looped));
+                meta.insert(
+                    "timing_rule".to_owned(),
+                    json!("source_time = source_in + render_time * speed; source_out caps the playable range; looped wraps inside the range and non-looped clamps to its last frame"),
+                );
+                meta.insert(
+                    "decoded_frame".to_owned(),
+                    decoded.map_or(Value::Null, |frame| {
+                        json!({"width": frame.width(), "height": frame.height()})
+                    }),
+                );
+                if let Some(frame) = decoded {
+                    extra.insert(
+                        "video_frame_hash".to_owned(),
+                        json!(frame_hash_hex(&frame)),
+                    );
+                }
+                extra.insert("video".to_owned(), Value::Object(meta));
+            }
+            NodeKind::Html { size, .. } => {
+                let mut meta = Map::new();
+                meta.insert("viewport".to_owned(), json!([size.x, size.y]));
+                if let Some(forced) = self.html_states.get(&node.id) {
+                    meta.insert("forced_states".to_owned(), to_json(forced)?);
+                }
+                if !node.children.is_empty() {
+                    meta.insert("mode".to_owned(), json!("container_children_only"));
+                    meta.insert(
+                        "note".to_owned(),
+                        json!("NinoCut renders the node's scene children and ignores this node's own markup"),
+                    );
+                } else {
+                    meta.insert("mode".to_owned(), json!("raster_fallback"));
+                    meta.insert(
+                        "note".to_owned(),
+                        json!("rendered inside a shared adjustment-scope PNG tile"),
+                    );
+                }
+                extra.insert("html".to_owned(), Value::Object(meta));
+            }
+            NodeKind::Mesh3D { asset, size } => {
+                let model = self.assets.model(asset);
+                let mut meta = Map::new();
+                meta.insert("asset".to_owned(), json!(asset.as_str()));
+                meta.insert(
+                    "size".to_owned(),
+                    size.map_or(Value::Null, |size| json!([size.x, size.y])),
+                );
+                meta.insert("available".to_owned(), json!(model.is_some()));
+                if let Some(model) = model {
+                    let animations: Vec<Value> = model
+                        .animations
+                        .iter()
+                        .map(|animation| {
+                            json!({
+                                "name": animation.name,
+                                "channels": animation.channels.len()
+                            })
+                        })
+                        .collect();
+                    let camera_node = model.nodes.iter().position(|node| node.camera.is_some());
+                    meta.insert("animations".to_owned(), Value::Array(animations));
+                    meta.insert(
+                        "playback".to_owned(),
+                        json!({
+                            "starts_at": {"numerator": 0, "denominator": 1},
+                            "loops": true,
+                            "time": time_json(self.time),
+                            "camera_node": camera_node
+                        }),
+                    );
+                }
+                extra.insert("mesh3d".to_owned(), Value::Object(meta));
+            }
+            NodeKind::Precomp {
+                precomp,
+                time_offset,
+                time_scale,
+                time_remap,
+            } => {
+                let definition = self.scene.precomp(precomp);
+                let mut meta = Map::new();
+                meta.insert("precomp".to_owned(), json!(precomp.as_str()));
+                meta.insert("available".to_owned(), json!(definition.is_some()));
+                meta.insert("time_offset".to_owned(), time_json(*time_offset));
+                meta.insert("time_scale".to_owned(), time_json(*time_scale));
+                meta.insert(
+                    "local_time".to_owned(),
+                    precomp_local_time(self.time, *time_offset, *time_scale, time_remap.as_ref())
+                        .map_or(Value::Null, time_json),
+                );
+                if let Some(definition) = definition {
+                    meta.insert("width".to_owned(), json!(definition.width));
+                    meta.insert("height".to_owned(), json!(definition.height));
+                    meta.insert("nodes".to_owned(), json!(definition.node_count()));
+                }
+                extra.insert("precomp".to_owned(), Value::Object(meta));
+            }
+            NodeKind::Path {
+                commands,
+                closed,
+                fill_rule,
+            } => {
+                let flattened = flatten_path(commands, *closed);
+                let mut meta = Map::new();
+                meta.insert("commands".to_owned(), to_json(commands)?);
+                meta.insert("closed".to_owned(), json!(closed));
+                meta.insert("fill_rule".to_owned(), to_json(fill_rule)?);
+                meta.insert(
+                    "intrinsic_bounds".to_owned(),
+                    rect_json(node.intrinsic_bounds()),
+                );
+                meta.insert("bounds".to_owned(), rect_json(eval.local_bounds));
+                meta.insert(
+                    "flattened_bounds".to_owned(),
+                    flattened.bounds().map_or(Value::Null, rect_json),
+                );
+                meta.insert(
+                    "contours".to_owned(),
+                    Value::Array(
+                        flattened
+                            .contours
+                            .iter()
+                            .map(|contour| {
+                                json!({
+                                    "closed": contour.closed,
+                                    "points": contour.points.len()
+                                })
+                            })
+                            .collect(),
+                    ),
+                );
+                extra.insert("path".to_owned(), Value::Object(meta));
+            }
+            NodeKind::Group | NodeKind::Rect { .. } | NodeKind::Ellipse { .. } => {}
+        }
+        Ok(extra)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -464,18 +962,13 @@ impl FrameExporter<'_> {
             match &eval.node.kind {
                 NodeKind::Group => {
                     if eval.node.adjustment {
-                        representation = "unsupported";
+                        representation = "empty";
                         add_feature(
                             &mut parity,
                             "adjustment",
-                            HtmlParity::Unsupported,
-                            "adjustment layers modify lower siblings in the same composition scope; this per-node HTML export does not reproduce cross-layer adjustment, so the browser document omits this adjustment",
+                            HtmlParity::Exact,
+                            "adjustment layer has no painted lower sibling content in its scope at this frame; it is a no-op and paints nothing",
                         );
-                        self.warnings.push(RenderWarning {
-                            node: Some(node.id.clone()),
-                            code: "adjustment_html_export_unsupported".to_owned(),
-                            message: "adjustment layers are applied to lower siblings by NinoCut rendering but are not represented in the per-node HTML frame export".to_owned(),
-                        });
                     } else if eval
                         .node
                         .plugin_effects
@@ -1154,13 +1647,63 @@ impl FrameExporter<'_> {
             }
         }
 
-        let overall = parity_overall(&parity);
+        self.open_node_element(
+            &node,
+            &eval,
+            ancestors,
+            path,
+            paint_index,
+            representation,
+            &parity,
+            extra,
+            &inner,
+        )?;
+        if !skip_children {
+            let ancestor = Ancestor {
+                id: node.id.clone(),
+                transform: eval.node.transform,
+                anchor_mode: eval.node.anchor_mode,
+                opacity: eval.node.opacity,
+                visible: eval.node.visible,
+                local_bounds: eval.local_bounds,
+                masks: eval.node.masks.clone(),
+            };
+            ancestors.push(ancestor);
+            self.write_children(
+                &node.children,
+                eval.world,
+                eval.effective_opacity,
+                eval.effective_visible,
+                ancestors,
+                path,
+            )?;
+            ancestors.pop();
+        }
+        self.close_node_element();
+        path.pop();
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_node_element(
+        &mut self,
+        node: &Node,
+        eval: &Evaluated,
+        ancestors: &[Ancestor],
+        path: &[String],
+        paint_index: usize,
+        representation: &str,
+        parity: &[HtmlFeatureParity],
+        extra: Map<String, Value>,
+        inner: &str,
+    ) -> EngineResult<()> {
+        let overall = parity_overall(parity);
         self.counts.record(overall);
         self.node_parity.push(HtmlNodeParity {
             node: node.id.to_string(),
             kind: node_kind_name(&node.kind).to_owned(),
             parity: overall,
-            features: parity.clone(),
+            features: parity.to_vec(),
         });
 
         let mut meta = Map::new();
@@ -1258,7 +1801,7 @@ impl FrameExporter<'_> {
             "animation".to_owned(),
             animation_metadata(
                 self.scene,
-                &node,
+                node,
                 self.time,
                 self.frame_rate,
                 self.samples.get(&node.id),
@@ -1307,30 +1850,11 @@ impl FrameExporter<'_> {
         // The wrapper is a zero-size, untransformed anchor, so descendants use
         // target-space matrices without inheriting transforms or opacity.
         let _ = write!(self.body, "{wrapper}>{inner}");
-        if !skip_children {
-            let ancestor = Ancestor {
-                id: node.id.clone(),
-                transform: eval.node.transform,
-                anchor_mode: eval.node.anchor_mode,
-                opacity: eval.node.opacity,
-                visible: eval.node.visible,
-                local_bounds: eval.local_bounds,
-                masks: eval.node.masks.clone(),
-            };
-            ancestors.push(ancestor);
-            self.write_children(
-                &node.children,
-                eval.world,
-                eval.effective_opacity,
-                eval.effective_visible,
-                ancestors,
-                path,
-            )?;
-            ancestors.pop();
-        }
-        let _ = writeln!(self.body, "</div>");
-        path.pop();
         Ok(())
+    }
+
+    fn close_node_element(&mut self) {
+        let _ = writeln!(self.body, "</div>");
     }
 }
 
@@ -1737,6 +2261,54 @@ fn base_fallback_required(eval: &Evaluated, node: &Node, ancestors: &[Ancestor])
             .iter()
             .any(|effect| effect.enabled)
         || node.blend_mode != BlendMode::Normal
+}
+
+fn baked_missing_feature(
+    scene: &Scene,
+    assets: &AssetMap,
+    time: Time,
+    node: &Node,
+) -> Option<(&'static str, String)> {
+    match &node.kind {
+        NodeKind::Image { asset, .. } if assets.image_at(asset, time).is_none() => Some((
+            "image",
+            "image asset is missing from the render asset map; nothing was painted".to_owned(),
+        )),
+        NodeKind::Video { asset, .. } if assets.video_frame(asset).is_none() => Some((
+            "video",
+            "no decoded video frame is available for this playhead; nothing was painted".to_owned(),
+        )),
+        NodeKind::Mesh3D { asset, .. } if assets.model(asset).is_none() => Some((
+            "mesh3d",
+            "3D model asset is missing from the render asset map; nothing was painted".to_owned(),
+        )),
+        NodeKind::Precomp { precomp, .. } if scene.precomp(precomp).is_none() => Some((
+            "precomp",
+            "precomp definition is missing from the scene; nothing was painted".to_owned(),
+        )),
+        _ => None,
+    }
+}
+
+fn scope_tile_markup(scope: &BakedScope<'_>) -> String {
+    let mut markup = String::new();
+    let _ = write!(
+        markup,
+        "<img data-part=\"raster\" data-raster-source=\"ninocut\" data-adjustment-scope=\"true\" data-scope-carrier=\"{}\" data-baked-nodes=\"{}\" data-node-ref=\"{}\" data-tile-width=\"{}\" data-tile-height=\"{}\" alt=\"\" src=\"{}\" width=\"{}\" height=\"{}\" style=\"position:absolute;left:{};top:{};width:{}px;height:{}px;display:block;\">",
+        escape_html(scope.carrier.as_str()),
+        escape_html(&scope.block_ids.join(",")),
+        escape_html(scope.carrier.as_str()),
+        scope.tile.width,
+        scope.tile.height,
+        scope.tile.data_uri,
+        scope.tile.width,
+        scope.tile.height,
+        px(scope.tile.left as f32),
+        px(scope.tile.top as f32),
+        scope.tile.width,
+        scope.tile.height
+    );
+    markup
 }
 
 fn ancestor_group_transform(

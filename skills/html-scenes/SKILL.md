@@ -267,12 +267,22 @@ M19 engine features are integrated as follows:
   Feature names include `effects`, `effect.blur`, `effect.shadow`,
   `effect.color_adjust`, and `effect.glow`. Non-normal blends stay
   `raster_fallback` with `blend_mode: approximate` and CSS `mix-blend-mode`.
-- **Adjustment layers (M34):** per-node HTML cannot apply an adjustment to
-  lower siblings. The adjustment node keeps its `<!-- ninocut:node -->`
-  metadata (`adjustment: true`), parity feature `adjustment: unsupported`,
-  warning `adjustment_html_export_unsupported`, and an empty wrapper;
-  browsers show lower siblings unadjusted. Render raster PNG for adjusted
-  pixels.
+- **Adjustment layers (M34):** when a sibling scope contains an effective
+  adjustment over lower painted siblings, NinoCut rasterizes the affected
+  lower-sibling block through the last effective adjustment into one embedded
+  PNG scope tile (`data-adjustment-scope="true"`, `data-node-ref` /
+  `data-scope-carrier` naming the last adjustment, `data-baked-nodes`
+  listing the baked block). Adjustment nodes keep `adjustment: true` metadata
+  and feature `adjustment: raster_fallback`; affected siblings keep
+  addressable metadata-only wrappers with feature
+  `adjustment_scope: raster_fallback`. Later siblings after the last
+  effective adjustment stay normal, nested groups rasterize their own child
+  scope, and precomps already bake definitions into precomp tiles. Native and
+  plugin effects, masks, own opacity, and blend on adjustments are inside the
+  tile. Leading, hidden, or zero-opacity adjustments with an empty lower
+  backdrop are exact no-ops with no tile or warning. Scope tiles trade DOM
+  editability of baked nodes for pixel fidelity and are cropped to affected
+  alpha bounds (bounded by the target frame).
 - **Generic animation channels:** `GenericBool` (for example
   `mask.<id>.enabled` / `.invert`) and generic scalar/color/transform channels
   (mask/effect/gradient parameters) appear in animation comments with
@@ -347,10 +357,13 @@ Read the JSON payload's `parity` counts and the per-node
   effects including `color_adjust`/`glow`, enabled masks, rect/ellipse native
   gradients, non-normal blend modes, timeline overlays, or HTML with native
   effects/blend/masks) is rendered by NinoCut into a **per-node** PNG tile
-  cropped to that node's pixels. The object wrapper, metadata, and comments
-  remain; the whole frame is never one image.
-- **unsupported:** missing media/3D assets, HTML compile errors, or
-  cross-layer adjustment layers (M34) are not reproduced; read `warnings`.
+  cropped to that node's pixels. Adjustment layers use one **shared scope**
+  PNG tile per affected sibling block (up to the last effective adjustment)
+  cropped to its alpha bounds, and that block's node wrappers/metadata remain
+  metadata-only. The object wrapper, metadata, and comments remain; the whole
+  frame is never one image unless a single affected scope/tile covers it.
+- **unsupported:** missing media/3D assets or HTML compile errors are not
+  reproduced; read `warnings`. Adjustment layers are no longer unsupported.
 
 Limits: browser byte-for-byte parity is not verified by offline tests. Native
 effects, blend modes, and semi-transparent fallback tiles still depend on

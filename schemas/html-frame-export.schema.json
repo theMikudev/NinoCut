@@ -33,9 +33,13 @@
     "nodes": { "type": "integer", "minimum": 0 },
     "overlays": { "type": "integer", "minimum": 0 },
     "bytes": { "type": "integer", "minimum": 0 },
-    "parity": { "$ref": "#/$defs/parity_counts" },
+    "parity": {
+      "$ref": "#/$defs/parity_counts",
+      "description": "Per-object parity counts. Adjustment layers and their affected lower-sibling block are raster_fallback (shared scope PNG tile); missing assets/compile errors remain unsupported, and no adjustment-specific unsupported warning is emitted."
+    },
     "warnings": {
       "type": "array",
+      "description": "Renderer warnings at the exported frame; HTML frame export no longer emits adjustment_html_export_unsupported.",
       "items": { "$ref": "#/$defs/warning" }
     },
     "timeline": {

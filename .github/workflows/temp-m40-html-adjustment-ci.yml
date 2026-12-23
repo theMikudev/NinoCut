@@ -1,0 +1,48 @@
+name: Temp M40 HTML adjustment export CI
+
+on:
+  push:
+    branches: [feat/m40-html-adjustment-export]
+  workflow_dispatch:
+
+concurrency:
+  group: temp-m40-html-adjustment-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  linux:
+    name: Linux check + selected tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+      - name: Test selected crates
+        run: cargo test --locked -p ninocut-engine -p ninocut-cli -p ninocut-render
+
+  windows:
+    name: Windows check + selected tests
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+      - name: Test selected crates
+        run: cargo test --locked -p ninocut-engine -p ninocut-cli -p ninocut-render

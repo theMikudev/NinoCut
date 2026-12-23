@@ -902,13 +902,23 @@ ninocut node update grade --adjustment false --session-id <ID> --json
   `node query`, `node bounds`, `node show --frame`, `node tree`, and
   `animation evaluate` report `adjustment: true` only when true; the full node
   JSON includes it only when true.
-- **HTML limitation:** `scene_to_html` emits an empty marker with
-  `data-adjustment="true"` and a diagnostic comment but cannot apply
-  cross-layer adjustments. `project export-html` includes the adjustment
-  metadata comment, marks the node's parity `unsupported` with feature
-  `adjustment`, and emits warning `adjustment_html_export_unsupported`;
-  browsers show the lower siblings without the adjustment. Use raster render
-  for pixel-accurate adjusted output.
+- **HTML frame export:** `project export-html` reproduces adjustments by
+  rendering the affected lower-sibling block (all siblings through the last
+  effective adjustment in that sibling scope) with the real renderer into one
+  embedded PNG scope tile carried by the last adjustment node. Adjustment
+  metadata keeps `adjustment: true`, feature `adjustment` is
+  `raster_fallback`, and affected sibling nodes keep addressable metadata-only
+  wrappers with feature `adjustment_scope` and `raster_fallback` parity; later
+  siblings after the last effective adjustment remain independent DOM/CSS or
+  per-node tiles. Native/plugin effects, masks, own opacity, and blend on
+  adjustments are baked into the scope tile; nested groups rasterize their own
+  child scope separately and precomps already rasterize their definitions.
+  Leading/hidden/zero-opacity adjustments without lower painted siblings are
+  exact no-ops with no tile. No adjustment warning is emitted. The scope tile
+  is cropped to the affected alpha bounds (bounded by the target frame) and
+  trades DOM editability for pixel fidelity in that block; unrelated upper
+  siblings stay editable. Legacy static `scene_to_html` still emits only an
+  empty marker with `data-adjustment="true"` and a diagnostic comment.
 
 ### Track mattes
 
@@ -1670,11 +1680,13 @@ linear `{r,g,b,a}`):
   host inside per-node raster tiles (sampled animated params apply to tiles
   and animation metadata); parity metadata reports `effects` and
   `effect.plugin` as `raster_fallback`, and missing/broken plugins fail typed.
-  Adjustment layers are marked `unsupported` with feature `adjustment`,
-  warning `adjustment_html_export_unsupported`, and node metadata
-  `adjustment: true`; per-node HTML cannot reproduce cross-layer adjustment
-  effects (use raster render for those pixels). Full metadata details are in
-  the `html-scenes` skill.
+  Adjustment layers rasterize the affected lower-sibling block through the
+  last effective adjustment in each sibling scope into one shared PNG scope
+  tile (`adjustment: raster_fallback` on the adjustment, `adjustment_scope:
+  raster_fallback` on affected siblings, metadata-only wrappers for baked
+  nodes, `adjustment: true` retained, no adjustment warning); later siblings
+  stay normal and baked nodes trade DOM editability for pixel fidelity. Full
+  metadata details are in the `html-scenes` skill.
 
 ## Asset commands
 
@@ -2489,7 +2501,6 @@ removes incomplete output created by the failed render. Render warning codes:
 | `html_compile_error`, `html_empty_box`, `html_clip_approximated`, `html_overflow`, `html_blur_clamped`, `html_text_shadow_error`, `html_text_error`, `html_border`, `html_box_shadow_inset` | HTML/CSS subset warnings: compile failure, non-positive box, rotated overflow clipping approximation, overflow clipping to node box, clamped text/box shadow blur, text-shadow/text rasterization failure, borders painted only when all four sides share a solid style/width/color, inset box-shadow not painted. |
 | `html_unsupported_property`, `html_unsupported_value`, `html_unsupported_at_rule`, `html_unsupported_element`, `html_invalid_selector`, `html_invalid_declaration`, `html_invalid_value`, `html_undefined_custom_property`, `html_malformed_css`, `html_malformed_html`, `html_duplicate_id`, `html_sanitized_id`, `html_grid_placement_fallback`, `html_layout_fallback` | HTML/CSS parser/layout diagnostics prefixed `html_` (message includes selector/source position where available). |
 | `html_materialized_text_shadow_unsupported`, `html_materialized_background_image_unsupported`, `html_materialized_box_shadow_unsupported` | Materialized HTML scene nodes cannot paint these properties. |
-| `adjustment_html_export_unsupported` | HTML frame export marks adjustment layers unsupported (not represented in HTML output/metadata). |
 | `timeline_clip_without_asset`, `timeline_missing_asset`, `timeline_video_decode`, `timeline_invalid_clip_id` | Timeline clip skipped: no asset reference, asset missing from map, video decode failed, or clip id not usable as overlay node id. |
 | `scene_video_probe`, `scene_video_source_time`, `scene_video_asset_conflict`, `scene_video_decode` | Scene video prepare warnings: asset probe failed/no video stream, invalid/non-finite/overflow source time, multiple scene nodes using the same video asset at different source frames (asset map holds one frame; last node wins), frame decode failed. |
 | `timeline_audio_decode`, `timeline_audio_stream` | Timeline audio asset probe/decode failed or has no audio stream; clip skipped. |

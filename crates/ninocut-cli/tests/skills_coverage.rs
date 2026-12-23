@@ -352,7 +352,6 @@ fn bundled_skills_and_docs_document_render_warning_codes_and_issue21_limits() {
         "html_materialized_text_shadow_unsupported",
         "html_materialized_background_image_unsupported",
         "html_materialized_box_shadow_unsupported",
-        "adjustment_html_export_unsupported",
         "timeline_clip_without_asset",
         "timeline_missing_asset",
         "timeline_video_decode",

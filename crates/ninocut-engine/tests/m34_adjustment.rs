@@ -5,12 +5,16 @@ use std::cell::RefCell;
 use ninocut_core::{Color, FrameRate, NodeId, Rect, Vec2, Vec3};
 use ninocut_engine::{
     dirty_rect_for_nodes, node_world_bounds, scene_has_enabled_plugin_effects, scene_to_html,
-    AssetMap, HtmlFrameExportOptions, HtmlParity, HtmlStates, RenderOptions, SceneRenderer,
+    AssetMap, EngineError, HtmlFrameExportOptions, HtmlParity, HtmlStates, RenderOptions,
+    SceneRenderer,
 };
 use ninocut_render::{
     Backend, Frame, LayerPluginEffect, PluginEffectContext, PluginEffectHost, RenderResult,
 };
-use ninocut_scene::{Effect, Mask, MaskId, MaskShape, Node, PluginEffect, Scene};
+use ninocut_scene::{
+    Effect, Mask, MaskId, MaskShape, Node, PluginEffect, PrecompDefinition, PrecompId, Scene,
+};
+use serde_json::Value;
 
 fn node_id(value: &str) -> NodeId {
     NodeId::new(value).expect("valid test node id")
@@ -460,6 +464,100 @@ fn gpu_adjustment_matches_cpu_or_skips() {
     }
 }
 
+fn export_cpu(scene: &Scene) -> ninocut_engine::HtmlFrameExport {
+    SceneRenderer::new(Backend::Cpu)
+        .unwrap()
+        .export_html_frame(
+            scene,
+            &AssetMap::new(),
+            &HtmlStates::new(),
+            &[],
+            HtmlFrameExportOptions::new(0, rate()),
+        )
+        .expect("frame HTML export")
+}
+
+fn node_parity<'a>(
+    export: &'a ninocut_engine::HtmlFrameExport,
+    node: &str,
+) -> &'a ninocut_engine::HtmlNodeParity {
+    export
+        .report
+        .node_parity
+        .iter()
+        .find(|entry| entry.node == node)
+        .unwrap_or_else(|| panic!("missing node parity for {node}"))
+}
+
+fn feature_parity(entry: &ninocut_engine::HtmlNodeParity, feature: &str) -> HtmlParity {
+    entry
+        .features
+        .iter()
+        .find(|entry| entry.feature == feature)
+        .unwrap_or_else(|| panic!("missing feature parity {feature} in {}", entry.node))
+        .parity
+}
+
+fn decode_base64(input: &str) -> Vec<u8> {
+    let value = |byte: u8| -> u8 {
+        match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => 0,
+        }
+    };
+    let bytes = input.as_bytes();
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index + 3 < bytes.len() {
+        let a = value(bytes[index]);
+        let b = value(bytes[index + 1]);
+        let c = bytes[index + 2];
+        let d = bytes[index + 3];
+        out.push((a << 2) | (b >> 4));
+        if c != b'=' {
+            out.push((b << 4) | (value(c) >> 2));
+        }
+        if d != b'=' {
+            out.push((value(c) << 6) | value(d));
+        }
+        index += 4;
+    }
+    out
+}
+
+fn data_uri_frame(html: &str, node_ref: &str) -> Frame {
+    let marker = format!("data-node-ref=\"{node_ref}\"");
+    let start = html
+        .find(&marker)
+        .unwrap_or_else(|| panic!("missing raster tile for {node_ref}"));
+    let rest = &html[start..];
+    let prefix = "src=\"data:image/png;base64,";
+    let data_start = rest.find(prefix).expect("data URI") + prefix.len();
+    let data_end = rest[data_start..].find('"').expect("data URI end");
+    let bytes = decode_base64(&rest[data_start..data_start + data_end]);
+    Frame::from_png_bytes(&bytes).expect("embedded PNG decodes")
+}
+
+fn brightness_effect(brightness: f32) -> Effect {
+    Effect::ColorAdjust {
+        brightness,
+        contrast: 1.0,
+        saturation: 1.0,
+    }
+}
+
+fn saturation_effect(saturation: f32) -> Effect {
+    Effect::ColorAdjust {
+        brightness: 1.0,
+        contrast: 1.0,
+        saturation,
+    }
+}
+
 #[test]
 fn html_export_and_evaluation_report_adjustment_limitations() {
     let mut scene = black_scene(16, 8);
@@ -467,11 +565,7 @@ fn html_export_and_evaluation_report_adjustment_limitations() {
         .add_node(rect("lower", 0.0, 0.0, 16.0, 8.0, rgba(255, 0, 0, 255)))
         .unwrap();
     let mut grade = adjustment("grade");
-    grade.effects.push(Effect::ColorAdjust {
-        brightness: 0.5,
-        contrast: 1.0,
-        saturation: 1.0,
-    });
+    grade.effects.push(brightness_effect(0.5));
     scene.add_node(grade).unwrap();
 
     let html = scene_to_html(&scene).expect("static HTML export");
@@ -506,23 +600,270 @@ fn html_export_and_evaluation_report_adjustment_limitations() {
             HtmlFrameExportOptions::new(0, rate()),
         )
         .expect("frame HTML export");
-    let grade_parity = export
-        .report
-        .node_parity
-        .iter()
-        .find(|entry| entry.node == "grade")
-        .expect("grade parity");
-    assert_eq!(grade_parity.parity, HtmlParity::Unsupported);
-    let adjustment_feature = grade_parity
-        .features
-        .iter()
-        .find(|entry| entry.feature == "adjustment")
-        .expect("adjustment feature parity");
-    assert_eq!(adjustment_feature.parity, HtmlParity::Unsupported);
-    assert!(export
+    let grade_parity = node_parity(&export, "grade");
+    assert_eq!(grade_parity.parity, HtmlParity::RasterFallback);
+    assert_eq!(
+        feature_parity(grade_parity, "adjustment"),
+        HtmlParity::RasterFallback
+    );
+    assert_eq!(
+        feature_parity(grade_parity, "effect.color_adjust"),
+        HtmlParity::RasterFallback
+    );
+    assert!(!export
         .report
         .warnings
         .iter()
         .any(|warning| warning.code == "adjustment_html_export_unsupported"));
+    assert_eq!(export.report.parity.unsupported, 0);
+    assert_eq!(export.report.parity.raster_fallback, 2);
     assert!(export.html.contains("\"adjustment\":true"));
+    assert!(export.html.contains("data-adjustment-scope=\"true\""));
+    let tile = data_uri_frame(&export.html, "grade");
+    let reference = render_cpu(&scene);
+    assert_eq!((tile.width(), tile.height()), (16, 8));
+    assert_eq!(tile.pixels(), reference.frame.pixels());
+    assert_ne!(tile.pixel(8, 4), Some([255, 0, 0, 255]));
+}
+
+#[test]
+fn html_export_adjustment_uses_bounded_scope_tile_and_noop_leading_adjustment() {
+    let mut scene = black_scene(32, 16);
+    scene
+        .add_node(rect("lower", 0.0, 0.0, 32.0, 16.0, rgba(255, 0, 0, 255)))
+        .unwrap();
+    let mut grade = adjustment("grade");
+    grade.effects.push(brightness_effect(0.5));
+    scene.add_node(grade).unwrap();
+
+    let export = export_cpu(&scene);
+    assert!(!export.html.contains("<script"));
+    assert!(!export.html.contains("http://") && !export.html.contains("https://"));
+    assert_eq!(
+        export
+            .html
+            .matches("data-adjustment-scope=\"true\"")
+            .count(),
+        1
+    );
+    assert!(export.html.contains("data-node-ref=\"grade\""));
+    assert!(!export.html.contains("data-node-ref=\"lower\""));
+    let lower = node_parity(&export, "lower");
+    assert_eq!(lower.parity, HtmlParity::RasterFallback);
+    assert_eq!(
+        feature_parity(lower, "adjustment_scope"),
+        HtmlParity::RasterFallback
+    );
+    let reference = render_cpu(&scene);
+    let tile = data_uri_frame(&export.html, "grade");
+    assert_eq!((tile.width(), tile.height()), (32, 16));
+    assert_eq!(tile.pixels(), reference.frame.pixels());
+    let second = export_cpu(&scene);
+    assert_eq!(export.html, second.html, "export must be deterministic");
+
+    // A leading adjustment before any lower painted sibling is a no-op.
+    let mut leading = black_scene(16, 8);
+    let mut grade = adjustment("grade");
+    grade.effects.push(brightness_effect(0.5));
+    leading.add_node(grade).unwrap();
+    leading
+        .add_node(rect("upper", 0.0, 0.0, 16.0, 8.0, rgba(0, 255, 0, 255)))
+        .unwrap();
+    let leading_export = export_cpu(&leading);
+    assert!(!leading_export
+        .html
+        .contains("data-adjustment-scope=\"true\""));
+    let grade_parity = node_parity(&leading_export, "grade");
+    assert_eq!(grade_parity.parity, HtmlParity::Exact);
+    assert_eq!(
+        feature_parity(grade_parity, "adjustment"),
+        HtmlParity::Exact
+    );
+    assert_eq!(leading_export.report.parity.unsupported, 0);
+    assert!(!leading_export
+        .report
+        .warnings
+        .iter()
+        .any(|warning| warning.code == "adjustment_html_export_unsupported"));
+}
+
+fn ordered_adjustment_scene(first: Effect, second: Effect) -> Scene {
+    let mut scene = black_scene(16, 8);
+    scene
+        .add_node(rect("lower", 0.0, 0.0, 16.0, 8.0, rgba(255, 0, 0, 255)))
+        .unwrap();
+    let mut first_node = adjustment("first");
+    first_node.effects.push(first);
+    scene.add_node(first_node).unwrap();
+    let mut second_node = adjustment("second");
+    second_node.effects.push(second);
+    scene.add_node(second_node).unwrap();
+    scene
+}
+
+#[test]
+fn html_export_multiple_adjustments_chain_in_order_and_match_renderer() {
+    let first = ordered_adjustment_scene(brightness_effect(2.0), saturation_effect(0.0));
+    let second = ordered_adjustment_scene(saturation_effect(0.0), brightness_effect(2.0));
+    let first_export = export_cpu(&first);
+    let second_export = export_cpu(&second);
+    assert_ne!(first_export.html, second_export.html);
+    for (scene, export) in [(&first, &first_export), (&second, &second_export)] {
+        assert_eq!(
+            export
+                .html
+                .matches("data-adjustment-scope=\"true\"")
+                .count(),
+            1
+        );
+        assert!(export.html.contains("data-node-ref=\"second\""));
+        assert!(!export.html.contains("data-node-ref=\"first\""));
+        for node in ["lower", "first", "second"] {
+            let entry = node_parity(export, node);
+            assert_eq!(entry.parity, HtmlParity::RasterFallback, "{node}");
+        }
+        assert_eq!(
+            feature_parity(node_parity(export, "first"), "adjustment"),
+            HtmlParity::RasterFallback
+        );
+        assert_eq!(
+            feature_parity(node_parity(export, "second"), "adjustment"),
+            HtmlParity::RasterFallback
+        );
+        assert_eq!(export.report.parity.unsupported, 0);
+        assert!(export
+            .report
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "adjustment_html_export_unsupported"));
+        let tile = data_uri_frame(&export.html, "second");
+        let reference = render_cpu(scene);
+        assert_eq!((tile.width(), tile.height()), (16, 8));
+        assert_eq!(tile.pixels(), reference.frame.pixels());
+    }
+    assert_ne!(
+        data_uri_frame(&first_export.html, "second").pixels(),
+        data_uri_frame(&second_export.html, "second").pixels()
+    );
+}
+
+#[test]
+fn html_export_adjustment_inside_group_and_precomp_bakes_adjusted_pixels() {
+    let group_id = node_id("group");
+    let mut scene = black_scene(32, 16);
+    scene.add_node(Node::group(group_id.clone())).unwrap();
+    let mut lower = rect("lower", 0.0, 0.0, 16.0, 8.0, rgba(255, 0, 0, 255));
+    lower.parent = Some(group_id.clone());
+    scene.add_node(lower).unwrap();
+    let mut grade = adjustment("grade");
+    grade.parent = Some(group_id.clone());
+    grade.effects.push(brightness_effect(0.5));
+    scene.add_node(grade).unwrap();
+    let mut upper = rect("upper", 16.0, 0.0, 16.0, 8.0, rgba(0, 255, 0, 255));
+    upper.parent = Some(group_id.clone());
+    scene.add_node(upper).unwrap();
+    scene
+        .add_node(rect(
+            "outside",
+            0.0,
+            8.0,
+            32.0,
+            8.0,
+            rgba(0, 0, 255, 255),
+        ))
+        .unwrap();
+
+    let export = export_cpu(&scene);
+    assert_eq!(
+        export
+            .html
+            .matches("data-adjustment-scope=\"true\"")
+            .count(),
+        1
+    );
+    assert_eq!(node_parity(&export, "group").parity, HtmlParity::Exact);
+    assert_eq!(
+        feature_parity(node_parity(&export, "lower"), "adjustment_scope"),
+        HtmlParity::RasterFallback
+    );
+    assert_eq!(
+        feature_parity(node_parity(&export, "grade"), "adjustment"),
+        HtmlParity::RasterFallback
+    );
+    assert_eq!(node_parity(&export, "upper").parity, HtmlParity::Exact);
+    assert_eq!(
+        feature_parity(node_parity(&export, "upper"), "fill"),
+        HtmlParity::Exact
+    );
+    assert_eq!(node_parity(&export, "outside").parity, HtmlParity::Exact);
+    assert_eq!(export.report.parity.unsupported, 0);
+    assert!(export
+        .report
+        .warnings
+        .iter()
+        .all(|warning| warning.code != "adjustment_html_export_unsupported"));
+    let reference = render_cpu(&scene);
+    let tile = data_uri_frame(&export.html, "grade");
+    assert_eq!((tile.width(), tile.height()), (16, 8));
+    assert_eq!(tile.pixel(4, 4), reference.frame.pixel(4, 4));
+    assert_ne!(tile.pixel(4, 4), Some([255, 0, 0, 255]));
+    assert_eq!(reference.frame.pixel(20, 4), Some([0, 255, 0, 255]));
+
+    // Adjustment layers inside a precomp definition are baked into the
+    // precomp instance's existing per-node raster fallback tile.
+    let mut definition = PrecompDefinition::new(16.0, 8.0, Color::TRANSPARENT).unwrap();
+    definition
+        .add_node(rect("lower", 0.0, 0.0, 16.0, 8.0, rgba(255, 0, 0, 255)))
+        .unwrap();
+    let mut inner_grade = adjustment("grade");
+    inner_grade.effects.push(brightness_effect(0.5));
+    definition.add_node(inner_grade).unwrap();
+    let precomp_id = PrecompId::new("graded").unwrap();
+    let mut precomp_scene = black_scene(16, 8);
+    precomp_scene
+        .add_precomp(precomp_id.clone(), definition)
+        .unwrap();
+    precomp_scene
+        .add_node(Node::new(node_id("hero"), NodeKind::precomp(precomp_id)))
+        .unwrap();
+    let precomp_export = export_cpu(&precomp_scene);
+    let precomp_reference = render_cpu(&precomp_scene);
+    let precomp_tile = data_uri_frame(&precomp_export.html, "hero");
+    assert_eq!((precomp_tile.width(), precomp_tile.height()), (16, 8));
+    assert_eq!(precomp_tile.pixel(8, 4), precomp_reference.frame.pixel(8, 4));
+    assert_ne!(precomp_tile.pixel(8, 4), Some([255, 0, 0, 255]));
+    let hero = node_parity(&precomp_export, "hero");
+    assert_eq!(hero.parity, HtmlParity::RasterFallback);
+    assert_eq!(feature_parity(hero, "precomp"), HtmlParity::RasterFallback);
+    assert_eq!(precomp_export.report.parity.unsupported, 0);
+    assert!(precomp_export
+        .report
+        .warnings
+        .iter()
+        .all(|warning| warning.code != "adjustment_html_export_unsupported"));
+}
+
+#[test]
+fn html_export_rejects_malformed_adjustment_scene_typed() {
+    let mut scene = black_scene(16, 8);
+    scene
+        .add_node(rect("lower", 0.0, 0.0, 16.0, 8.0, rgba(255, 0, 0, 255)))
+        .unwrap();
+    let mut value: Value = serde_json::from_str(&scene.to_json().unwrap()).unwrap();
+    value["nodes"]["lower"]["adjustment"] = Value::Bool(true);
+    let malformed: Scene = serde_json::from_value(value).unwrap();
+    let error = SceneRenderer::new(Backend::Cpu)
+        .unwrap()
+        .export_html_frame(
+            &malformed,
+            &AssetMap::new(),
+            &HtmlStates::new(),
+            &[],
+            HtmlFrameExportOptions::new(0, rate()),
+        )
+        .expect_err("rect adjustment layer must be rejected by validation");
+    assert!(
+        matches!(error, EngineError::Scene(ninocut_scene::SceneError::InvalidNode { .. })),
+        "unexpected error: {error:?}"
+    );
 }
