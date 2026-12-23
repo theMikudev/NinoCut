@@ -309,7 +309,7 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
 
 ## Media and codec facts (M24-M26)
 
-- Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `avif`, `heic`, `heif`, `qoi`, `pnm`, `ppm`, `pgm`, `pbm`, `pam`, `psd`, `pcx`, `glb`, `gltf`,
+- Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `avif`, `heic`, `heif`, `qoi`, `pnm`, `ppm`, `pgm`, `pbm`, `pam`, `psd`, `pcx`, `ras`, `sun`, `glb`, `gltf`,
   `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `oga`, `opus`. PNG/JPEG/HEIC/HEIF and
   single-frame GIF/WebP are still; multi-frame GIF/WebP store all
   frames/delays/loop metadata, select frames deterministically at playhead
@@ -358,7 +358,7 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   (`--quality` JPEG/Ogg, `--bitrate` MP3/AAC, `--codec` Ogg, `--bit-depth 8|16`
   for `.png` targets; 16-bit PNG preserve/upsample/HDR clamp+sRGB OETF),
   inapplicable flags typed errors; probe adds PNG `image_bits_per_channel`/
-  `image_color_type`, KTX2 `image_vk_format`/`image_type_size`/`image_mip_levels`, and QOI/Netpbm/PSD/PCX `image_channels` (plus QOI `image_colorspace`, Netpbm/PSD/PCX `image_color_type`, PCX `image_compression`, and PSD `image_color_mode`/`image_compression`). See `docs/codecs.md`.
+  `image_color_type`, KTX2 `image_vk_format`/`image_type_size`/`image_mip_levels`, and QOI/Netpbm/PSD/PCX/Sun Raster `image_channels` (plus QOI `image_colorspace`, Netpbm/PSD/PCX `image_color_type`, PCX `image_compression`, Sun Raster `image_color_type`/`image_compression`/`video_bits_per_pixel`, and PSD `image_color_mode`/`image_compression`). See `docs/codecs.md`.
 
 ## Motion recipes
 

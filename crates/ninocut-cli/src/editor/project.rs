@@ -21,7 +21,7 @@ use crate::output::Output;
 
 const MAX_METADATA_BYTES: u64 = 1024 * 1024;
 const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &[
-    "png", "gif", "webp", "jpg", "jpeg", "bmp", "dds", "ktx2", "tga", "ico", "cur", "xbm", "xpm", "pcx", "tif", "tiff", "exr", "hdr", "pic",
+    "png", "gif", "webp", "jpg", "jpeg", "bmp", "dds", "ktx2", "tga", "ico", "cur", "xbm", "xpm", "pcx", "ras", "sun", "tif", "tiff", "exr", "hdr", "pic",
     "icns", "avif", "heic", "heif", "qoi", "pnm", "ppm", "pgm", "pbm", "pam", "psd", "glb", "gltf", "mp4", "mkv", "webm", "avi", "mov", "ogv", "ivf", "h264", "hevc", "h265", "ts", "flv",
     "wav", "aiff", "aif", "aifc", "caf", "mp3", "flac", "ogg", "oga", "opus",
 ];
@@ -568,7 +568,7 @@ fn static_project_diagnostics_filtered(
                 "error",
                 "unsupported_asset_extension",
                 format!(
-                    "asset `{asset}` has unsupported extension `{extension}`; expected png, gif, webp, jpg, jpeg, bmp, dds, ktx2, tga, ico, cur, xbm, xpm, pcx, tif, tiff, exr, hdr, pic, icns, avif, heic, heif, qoi, pnm, ppm, pgm, pbm, pam, psd, glb, gltf, mp4, mkv, webm, avi, mov, ogv, ivf, h264, hevc, h265, ts, flv, wav, aiff, aif, aifc, caf, mp3, flac, ogg, oga, opus, or m4a"
+                    "asset `{asset}` has unsupported extension `{extension}`; expected png, gif, webp, jpg, jpeg, bmp, dds, ktx2, tga, ico, cur, xbm, xpm, pcx, ras, sun, tif, tiff, exr, hdr, pic, icns, avif, heic, heif, qoi, pnm, ppm, pgm, pbm, pam, psd, glb, gltf, mp4, mkv, webm, avi, mov, ogv, ivf, h264, hevc, h265, ts, flv, wav, aiff, aif, aifc, caf, mp3, flac, ogg, oga, opus, or m4a"
                 ),
                 &[("asset", json!(asset.to_string())), ("path", json!(relative))],
             );

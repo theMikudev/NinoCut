@@ -142,6 +142,7 @@ pub fn probe_media(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
         ContainerFormat::Qoi => crate::qoi::probe_qoi(bytes),
         ContainerFormat::Netpbm => crate::netpbm::probe_netpbm(bytes),
         ContainerFormat::Pcx => crate::pcx::probe_pcx(bytes),
+        ContainerFormat::SunRaster => crate::sunraster::probe_sunraster(bytes),
         ContainerFormat::Xbm => crate::xbm::probe_xbm(bytes),
         ContainerFormat::Xpm => crate::xpm::probe_xpm(bytes),
         ContainerFormat::Psd => crate::psd::probe_psd(bytes),

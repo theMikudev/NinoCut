@@ -27,6 +27,7 @@ or succeeding with empty output.
 | XBM (X BitMap) | Deterministic `ninocut` XBM (`static unsigned char ninocut_bits[]`): bit 1 for alpha >= 128, bit 0 for alpha < 128; RGB discarded | Strict 7-bit ASCII C text: `#define <name>_width W` / `_height H`, optional bounds-validated `_x_hot`/`_y_hot`, `static [unsigned] char <name>_bits[] = { ... };` with hex/octal/decimal 0..=255 bytes, C comments/whitespace, exact `ceil(width/8)*height` byte count; MSB-first padded rows (padding bits ignored); bit 1 = opaque black, bit 0 = transparent | `codec convert`, `codec frames` (one frame), `codec probe` (`xbm`, `image_bits_per_channel: 1`, `image_color_type: blackandwhite_alpha`, `image_channels: 1`), engine image asset (`.xbm`, `image_xbm`) | - (not a render output) | `xbm` (still image) |
 | XPM3 (X PixMap) | Deterministic `ninocut` XPM3: unique colors in first-appearance order (<=65,536), minimal 1..=4 char symbols over a 92-char printable ASCII alphabet excluding quote/backslash, `#rrggbb` opaque / `#rrggbbaa` non-opaque (lossless RGBA8 roundtrip) | Strict 7-bit ASCII C string array: optional comments, `static [const] char *name[] = { ... };`, printable-ASCII C escapes/octal/hex, `W H N C` (1..=65,536 colors, 1..=4 char symbols), exactly N color lines (keys c/m/s/g/g4; rendered color priority c,m,g,g4; s ignored) with `#RGB` (nibble*17), `#RRGGBB`, `#RRGGBBAA` straight alpha, `None`/`background` transparent black, exactly H rows of `W*C` bytes; XPMEXT/other named colors/other hex lengths typed unsupported | `codec convert`, `codec frames` (one frame), `codec probe` (`xpm`, `image_bits_per_channel: 8`, `image_color_type: rgba`, `image_channels: 4`), engine image asset (`.xpm`, `image_xpm`) | - (not a render output) | `xpm` (still image) |
 | PCX (ZSoft) | Deterministic PCX v5 24-bit RGB (encoding 1 RLE, 8 bits per pixel, 3 planes, even-rounded `bytes_per_line` with zero padding on odd widths, `0xC0` RLE escapes for runs/bytes >= `0xC0`, alpha dropped opaque) | Strict 128-byte header (manufacturer `0x0A`, versions 0/2/3/4/5, encoding 0 raw or 1 byte-run RLE, bits_per_pixel 1/2/4/8, planes 1..=4, inclusive `xmin/ymin/xmax/ymax` bounds with nonzero origins, `bytes_per_line >= ceil(width*bpp/8)`, hres/vres/palette_info/screen/reserved ignored); 1/2/4-bit indexed 16-color (`bpp*planes <= 4`, header 16-entry RGB palette, plane 0 = least-significant index bits, MSB-first rows with ignored padding), 8-bit 1-plane 256-color indexed (exact trailing `0x0C` + 768-byte VGA palette), 8-bit 3-plane RGB opaque, 8-bit 4-plane straight RGBA; strict per-plane-row RLE (counts 1..=63, no zero count/overrun/cross-plane runs), trailing bytes rejected except exact VGA palette; unsupported layouts (8-bit 2 planes, low-bitplane >4 index bits), bpp>8/planes>4, and limits typed unsupported | `codec convert`, `codec frames` (one frame), `codec probe` (`pcx`, `image_bits_per_channel`, `image_channels`, `image_color_type`, `image_compression`), engine image asset (`.pcx`, `image_pcx`) | - (not a render output) | `pcx` (still image) |
+| Sun Raster (`.ras`/`.sun`) | Deterministic uncompressed RT_STANDARD (type 1) 24-bit BGR, maptype 0, big-endian 32-byte header with exact length, 16-bit row padding with zero byte on odd widths, alpha dropped opaque | Big-endian 32-byte header (magic `0x59a66a95`, width, height, depth 1/8/24/32, length, type, maptype, maplength); types 0 RT_OLD and 1 RT_STANDARD raw BGR, 2 RT_BYTE_ENCODED continuous byte-run RLE (`0x80 0x00` = literal `0x80`; `0x80 count value` with count 1..=255 repeats value `count+1` times; runs may cross padded rows; strict no overrun/trailing), 3 RT_FORMAT_RGB raw RGB for 24/32-bit; types 4 TIFF, 5 IFF, 0xFFFF experimental, and other types typed unsupported; maptype 0 none (depth 1 MSB-first 0 black/1 white, depth 8 grayscale, depth 24/32 truecolor), maptype 1 equal-RGB three planes in R/G/B plane order (depth 1 exact 2 entries/maplength 6, depth 8 1..=256 entries indexed, out-of-range index decode, truecolor colormap unsupported), maptype 2 raw/unknown unsupported, other maptypes decode; rows 16-bit padded; depth 32 leading pad ignored with opaque alpha 255; raw exact bytes with header length 0 or exact, RLE nonzero exact length, malformed/truncated/trailing decode | `codec convert`, `codec frames` (one frame), `codec probe` (`sunraster`, `image_bits_per_channel`, `image_channels`, `image_color_type`, `image_compression`, `video_bits_per_pixel`), engine image asset (`.ras`/`.sun`, `image_sunraster`) | - (not a render output) | `sunraster` (still image) |
 | TIFF | Deterministic single-page little-endian uncompressed baseline RGBA8 strip preserving alpha | First page of 8-bit grayscale (BlackIsZero/WhiteIsZero -> opaque gray RGBA), RGB (opaque alpha 255), RGBA (straight alpha preserved); chunky; uncompressed, Deflate (8/0x80B2), LZW | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `tif`, `tiff` (still image) |
 | OpenEXR (HDR) | Deterministic single-part uncompressed scanline 32-bit float RGBA preserving linear HDR values; `encode_exr_rgba8` linearizes sRGB RGB8 and stores alpha as `a/255` | Single-part scanline and single-resolution tiled; half/float R/G/B + optional A or single Y -> linear f32 RGBA; uncompressed, RLE, ZIP1, ZIP16, PIZ; RGBA8 conversion clamps linear RGB [0,1], applies sRGB OETF, clamps alpha linearly (no premultiply) | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `exr` (still image, RGBA8 conversion) |
 | Radiance HDR | Deterministic `#?RADIANCE` `FORMAT=32-bit_rle_rgbe` `-Y H +X W`; new-style RLE widths 8..=32767, raw RGBE narrower; `encode_hdr_rgba8` linearizes sRGB RGB8; alpha discarded | `#?RADIANCE`/`#?RGBE`, `FORMAT=32-bit_rle_rgbe` or `32-bit_rle_xyze`, signed X/Y resolution tokens in either order; new-style RLE and old-style/raw fallback; RGBE/XYZE -> linear f32 RGBA (alpha 1.0); RGBA8 clamps RGB + sRGB OETF; EXPOSURE/COLORCORR ignored | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `hdr`, `pic` (still image, RGBA8 conversion) |
@@ -187,6 +188,7 @@ Unknown Ogg codecs return typed `unsupported`.
 - **XBM (remaining limits):** one 1-bit still bitmap per file, strict 7-bit ASCII C text only (`#define <name>_width W`, `#define <name>_height H`, optional `<name>_x_hot`/`<name>_y_hot` validated inside the image and ignored for rendering, then `static [unsigned] char <name>_bits[] = { ... };`); only hex, octal, and decimal byte literals 0..=255 are accepted (no expressions, casts, typedefs, or preprocessor conditionals), and the literal count must equal exactly `ceil(width/8)*height`. Rows are MSB-first padded to whole bytes; padding bits are ignored. Bit 1 decodes to opaque black `[0,0,0,255]` and bit 0 to transparent `[0,0,0,0]` (straight RGBA8); there is no polarity flag or white background. Encode writes deterministic `ninocut` XBM text using bit 1 for alpha >= 128 and bit 0 for alpha < 128 (RGB discarded). Malformed/truncated/non-ASCII/trailing input returns `decode`; bounds return `unsupported`. Probe reports container/format/codec `xbm`, dimensions, `frame_count: 1`, `image_bits_per_channel: 1`, `image_color_type: blackandwhite_alpha`, `image_channels: 1`. Bounded to 16,384 px per side, 64 Mi pixels, 256 MiB input/output; not an animated format or render output.
 - **XPM (remaining limits):** one XPM3 still array per file, strict 7-bit ASCII C text only (`static [const] char *name[] = { ... };` with printable ASCII string literals and C escapes/octal/hex; escaped bytes must remain 0x20..=0x7E). Header `W H N C` requires positive dimensions (bounded to 16,384 px per side and 64 Mi pixels), N in 1..=65,536, and C in 1..=4; `XPMEXT` extensions return `unsupported`. Color lines are `<symbol><space><key> <value> ...` with known keys `c`, `m`, `s`, `g`, `g4` (unknown/duplicate keys, missing color key, or malformed lines are `decode`); the rendered color is selected `c` then `m` then `g` then `g4` (`s` is ignored). Values `None` and `background` (ASCII case-insensitive) map to transparent black `[0,0,0,0]`; `#RGB` expands each nibble as `v*17` opaque; `#RRGGBB` is opaque; `#RRGGBBAA` preserves straight alpha without premultiplication; other named colors and other hex lengths return `unsupported`, malformed hex returns `decode`. Exactly N color strings and H row strings are required; duplicate/undefined symbols, wrong row length, missing/extra strings, and trailing data are `decode`. Encode writes deterministic `ninocut` XPM3 with unique colors in first-appearance order (up to 65,536; more return `unsupported`), minimal symbol width over a 92-character printable ASCII alphabet excluding `"` and `\`, `#rrggbb` for opaque colors and `#rrggbbaa` for non-opaque colors (lossless RGBA8 roundtrip). Probe reports container/format/codec `xpm`, dimensions, `frame_count: 1`, `image_bits_per_channel: 8`, `image_color_type: rgba`, `image_channels: 4`. Bounded to 16,384 px per side, 64 Mi pixels, 256 MiB input/output, 65,536 colors; not an animated format or render output.
 - **PCX (remaining limits):** one still image per file. Decode accepts the 128-byte header with manufacturer `0x0A`, versions 0/2/3/4/5 (palette presence is not gated on version), encoding 0 raw or 1 byte-run RLE, bits_per_pixel 1/2/4/8, planes 1..=4, inclusive `xmin/ymin/xmax/ymax` bounds with nonzero origins, positive `bytes_per_line >= ceil(width*bpp/8)` (odd values accepted, extra padding ignored), and ignores `hres`/`vres`/`palette_info`/screen-size/reserved fields. Supported layouts: 1-bit 1..=4 plane, 2-bit 1..=2 plane, and 4-bit 1-plane 16-color indexed using the 16-entry RGB palette at header bytes 16..64 with plane 0 as least-significant index bits and MSB-first packed rows (padding bits/bytes ignored); 8-bit 1-plane 256-color indexed requiring exactly the trailing 769 bytes (`0x0C` marker + 768 RGB VGA palette); 8-bit 3-plane RGB (opaque alpha 255); 8-bit 4-plane straight RGBA (fourth plane is alpha). RLE runs are strict per plane row: control bytes with `0xC0` set hold repeat count 1..=63, `0xC0` with zero count is malformed, non-marker bytes are literals, and a run may not overrun or cross the plane's `bytes_per_line`; raw encoding 0 reads exact row bytes. Truncated headers/scanlines/runs, zero counts, run overruns, missing/invalid/truncated/extra-trailing VGA palettes, and any trailing bytes after non-indexed image data are `decode`; unsupported layouts (8-bit 2 planes; low-bitplane combinations with `bpp*planes > 4`), `bits_per_pixel > 8`, `planes > 4`, and resource limits are `unsupported`. Encode is deterministic 24-bit RGB PCX v5 (version 5, encoding 1, 8 bpp, 3 planes, `bytes_per_line` rounded up to even with zero padding on odd widths, `0xC0` escaping for bytes >= `0xC0` and runs of 2..=63); alpha is dropped to opaque 255 and no indexed/raw/4-plane encode is provided. Bounded to 16,384 px per side, 64 Mi pixels, 256 MiB input/output, and 256 MiB decoded scanline working data (`bytes_per_line*planes*height`); limits are `unsupported`. Probe reports container/format/codec `pcx`, dimensions, `frame_count: 1`, `image_bits_per_channel` (1/2/4/8), `image_channels` (1 indexed, 3 rgb, 4 rgba), `image_color_type` (indexed/rgb/rgba), and `image_compression` (raw/rle). Not an animated format or render output.
+- **Sun Raster (remaining limits):** one still image per file (`.ras`/`.sun`). The big-endian 32-byte header carries magic `0x59a66a95`, width, height, depth, image length, type, maptype, and maplength. Supported depths are 1, 8, 24, and 32; other depths return `unsupported`. Types 0 (RT_OLD) and 1 (RT_STANDARD) are raw rows with standard B/G/R byte order for 24/32-bit pixels; type 2 (RT_BYTE_ENCODED) is Sun byte-run RLE read as one continuous stream across all 16-bit-padded rows (`0x80 0x00` is a literal `0x80`; `0x80 count value` with count 1..=255 repeats value `count+1` times, 2..=256 bytes; other bytes are literals; runs may cross row boundaries; truncated packets, zero remaining space overruns, and trailing bytes are `decode`); type 3 (RT_FORMAT_RGB) is raw with R/G/B byte order for 24/32-bit pixels and typed `unsupported` for 1/8-bit. Types 4 (TIFF), 5 (IFF), 0xFFFF (experimental), and any other type are `unsupported`. Maptype 0 requires maplength 0: depth 1 decodes MSB-first bits with padding bits ignored and 0 = opaque black / 1 = opaque white, depth 8 decodes grayscale, depth 24/32 are truecolor. Maptype 1 (equal RGB) requires `maplength % 3 == 0` and stores three planes of `entries = maplength/3` bytes in R-plane, G-plane, B-plane order: depth 1 requires exactly 2 entries (maplength 6) mapping bits 0/1 to entries 0/1; depth 8 requires 1..=256 entries and indexes them (out-of-range index is `decode`); 24/32-bit colormaps are `unsupported`. Maptype 2 (raw/unknown colormap) is `unsupported`; other maptypes are `decode`. Depth 32 is a 24-bit pixel with a leading unused pad byte (B/G/R for types 0/1/2, R/G/B for type 3): the pad byte is ignored and output straight-alpha RGBA8 always has alpha 255 (Sun Raster defines no transparency). Every row is padded to a 16-bit boundary and padding bytes/bits are ignored. Raw types require the exact expected image byte count with no trailing data and header length 0 (historical RT_OLD) or exact; byte-encoded input requires a nonzero header length matching the exact compressed byte count. Encode writes deterministic RT_STANDARD (type 1) 24-bit standard B/G/R raw output with maptype 0 and zero row padding on odd widths, dropping alpha to opaque 255; no RLE/indexed/32-bit encode is provided. Bounded to 16,384 px per side, 64 Mi pixels, 256 Mi input/output, and 256 MiB decoded scanline working data; malformed fields/truncation/overruns/trailing are `decode`, unsupported variants and limits are `unsupported`. Probe reports container/format/codec `sunraster`, dimensions, `frame_count: 1`, `image_bits_per_channel` (1 or 8), `image_channels` (1 for 1/8-bit, 3 for 24-bit, 4 for 32-bit), `image_color_type` (`blackandwhite`/`grayscale`/`indexed`/`rgb`/`rgba`), `image_compression` (`raw`/`rle`), and `video_bits_per_pixel` (1/8/24/32). Not an animated format or render output.
 - **PSD (remaining limits):** one flattened composite still image per file.
   Decode requires the `8BPS` signature, version 1 (PSB version 2 is typed
   `unsupported`), zeroed reserved bytes, 1..=56 channels, positive dimensions,
@@ -265,7 +267,9 @@ Unknown Ogg codecs return typed `unsupported`.
   `#RRGGBB`/`#RGB` opaque, `None`/`background` transparent; encode is lossless
   for RGBA8), PCX (1/2/4/8-bit indexed and 8-bit 3-plane RGB expand opaque
   alpha 255; 8-bit 4-plane preserves straight alpha; encode writes 24-bit RGB
-  and drops alpha), Radiance HDR (always opaque alpha 1.0), TIFF, OpenEXR, and
+  and drops alpha), Sun Raster (all depths expand opaque alpha 255; the 32-bit
+  leading pad byte is ignored and Sun Raster defines no transparency; encode
+  writes 24-bit BGR and drops alpha), Radiance HDR (always opaque alpha 1.0), TIFF, OpenEXR, and
   ICNS (PNG entries, legacy ARGB, and legacy RGB with matching mask; unmasked
   legacy RGB is opaque), and KTX2 (straight alpha only; premultiplied DFD flag
   rejected; missing alpha opaque), QOI (channels 3 opaque, channels 4
@@ -315,7 +319,7 @@ Unknown Ogg codecs return typed `unsupported`.
   default first stream); probe/info includes additive `stream_count`. Library
   APIs expose all streams and by-serial decode (see below).
 
-## TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIF/QOI, Netpbm, PSD, CUR, XBM, XPM, and PCX details
+## TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIF/QOI, Netpbm, PSD, CUR, XBM, XPM, PCX, and Sun Raster details
 
 - **PNG 16-bit** (`Png16Frame`/`decode_png16`/`encode_png16`,
   `decode_png_hdr`/`encode_png_hdr`, pure-Rust `png` 0.18): `decode_png16`
@@ -945,6 +949,37 @@ optional AAC-LC/HE-AAC v1 audio metadata.
   `image_channels` 1/3/4, `image_color_type` indexed/rgb/rgba, and
   `image_compression` raw/rle. Bounds: side <= 16,384 px, pixels <= 64 Mi,
   input/output <= 256 MiB, scanline working data <= 256 MiB.
+- **Sun Raster** (`decode_sunraster`/`encode_sunraster`, no new dependency):
+  validates the big-endian 32-byte header (magic `0x59a66a95`, positive
+  width/height, depth 1/8/24/32, image length, type, maptype, maplength) and
+  bounds 16,384 px per side, 64 Mi pixels, 256 MiB input/output, and 256 MiB
+  decoded scanline working data before allocation. Type 0 (RT_OLD) and type 1
+  (RT_STANDARD) are raw BGR rows (32-bit has a leading unused pad byte); type 2
+  (RT_BYTE_ENCODED) is a continuous byte-run RLE stream across all 16-bit-padded
+  rows (`0x80 0x00` decodes to literal `0x80`; `0x80 count value` repeats
+  `value` `count+1` times for count 1..=255; runs may cross rows; truncated
+  packets, overruns, and trailing bytes are `decode`); type 3 (RT_FORMAT_RGB)
+  is raw RGB order for 24/32-bit depths and `unsupported` for 1/8-bit. Types 4
+  (TIFF), 5 (IFF), 0xFFFF (experimental), and other types are `unsupported`.
+  Maptype 0 (none, maplength must be 0) decodes depth 1 as MSB-first black
+  (0) / white (1) with padding ignored, depth 8 as grayscale, depth 24 RGB,
+  and depth 32 BGRX/RGBX with the leading pad byte ignored and opaque alpha
+  255. Maptype 1 (equal RGB) is three planes of `entries = maplength/3` bytes
+  in R, G, B plane order: depth 1 requires exactly 2 entries (maplength 6),
+  depth 8 requires 1..=256 entries and rejects out-of-range indices as
+  `decode`, and 24/32-bit colormaps are `unsupported`. Maptype 2 (raw/unknown)
+  is `unsupported`; other maptypes are `decode`. Raw types require exact image
+  bytes (header length 0 or exact matching length, no trailing bytes); RLE
+  requires a nonzero header length equal to the exact compressed byte count.
+  Encode writes deterministic RT_STANDARD (type 1) 24-bit standard B/G/R raw
+  output, maptype 0, exact header length, zero 16-bit row padding, dropping
+  alpha to opaque 255; output length is bounded to 256 MiB. Probe reports
+  container `sunraster`, `video_codec` `sunraster`, width/height,
+  `frame_count: 1`, `image_bits_per_channel` 1/8, `image_channels` 1/3/4,
+  `image_color_type` blackandwhite/grayscale/indexed/rgb/rgba,
+  `image_compression` raw/rle, and `video_bits_per_pixel` 1/8/24/32. Bounds:
+  side <= 16,384 px, pixels <= 64 Mi, input/output <= 256 MiB, scanline
+  working data <= 256 MiB; not an animated format or render output.
 - **DDS** (`decode_dds`/`encode_dds`): pure-Rust DirectDraw Surface
   decoder/encoder. Decode validates the `DDS ` magic, 124-byte header size,
   required CAPS/HEIGHT/WIDTH/PIXELFORMAT flags, known/reserved flags, reserved
@@ -1164,6 +1199,7 @@ optional AAC-LC/HE-AAC v1 audio metadata.
 | XBM | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB | Strict 7-bit ASCII C text (`<name>_width`/`<name>_height`, optional `_x_hot`/`_y_hot`, `static [unsigned] char <name>_bits[]`), hex/octal/decimal 0..=255 literals, exact byte count, comments/whitespace; MSB-first padded rows with padding ignored; 1=opaque black, 0=transparent; deterministic encode bit 1 for alpha>=128 otherwise 0 (RGB discarded); malformed/truncated/non-ASCII/trailing `decode`, limits `unsupported`; probe container/codec `xbm`, `image_bits_per_channel` 1, `image_color_type` blackandwhite_alpha, `image_channels` 1 |
 | XPM | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB; <=65,536 colors | Strict 7-bit ASCII XPM3 C array (`static [const] char *name[]`, printable ASCII strings/escapes, `W H N C`, 1..=4 char symbols, N color lines, H rows of `W*C` bytes); keys c/m/s/g/g4 with priority c,m,g,g4; `#RGB`/`#RRGGBB`/`#RRGGBBAA`/`None`/`background`; XPMEXT/other named colors/other hex lengths `unsupported`; malformed/truncated/trailing/duplicate/undefined symbols `decode`; deterministic lossless encode (first-appearance palette, 1..=4 char symbols over 92-char printable ASCII alphabet excluding quote/backslash, #rrggbb/#rrggbbaa); probe container/codec `xpm`, bits 8, color type rgba, channels 4 |
 | PCX | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB; scanline working data <=256 MiB | Strict 128-byte header (manufacturer 0x0A, versions 0/2/3/4/5, encoding 0 raw or 1 byte-run RLE, bits_per_pixel 1/2/4/8, planes 1..=4, inclusive bounds with nonzero origins, bytes_per_line >= ceil(width*bpp/8), hres/vres/palette_info/screen/reserved ignored); 1/2/4-bit 16-color indexed (bpp*planes <= 4, header palette, plane 0 = LSB index, MSB-first padded rows), 8-bit 1-plane 256-color indexed (exact trailing 0x0C + 768-byte VGA palette), 8-bit 3-plane RGB, 8-bit 4-plane straight RGBA; strict per-plane-row RLE (0xC0 count 1..=63, no zero count/overrun/cross-plane run) or raw rows; trailing bytes rejected except exact VGA palette; missing/bad/truncated/extra palettes, truncated RLE/raw, zero counts, run overruns, trailing data `decode`; 8-bit 2-plane, low-bitplane >4 index bits, bpp>8, planes>4, limits `unsupported`; deterministic PCX v5 24-bit RGB RLE encode (3 planes, 8 bpp, even bytes_per_line zero padding, alpha dropped opaque); probe container/format/codec `pcx`, bits 1/2/4/8, channels 1/3/4, color type indexed/rgb/rgba, compression raw/rle |
+| Sun Raster | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB; scanline working data <=256 MiB; colormap <=256 entries | Big-endian 32-byte header (magic 0x59a66a95, width/height, depth 1/8/24/32, length, type 0 RT_OLD/1 RT_STANDARD raw BGR/2 RT_BYTE_ENCODED continuous byte-run RLE/3 RT_FORMAT_RGB raw RGB, maptype 0 none/1 equal-RGB three planes/2 raw unsupported); 16-bit padded rows with ignored padding; RLE escape 0x80 with 0x00 = literal 0x80 and count 1..=255 repeating count+1 bytes, runs may cross rows, strict no overrun/trailing; maptype 1 depth 1 exact 2 entries, depth 8 1..=256 entries (out-of-range index `decode`), truecolor colormap unsupported; depth 1 MSB-first 0 black/1 white without map, depth 8 grayscale without map, depth 32 leading pad ignored opaque alpha 255; truncated/malformed/trailing/length mismatch `decode`; types 4/5/0xFFFF/other, depths other than 1/8/24/32, raw/unknown colormap, RGB type on 1/8-bit, limits `unsupported`; deterministic RT_STANDARD type 1 24-bit BGR raw encode (maptype 0, exact length, zero odd-width padding, alpha dropped opaque); probe container/format/codec `sunraster`, bits 1/8, channels 1/3/4, color type blackandwhite/grayscale/indexed/rgb/rgba, compression raw/rle, video_bits_per_pixel 1/8/24/32 |
 | DDS | Input/output <=256 MiB (encode includes 128-byte header); side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB | Top-level mip only; legacy DDPF_RGB 8/16/24/32-bit masks (A8R8G8B8/X8R8G8B8/A8B8G8R8/X8B8G8R8/R8G8B8/B8G8R8/R5G6B5/A1R5G5B5/A4R4G4B4/generic), L8, A8; FourCC DXT1/BC1, DXT3/BC2, DXT5/BC3, ATI2/BC5U; DX10 basics R8G8B8A8/B8G8R8A8/B8G8R8X8 UNORM/SRGB, BC1/BC2/BC3 UNORM/SRGB, BC5_UNORM; encode deterministic uncompressed A8R8G8B8 BGRA preserving straight alpha; cubemaps/volume/arrays/premultiplied/unsupported formats `unsupported`, malformed/truncated `decode`; probe dimensions/codec `dds` + `video_bits_per_pixel`/`video_pixel_format` |
 | KTX2 | Input/output <=256 MiB (encode includes 196-byte prefix); side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB | Uncompressed 2D single-face non-array non-3D `typeSize` 1 textures: R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50); strict identifier/header/level-index/DFD/KVD validation; level 0 only (trailing mip entries bounds-checked, ignored); SRGB formats require SRGB transfer + linear alpha samples; straight alpha; missing channels 0/alpha 255; encode deterministic uncompressed VK_FORMAT_R8G8B8A8_UNORM (37) preserving straight alpha; BasisLZ/Zstandard/ZLIB/other supercompression, vkFormat 0/other, premultiplied alpha, 1D/3D/array/cubemaps/limits `unsupported`; malformed/truncated/DFD/level-index/KVD errors `decode`; probe dimensions/codec `ktx2` + `image_vk_format`/`image_type_size`/`image_mip_levels`/`video_bits_per_pixel` |
 | Radiance HDR | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; linear RGBA f32 working buffer <=256 MiB (<=16,777,216 px); RGBA8 output <=256 MiB | RGBE/XYZE headers, signed X/Y order normalization, new-style RLE and old-style/raw; RGBE/XYZE -> linear f32 RGBA (alpha 1.0); RGBA8 clamp + sRGB OETF + alpha=1; deterministic RGBE encode (RLE widths 8..=32767 else raw), alpha discarded; malformed/truncated/trailing `decode`, unsupported FORMAT/limits `unsupported`; probe dimensions/codec `hdr` |
@@ -1194,7 +1230,7 @@ optional AAC-LC/HE-AAC v1 audio metadata.
 
 `codec capabilities --json` (global, no session, non-mutating) is the
 authoritative machine-readable description: supported formats (including
-PNG 16-bit APIs/limits, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIF/HEIC, QOI, Netpbm, PSD, Ogg Opus, Ogg Vorbis, Ogg FLAC encode/decode, FLAC-in-MP4/M4A encode/decode, VP8/AV1 IVF, AV1-in-MP4 (`av1-mp4`), raw
+PNG 16-bit APIs/limits, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIF/HEIC, QOI, Netpbm, PSD, Ogg Opus, Ogg Vorbis, Ogg FLAC encode/decode, FLAC-in-MP4/M4A encode/decode, VP8/AV1 IVF, AV1-in-MP4 (`av1-mp4`), raw
 
 H.264 Annex-B, HEVC, ProRes, Ogg Theora, HE-AAC ADTS, WebP lossy/animated,
 MP3 CBR/VBR, extended FLAC 8/16/24/32-bit), encode/decode availability,
@@ -1305,10 +1341,10 @@ mapping.
 `asset import`, `asset relink`, and `project validate` accept these extensions:
 
 ```text
-png  gif  webp  jpg  jpeg  bmp  dds  ktx2  tga  ico  cur  xbm  xpm  pcx  tif  tiff  exr  hdr  pic  icns  avif  heic  heif  qoi  pnm  ppm  pgm  pbm  pam  psd  glb  gltf  mp4  mkv  webm  avi  mov  ogv  ivf  h264  hevc  h265  ts  flv  wav  mp3  flac  aiff  aif  aifc  caf  ogg  oga  opus  m4a
+png  gif  webp  jpg  jpeg  bmp  dds  ktx2  tga  ico  cur  xbm  xpm  pcx  ras  sun  tif  tiff  exr  hdr  pic  icns  avif  heic  heif  qoi  pnm  ppm  pgm  pbm  pam  psd  glb  gltf  mp4  mkv  webm  avi  mov  ogv  ivf  h264  hevc  h265  ts  flv  wav  mp3  flac  aiff  aif  aifc  caf  ogg  oga  opus  m4a
 ```
 
-- `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `cur`, `xbm`, `xpm`, `pcx`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`, `qoi`, `pnm`, `ppm`, `pgm`, `pbm`, `pam`, `psd`: image assets. PNG assets use the bounded native PNG codec decoder (`decode_png`: all bit depths including 16-bit gray/GA/RGB/RGBA are normalized to RGBA8, 16-bit samples take the high byte, Adam7 deinterlaces, alpha/tRNS preserved); BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIF/HEIC, QOI, Netpbm, and PSD are still images decoded to RGBA8; DDS assets report kind `image_dds` and decode the documented legacy/DXT1/DXT3/DXT5/BC5/DX10 top-level-mip subset; KTX2 assets report kind `image_ktx2` and decode the documented uncompressed R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB top-level-mip subset; EXR and HDR use the documented clamp + sRGB OETF conversion and encode/linearization rules, ICNS selects one entry deterministically, AVIF decodes a still `av01` primary item plus optional alpha auxiliary item (opaque `image_avif` assets render as still images; animated `avis` is unsupported), `.heic`/`.heif` assets report kind `image_heic`/`image_heif` and decode a single opaque `hvc1`/`hev1` HEVC Main 8-bit 4:2:0 still item (alpha auxiliary items and sequences unsupported), `.qoi` assets report kind `image_qoi` and decode lossless straight-alpha RGBA8, and `.cur` assets report kind `image_cur` and decode CUR (type 2, hotspot validated and ignored for rendering) to RGBA8; `.xbm` assets report kind `image_xbm` and decode strict XBM text (1 = opaque black, 0 = transparent); `.xpm` assets report kind `image_xpm` and decode strict XPM3 palette subset to straight-alpha RGBA8, `.pcx` assets report kind `image_pcx` and decode the documented ZSoft PCX raw/RLE, indexed 16/256-color, 3-plane RGB, and 4-plane straight RGBA layouts to RGBA8, and `.pnm`/`.ppm`/`.pgm`/`.pbm`/`.pam` assets report kind `image_netpbm` and decode P1-P7 Netpbm to RGBA8 (deterministic P6 PPM encode drops alpha), and `.psd` assets report kind `image_psd` and decode flattened PSD v1 composite images (RGB/Grayscale/CMYK, 8/16-bit, Raw/RLE) to straight-alpha RGBA8. PNG/JPEG and
+- `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `cur`, `xbm`, `xpm`, `pcx`, `ras`, `sun`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`, `qoi`, `pnm`, `ppm`, `pgm`, `pbm`, `pam`, `psd`: image assets. PNG assets use the bounded native PNG codec decoder (`decode_png`: all bit depths including 16-bit gray/GA/RGB/RGBA are normalized to RGBA8, 16-bit samples take the high byte, Adam7 deinterlaces, alpha/tRNS preserved); BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIF/HEIC, QOI, Netpbm, and PSD are still images decoded to RGBA8; DDS assets report kind `image_dds` and decode the documented legacy/DXT1/DXT3/DXT5/BC5/DX10 top-level-mip subset; KTX2 assets report kind `image_ktx2` and decode the documented uncompressed R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB top-level-mip subset; EXR and HDR use the documented clamp + sRGB OETF conversion and encode/linearization rules, ICNS selects one entry deterministically, AVIF decodes a still `av01` primary item plus optional alpha auxiliary item (opaque `image_avif` assets render as still images; animated `avis` is unsupported), `.heic`/`.heif` assets report kind `image_heic`/`image_heif` and decode a single opaque `hvc1`/`hev1` HEVC Main 8-bit 4:2:0 still item (alpha auxiliary items and sequences unsupported), `.qoi` assets report kind `image_qoi` and decode lossless straight-alpha RGBA8, and `.cur` assets report kind `image_cur` and decode CUR (type 2, hotspot validated and ignored for rendering) to RGBA8; `.xbm` assets report kind `image_xbm` and decode strict XBM text (1 = opaque black, 0 = transparent); `.xpm` assets report kind `image_xpm` and decode strict XPM3 palette subset to straight-alpha RGBA8, `.pcx` assets report kind `image_pcx` and decode the documented ZSoft PCX raw/RLE, indexed 16/256-color, 3-plane RGB, and 4-plane straight RGBA layouts to RGBA8, `.ras`/`.sun` assets report kind `image_sunraster` and decode the documented Sun Raster raw/RLE, depth 1/8/24/32, and equal-RGB colormap subset to opaque RGBA8, and `.pnm`/`.ppm`/`.pgm`/`.pbm`/`.pam` assets report kind `image_netpbm` and decode P1-P7 Netpbm to RGBA8 (deterministic P6 PPM encode drops alpha), and `.psd` assets report kind `image_psd` and decode flattened PSD v1 composite images (RGB/Grayscale/CMYK, 8/16-bit, Raw/RLE) to straight-alpha RGBA8. PNG/JPEG and
   single-frame GIF/WebP are still images. Multi-frame GIF and WebP are stored
   in the engine `AssetMap` as animated images with all composited RGBA frames,
   per-frame millisecond delays, and loop metadata; `image()` still returns the
@@ -1363,7 +1399,7 @@ ninocut codec capabilities --json
 ninocut codec hardware --json
 
 # probe magic bytes/container; labels include png, png-sequence, gif, webp, jpeg,
-# bmp, dds, ktx2, tga, ico, cur, xbm, xpm, pcx, tiff, exr, hdr, icns, avif, heif, qoi, netpbm, psd, wav, aiff, aifc, caf, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora,
+# bmp, dds, ktx2, tga, ico, cur, xbm, xpm, pcx, sunraster, tiff, exr, hdr, icns, avif, heif, qoi, netpbm, psd, wav, aiff, aifc, caf, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora,
 # webm, matroska, ivf-vp8, ivf-av1, h264, hevc, mpegts, flv, prores, unknown
 ninocut codec probe .\media.ogv --session-id <ID> --json
 
@@ -1467,19 +1503,19 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   `image_bits_per_channel`/`image_color_type` (IHDR bit depth and color type), additive DDS
   `video_bits_per_pixel`/`video_pixel_format`, additive KTX2
   `image_vk_format`/`image_type_size`/`image_mip_levels`, additive
-  `image_channels` (QOI 3|4; PCX 1 indexed/3 rgb/4 rgba; Netpbm source
+  `image_channels` (QOI 3|4; PCX 1 indexed/3 rgb/4 rgba; Sun Raster 1 for 1/8-bit, 3 for 24-bit, 4 for 32-bit; Netpbm source
   component count; PSD header channel count), `image_colorspace` (QOI
   `srgb`|`linear`; null for other formats),
   `image_color_mode` (PSD `rgb`/`grayscale`/`cmyk`; null for other formats),
-  `image_compression` (PSD `raw`/`rle` or PCX `raw`/`rle`; null for other
+  `image_compression` (PSD `raw`/`rle`, PCX `raw`/`rle`, or Sun Raster `raw`/`rle`; null for other
   formats), and optional
   `video_codec`/`audio_codec` labels (`video_codec`: png/gif/webp/jpeg/bmp/
-  dds/ktx2/tga/ico/cur/xbm/xpm/pcx/tiff/exr/hdr/icns/avif/heif/qoi/netpbm/psd/mjpeg/h264/vp9/vp8/av1/hevc/prores/theora;
+  dds/ktx2/tga/ico/cur/xbm/xpm/pcx/sunraster/tiff/exr/hdr/icns/avif/heif/qoi/netpbm/psd/mjpeg/h264/vp9/vp8/av1/hevc/prores/theora;
   DDS adds additive `video_bits_per_pixel` and `video_pixel_format`; KTX2 adds
   `video_bits_per_pixel`; `audio_codec`:
   pcm/float/mp3/flac/aac/opus/vorbis). Fields are absent or null when they cannot be derived;
   AIFF/AIFC labels are `aiff`/`aifc`, CAF is `caf`, RF64 reports container `wav`,
-  BMP is `bmp`, DDS is `dds`, KTX2 is `ktx2`, TGA/ICO/CUR are `tga`/`ico`/`cur` (CUR type 2 classifies as `cur`; valid type-2 TGA still classifies as `tga`), XBM/XPM are `xbm`/`xpm`, PCX is `pcx` (manufacturer byte `0x0A`, classified after XBM/XPM), TIFF is `tiff`, OpenEXR is `exr`,
+  BMP is `bmp`, DDS is `dds`, KTX2 is `ktx2`, TGA/ICO/CUR are `tga`/`ico`/`cur` (CUR type 2 classifies as `cur`; valid type-2 TGA still classifies as `tga`), XBM/XPM are `xbm`/`xpm`, PCX is `pcx` (manufacturer byte `0x0A`, classified after XBM/XPM), Sun Raster is `sunraster` (magic `0x59a66a95`, extension `.ras`/`.sun`), TIFF is `tiff`, OpenEXR is `exr`,
   Radiance HDR/PIC is `hdr`, ICNS is `icns`, AVIF stills report container/format
   `avif`, codec `avif`, dimensions, and `frame_count: 1`, and HEIF/HEIC stills
   report container/format `heif`, codec `heif`, dimensions,
@@ -1507,7 +1543,11 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   and `frame_count: 1`. PCX stills report container/format `pcx`, codec
   `pcx`, dimensions, `frame_count: 1`, `image_bits_per_channel` 1/2/4/8,
   `image_channels` (1/3/4), `image_color_type` (`indexed`/`rgb`/`rgba`), and
-  `image_compression` (`raw`/`rle`).
+  `image_compression` (`raw`/`rle`). Sun Raster stills report container/format
+  `sunraster`, codec `sunraster`, dimensions, `frame_count: 1`,
+  `image_bits_per_channel` 1/8, `image_channels` 1/3/4, `image_color_type`
+  (`blackandwhite`/`grayscale`/`indexed`/`rgb`/`rgba`), `image_compression`
+  (`raw`/`rle`), and `video_bits_per_pixel` 1/8/24/32.
 - `avif`: still AVIF is handled through `codec convert` (source/target `.avif`),
   `codec frames` (one PNG frame; `--audio` rejected), `codec probe`, and engine
   `avif` image assets. `codec convert --quality 1..=100` selects AV1 quality
@@ -1564,6 +1604,19 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   `invalid_argument` (`decode`), while bpp>8, planes>4, unsupported layouts
   (8-bit 2 planes or low-bitplane >4 index bits), and limits fail typed
   `not_implemented` (`unsupported`); PCX is not a render output extension.
+- `sunraster`: Sun Raster stills are handled through `codec convert`
+  (source/target `.ras`/`.sun`; source detection by the big-endian
+  `0x59a66a95` magic or extension; target writes deterministic RT_STANDARD
+  type 1 24-bit BGR raw and drops alpha), `codec frames` (one PNG frame;
+  `--audio` rejected), `codec probe` (format `sunraster`), and engine
+  `.ras`/`.sun` image assets (`image_sunraster`). Decode supports types 0/1/2/3,
+  depths 1/8/24/32, equal-RGB colormaps for depth 1/8, grayscale/black-and-white
+  defaults, 16-bit padded rows, and strict continuous byte-run RLE; malformed,
+  truncated, overrunning, length-mismatched, or trailing input fails typed
+  `invalid_argument` (`decode`), while TIFF/IFF/experimental/unknown types, raw
+  colormaps, truecolor colormaps, other depths, and limits fail typed
+  `not_implemented` (`unsupported`); Sun Raster is not a render output
+  extension.
 - `qoi`: QOI stills are handled through `codec convert` (source/target
   `.qoi`), `codec frames` (one PNG frame; `--audio` rejected), `codec probe`
   (format `qoi`), and engine `.qoi` image assets (`image_qoi`). Encoding is
@@ -1678,8 +1731,8 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   exact.
 - `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis|flac] [--bit-depth 8|16] [--hotspot x,y]`:
   single-file conversion with target selected by extension. Image inputs are
-  PNG/JPEG/WebP/GIF (first frame)/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF/HEIC/HEIF/QOI/Netpbm (P1-P7 magic)/PSD (composite) and targets are
-  PNG/JPEG/WebP/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`, linearized from the
+  PNG/JPEG/WebP/GIF (first frame)/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/Sun Raster (.ras/.sun)/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF/HEIC/HEIF/QOI/Netpbm (P1-P7 magic)/PSD (composite) and targets are
+  PNG/JPEG/WebP/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/Sun Raster (.ras/.sun)/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`, linearized from the
   RGBA8 conversion)/Radiance HDR (`.hdr`/`.pic`, linearized from RGBA8)/ICNS
   (`.icns`, square sides 16/32/64/128/256/512/1024)/AVIF (`.avif`, quality 1..=100
   default 80)/HEIF/HEIC (`.heic`/`.heif`, quality 1..=100 default 80, opaque
@@ -1690,7 +1743,10 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   inside the image, default 0,0)/XBM (`.xbm`, deterministic alpha-threshold
   bitmap)/XPM (`.xpm`, deterministic lossless `#rrggbb`/`#rrggbbaa` XPM3,
   <=65,536 colors)/PCX (`.pcx`, deterministic PCX v5 24-bit RGB RLE dropping
-  alpha). Audio inputs
+  alpha)/Sun Raster (`.ras`/`.sun`, deterministic RT_STANDARD type 1 24-bit BGR
+  raw with exact length and zero odd-width row padding, dropping alpha; decode
+  types 0/1/2/3, depths 1/8/24/32, equal-RGB colormaps, typed unsupported for
+  TIFF/IFF/experimental types, raw colormaps, truecolor colormaps, and limits). Audio inputs
   are WAV/RF64 (PCM, WAVE_FORMAT_EXTENSIBLE, IEEE float)/MP3/FLAC (including extended 8/16/24/32-bit FLAC)/AIFF/AIFC/CAF/Ogg
   Opus/Ogg Vorbis/Ogg FLAC/HE-AAC ADTS/M4A/MP4 (including FLAC-in-MP4/M4A)/MPEG-TS/FLV audio and targets are WAV/MP3/FLAC/AIFF/
   AIFC/CAF/Ogg (`--codec opus|vorbis|flac` selects the Ogg codec, default `opus`; `.ogg`/`.oga` for FLAC, `.ogg` for Vorbis)/
@@ -1715,7 +1771,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   (8 or 16); inapplicable flags and unsupported input/target
   combinations fail typed `invalid_argument` with no partial output. The JSON
   payload reports `kind`, `input_format`/`output_format` labels (image
-  `png`/`jpeg`/`gif`/`webp`/`bmp`/`dds`/`ktx2`/`tga`/`ico`/`cur`/`xbm`/`xpm`/`pcx`/`tiff`/`exr`/`hdr`/`icns`/`avif`/`heif`/`qoi`/`netpbm`/`psd`; `.cur` payloads add `hotspot` as `[x,y]`; `wav`, `mp3`, `flac`,
+  `png`/`jpeg`/`gif`/`webp`/`bmp`/`dds`/`ktx2`/`tga`/`ico`/`cur`/`xbm`/`xpm`/`pcx`/`sunraster`/`tiff`/`exr`/`hdr`/`icns`/`avif`/`heif`/`qoi`/`netpbm`/`psd`; `.cur` payloads add `hotspot` as `[x,y]`; `wav`, `mp3`, `flac`,
   `aiff`, `aifc`, `caf`,
   `ogg-opus`, `ogg-vorbis`, `ogg-flac`, `aac-he`, `mpegts`, `flv`; FLAC-in-MP4
   `flac-m4a`/`flac-mp4` input and output labels), format details, quality/bitrate/codec
@@ -1723,7 +1779,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
   H.264 Annex-B (`.h264`), HEVC Annex-B (`.hevc`/`.h265`), MPEG-TS (`.ts`),
   FLV (`.flv`), ProRes MOV, Ogg Theora (`.ogv`), animated
-  GIF/WebP (all frames), JPEG/PNG/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/TIFF/OpenEXR/HDR/ICNS/AVIF/HEIC/HEIF/QOI/Netpbm/PSD (one frame; 16-bit PNG stills are normalized to RGBA8 PNG output via the high byte),
+  GIF/WebP (all frames), JPEG/PNG/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/Sun Raster (.ras/.sun)/TIFF/OpenEXR/HDR/ICNS/AVIF/HEIC/HEIF/QOI/Netpbm/PSD (one frame; 16-bit PNG stills are normalized to RGBA8 PNG output via the high byte),
   AVI/MP4/MPEG-TS/FLV/WebM/Matroska (H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC) to a numbered PNG sequence. MP4
   covers MJPEG, H.264 (`avc1`), HEVC (`hvc1`/`hev1`), and AV1
   (`av01`/`av1C`) with PCM16/AAC-LC/HE-AAC v1 audio, and `fLaC` audio

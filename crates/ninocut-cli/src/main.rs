@@ -1176,6 +1176,9 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         ninocut_codec::ContainerFormat::Pcx => {
             vec![ninocut_codec::decode_pcx(&bytes).map_err(|error| error.to_string())?]
         }
+        ninocut_codec::ContainerFormat::SunRaster => {
+            vec![ninocut_codec::decode_sunraster(&bytes).map_err(|error| error.to_string())?]
+        }
         ninocut_codec::ContainerFormat::Tiff => {
             vec![ninocut_codec::decode_tiff(&bytes).map_err(|error| error.to_string())?]
         }
@@ -1229,7 +1232,7 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         }
         _ => {
             return Err(
-                "unsupported video container; native decoding supports MP4, MPEG-TS, FLV, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm, PSD, GIF, and WebP"
+                "unsupported video container; native decoding supports MP4, MPEG-TS, FLV, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster, TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm, PSD, GIF, and WebP"
                     .to_string(),
             );
         }
@@ -2577,6 +2580,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456, "max_working_bytes": 268435456}
             },
             {
+                "name": "sunraster",
+                "container_format": "sunraster",
+                "kind": "image",
+                "extensions": ["ras", "sun"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust Sun Raster (.ras/.sun) still-image decode/encode: big-endian 32-byte header (magic 0x59a66a95, width, height, depth 1/8/24/32, image length, type, maptype, maplength) bounded to 16,384 side, 64 Mi pixels, 256 MiB input/output/working scanline data. Types: 0 RT_OLD and 1 RT_STANDARD raw BGR (32-bit leading pad ignored), 2 RT_BYTE_ENCODED strict byte-run RLE across the continuous padded row stream (0x80 0x00 = literal 0x80; 0x80 count value repeats value count+1 times for count 1..=255; runs may cross row boundaries; no overrun/trailing), 3 RT_FORMAT_RGB raw RGB order (24/32-bit); types 4 TIFF, 5 IFF, 0xFFFF experimental, other types return typed unsupported. Maptype 0 none (depth 1 MSB-first 0=black/1=white, depth 8 grayscale, depth 24/32 truecolor), 1 equal-RGB three-plane colormap (depth 1 exact 2 entries/maplength 6, depth 8 1..=256 entries, out-of-range index decode, truecolor colormap unsupported), 2 raw/unknown unsupported, other maptypes decode. Rows padded to 16-bit boundaries; padding ignored. Depth 32 has a leading unused pad byte and outputs opaque alpha 255 (no transparency). Raw types require exact byte count and header length 0 or exact; RLE requires nonzero exact length; truncated/malformed/trailing inputs return typed decode. Deterministic encode writes RT_STANDARD (type 1) 24-bit BGR raw, maptype 0, exact header length, zero odd-width row padding, alpha dropped opaque. Probe reports container/format/video_codec sunraster, width/height, frame_count 1, image_bits_per_channel 1/8, image_channels 1/3/4, image_color_type blackandwhite/grayscale/indexed/rgb/rgba, image_compression raw/rle, video_bits_per_pixel 1/8/24/32. Supported by codec probe/convert/frames, engine still-image assets (.ras/.sun, kind image_sunraster), and capabilities; not a render output extension or animated format.",
+                "limits": {"max_side": 16384, "max_pixels": 67108864, "max_colors": 256, "max_input_bytes": 268435456, "max_output_bytes": 268435456, "max_working_bytes": 268435456}
+            },
+            {
                 "name": "tiff",
                 "container_format": "tiff",
                 "kind": "image",
@@ -3019,6 +3032,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
             "Radiance HDR (.hdr/.pic) decodes RGBE/XYZE headers, new-style RLE and old-style/raw scanlines, and all signed X/Y resolution orders to linear f32 RGBA/RGBA8; encode writes deterministic RGBE RLE/raw. ICNS (.icns) decodes modern PNG entries and legacy ARGB/RGB RLE entries with masks using largest-area/highest-depth/lowest-index selection and encodes deterministic single-entry PNG-bearing icons for square sides 16..=1024.",
             "AVIF (.avif) decodes single-still av01 primary items with optional monochrome alpha auxiliary items using the pure-Rust rav1d adapter and 8-bit 4:2:0 BT.709/BT.601 limited/full colr handling (default BT.709 limited); encode writes deterministic still AVIF files from RGBA8 with rav1e still-picture AV1 (color plus optional full-range alpha) and a minimal ISO BMFF muxer. Animated avis sequences/tracks, 10/12-bit, HDR transfer/primaries, other chroma layouts, monochrome primary images, derived/overlay/grid items, and external/idat item storage return typed unsupported errors; HEIF/HEIC brands are handled by the separate heif codec entry; files stay bounded to 16,384 side, 64 Mi pixels, and 256 MiB input/output.",
             "HEIF/HEIC (.heic/.heif) decodes single-still hvc1/hev1 primary items (8-bit 4:2:0 Main HEVC, hvcC + item extents, ispe, optional pixi/colr nclx BT.709/BT.601 limited/full default BT.709 limited) through the pure-Rust HEVC decoder; encode writes deterministic opaque heic/mif1 HEIF files from RGBA8 via the existing HEVC encoder and build_hvcc (BT.709 limited, quality 1..=100 default 80). Non-opaque alpha and alpha auxiliary items (no monochrome HEVC), HEIF sequences/moov/avis, grid/overlay/derived items, 10-bit/HDR/multilayer, other chroma formats, ICC/prof/rICC colour, unknown essential properties, external/idat storage return typed unsupported; probe reports container/format heif, video_codec heif, image_bits_per_channel 8, video_pixel_format yuv420p; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; not a render output or animated format.",
+            "Sun Raster (.ras/.sun) decodes big-endian 32-byte headers (magic 0x59a66a95, width/height/depth 1/8/24/32/length/type/maptype/maplength, 16-bit padded rows) bounded to 16,384 side, 64 Mi pixels, 256 MiB input/output/working scanline data: types 0 RT_OLD/1 RT_STANDARD raw BGR, 2 RT_BYTE_ENCODED continuous byte-run RLE (0x80 0x00 literal 0x80, 0x80 count value repeats count+1 bytes, runs may cross rows, strict no overrun/trailing), and 3 RT_FORMAT_RGB raw RGB (24/32-bit), while TIFF/IFF/experimental/unknown types return typed unsupported; maptype 0 none (depth 1 MSB-first 0 black/1 white, depth 8 grayscale, depth 24/32 truecolor), maptype 1 equal-RGB R/G/B planes (depth 1 exact 2 entries, depth 8 1..=256 entries indexed, out-of-range index decode, truecolor colormap unsupported), maptype 2 raw/unknown unsupported, other maptypes decode. Depth 32 uses a leading ignored pad byte and opaque alpha 255; malformed/truncated/overrun/trailing input is typed decode. Deterministic encode writes RT_STANDARD type 1 24-bit BGR raw with exact length and zero odd-width padding dropping alpha. Probe reports container/format/video_codec sunraster, bits, channels, color type blackandwhite/grayscale/indexed/rgb/rgba, compression raw/rle, video_bits_per_pixel; engine assets report image_sunraster.",
             "QOI (.qoi) decodes strict qoif headers and INDEX/DIFF/LUMA/RUN/RGB/RGBA chunks with exact end-marker/trailing checks to straight-alpha RGBA8; deterministic standard encode writes colorspace 0 sRGB, channels 3 for opaque frames or 4 with lossless alpha, and losslessly roundtrips RGBA8. Probe reports container/format/video_codec qoi, image_channels 3|4, image_colorspace srgb|linear; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; engine assets report image_qoi.",
             "Netpbm (.pnm/.ppm/.pgm/.pbm/.pam) decodes P1/P2/P3 ASCII and P4/P5/P6 binary PBM/PGM/PPM plus P7 PAM (MAXVAL 1..=255 scaled to RGBA8; >255/16-bit typed unsupported; PAM BLACKANDWHITE/GRAYSCALE/RGB/BLACKANDWHITE_ALPHA/GRAYSCALE_ALPHA/RGB_ALPHA; straight alpha) and encodes deterministic binary PPM P6 RGB8 MAXVAL 255 dropping alpha. Probe reports container/format/video_codec netpbm, source depth in image_channels, and image_color_type; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; engine assets report image_netpbm.",
             "PSD (.psd) decodes PSD v1 composite images (8BPS signature, version 1, zeroed reserved bytes, 1..=56 channels, 8/16-bit depth, RGB/Grayscale/CMYK modes; PSB version 2, bitmap/indexed/duotone/Lab/multichannel typed unsupported) with skipped bounds-checked color mode data/image resources/layer and mask sections (flattened composite only), Raw (0) and PackBits RLE (1) channel-planar image data with strict row-length/overflow/trailing validation (ZIP/other typed unsupported), 16-bit high-byte normalization, exact-alpha channel convention (RGB 4, grayscale 2, CMYK 5; extra channels ignored opaque), naive CMYK-to-RGB conversion, and straight-alpha RGBA8 output; deterministic encode writes minimal PSD v1 RGB8/RGBA8 with empty helper sections and Raw planar channels, losslessly roundtripping RGBA8. Probe reports container/format/video_codec psd, image_bits_per_channel 8|16, source image_channels, image_color_type, image_color_mode, and image_compression raw|rle; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; engine assets report image_psd.",
@@ -4557,6 +4571,16 @@ fn dispatch_codec(
                     let frame = ninocut_codec::decode_pcx(&bytes).map_err(codec_error)?;
                     (vec![frame], None)
                 }
+                ninocut_codec::ContainerFormat::SunRaster => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: Sun Raster image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_sunraster(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
                 ninocut_codec::ContainerFormat::Dds => {
                     if audio_output.is_some() {
                         return Err(ErrorInfo::new(
@@ -4729,7 +4753,7 @@ fn dispatch_codec(
                 _ => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
-                        "codec frames accepts AVI, MP4, MPEG-TS, FLV, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, TIFF, OpenEXR, HDR, ICNS, AVIF, or HEIC/HEIF"
+                        "codec frames accepts AVI, MP4, MPEG-TS, FLV, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster (.ras/.sun), TIFF, OpenEXR, HDR, ICNS, AVIF, or HEIC/HEIF"
                     ));
                 }
             };
@@ -6169,6 +6193,7 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::Xbm => "xbm",
         ninocut_codec::ContainerFormat::Xpm => "xpm",
         ninocut_codec::ContainerFormat::Pcx => "pcx",
+        ninocut_codec::ContainerFormat::SunRaster => "sunraster",
         ninocut_codec::ContainerFormat::Tiff => "tiff",
         ninocut_codec::ContainerFormat::Exr => "exr",
         ninocut_codec::ContainerFormat::Hdr => "hdr",
@@ -6775,6 +6800,7 @@ enum ConvertTarget {
     ImageXbm,
     ImageXpm,
     ImagePcx,
+    ImageSunRaster,
     ImageTiff,
     ImageExr,
     ImageHdr,
@@ -6812,6 +6838,7 @@ impl ConvertTarget {
             | Self::ImageXbm
             | Self::ImageXpm
             | Self::ImagePcx
+            | Self::ImageSunRaster
             | Self::ImageTiff
             | Self::ImageExr
             | Self::ImageHdr
@@ -6849,6 +6876,7 @@ impl ConvertTarget {
             Self::ImageXbm => "xbm",
             Self::ImageXpm => "xpm",
             Self::ImagePcx => "pcx",
+            Self::ImageSunRaster => "sunraster",
             Self::ImageTiff => "tiff",
             Self::ImageExr => "exr",
             Self::ImageHdr => "hdr",
@@ -6894,6 +6922,7 @@ impl ConvertTarget {
             Self::ImageXbm => "xbm",
             Self::ImageXpm => "xpm",
             Self::ImagePcx => "pcx",
+            Self::ImageSunRaster => "ras",
             Self::ImageTiff => "tiff",
             Self::ImageExr => "exr",
             Self::ImageHdr => "hdr",
@@ -6946,6 +6975,9 @@ fn decode_convert_image(
         ninocut_codec::ContainerFormat::Xbm => ninocut_codec::decode_xbm(bytes).map_err(codec_error),
         ninocut_codec::ContainerFormat::Xpm => ninocut_codec::decode_xpm(bytes).map_err(codec_error),
         ninocut_codec::ContainerFormat::Pcx => ninocut_codec::decode_pcx(bytes).map_err(codec_error),
+        ninocut_codec::ContainerFormat::SunRaster => {
+            ninocut_codec::decode_sunraster(bytes).map_err(codec_error)
+        }
         ninocut_codec::ContainerFormat::Tiff => ninocut_codec::decode_tiff(bytes).map_err(codec_error),
         ninocut_codec::ContainerFormat::Exr => {
             ninocut_codec::decode_exr_rgba8(bytes).map_err(codec_error)
@@ -7054,6 +7086,7 @@ fn dispatch_codec_convert(
         "xbm" => ConvertTarget::ImageXbm,
         "xpm" => ConvertTarget::ImageXpm,
         "pcx" => ConvertTarget::ImagePcx,
+        "ras" | "sun" => ConvertTarget::ImageSunRaster,
         "tif" | "tiff" => ConvertTarget::ImageTiff,
         "exr" => ConvertTarget::ImageExr,
         "hdr" | "pic" => ConvertTarget::ImageHdr,
@@ -7113,7 +7146,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.pcx/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac)",
+                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.pcx/.ras/.sun/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac)",
                     destination.display()
                 ),
             ));
@@ -7300,6 +7333,7 @@ fn dispatch_codec_convert(
         ninocut_codec::ContainerFormat::Xbm => ("image", "xbm"),
         ninocut_codec::ContainerFormat::Xpm => ("image", "xpm"),
         ninocut_codec::ContainerFormat::Pcx => ("image", "pcx"),
+        ninocut_codec::ContainerFormat::SunRaster => ("image", "sunraster"),
         ninocut_codec::ContainerFormat::Tiff => ("image", "tiff"),
         ninocut_codec::ContainerFormat::Exr => ("image", "exr"),
         ninocut_codec::ContainerFormat::Hdr => ("image", "hdr"),
@@ -7407,7 +7441,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm (PBM/PGM/PPM/PAM/PNM), PSD, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, WebM/Matroska audio tracks, and ProRes MOV audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster (.ras/.sun), TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm (PBM/PGM/PPM/PAM/PNM), PSD, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, WebM/Matroska audio tracks, and ProRes MOV audio tracks",
                     input.display()
                 ),
             ));
@@ -7563,6 +7597,12 @@ fn dispatch_codec_convert(
             payload["width"] = serde_json::json!(frame.width());
             payload["height"] = serde_json::json!(frame.height());
             ninocut_codec::encode_pcx(&frame).map_err(codec_error)?
+        }
+        ConvertTarget::ImageSunRaster => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            ninocut_codec::encode_sunraster(&frame).map_err(codec_error)?
         }
         ConvertTarget::ImageTiff => {
             let frame = decode_convert_image(container, &input_bytes)?;

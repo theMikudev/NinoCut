@@ -17,12 +17,12 @@ use crate::output::Output;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &[
-    "png", "gif", "webp", "jpg", "jpeg", "bmp", "dds", "ktx2", "tga", "ico", "cur", "xbm", "xpm", "pcx", "tif", "tiff", "exr", "hdr", "pic",
+    "png", "gif", "webp", "jpg", "jpeg", "bmp", "dds", "ktx2", "tga", "ico", "cur", "xbm", "xpm", "pcx", "ras", "sun", "tif", "tiff", "exr", "hdr", "pic",
     "icns", "avif", "heic", "heif", "qoi", "pnm", "ppm", "pgm", "pbm", "pam", "psd", "glb", "gltf", "mp4", "mkv", "webm", "avi", "mov", "ogv", "ivf", "h264", "hevc", "h265", "ts", "flv",
     "wav", "aiff", "aif", "aifc", "caf", "mp3", "flac", "ogg", "oga", "opus", "m4a",
 ];
 const SUPPORTED_ASSET_EXTENSION_LIST: &str =
-    "png, gif, webp, jpg, jpeg, bmp, dds, ktx2, tga, ico, cur, xbm, xpm, pcx, tif, tiff, exr, hdr, pic, icns, avif, heic, heif, qoi, pnm, ppm, pgm, pbm, pam, psd, glb, gltf, mp4, mkv, webm, avi, mov, ogv, ivf, h264, hevc, h265, ts, flv, wav, aiff, aif, aifc, caf, mp3, flac, ogg, oga, opus, or m4a";
+    "png, gif, webp, jpg, jpeg, bmp, dds, ktx2, tga, ico, cur, xbm, xpm, pcx, ras, sun, tif, tiff, exr, hdr, pic, icns, avif, heic, heif, qoi, pnm, ppm, pgm, pbm, pam, psd, glb, gltf, mp4, mkv, webm, avi, mov, ogv, ivf, h264, hevc, h265, ts, flv, wav, aiff, aif, aifc, caf, mp3, flac, ogg, oga, opus, or m4a";
 
 fn extension_of(path: &str) -> Option<String> {
     Path::new(path)
@@ -46,6 +46,7 @@ pub(crate) fn asset_kind(relative: &str) -> &'static str {
         Some("xbm") => "image_xbm",
         Some("xpm") => "image_xpm",
         Some("pcx") => "image_pcx",
+        Some("ras" | "sun") => "image_sunraster",
         Some("tif" | "tiff") => "image_tiff",
         Some("exr") => "image_exr",
         Some("hdr" | "pic") => "image_hdr",

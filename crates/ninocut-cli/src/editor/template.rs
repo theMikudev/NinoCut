@@ -60,7 +60,7 @@ const VARIATION_MANIFEST_FILE: &str = "variants.json";
 const VARIATION_RESULT_SCHEMA: &str = "ninocut.template.variations/v1";
 
 const IMAGE_ASSET_EXTENSIONS: &[&str] = &[
-    "png", "gif", "webp", "jpg", "jpeg", "bmp", "dds", "ktx2", "tga", "ico", "cur", "xbm", "xpm", "pcx",
+    "png", "gif", "webp", "jpg", "jpeg", "bmp", "dds", "ktx2", "tga", "ico", "cur", "xbm", "xpm", "pcx", "ras", "sun",
     "tif", "tiff", "exr", "hdr", "pic", "icns", "avif", "heic", "heif", "qoi", "pnm", "ppm",
     "pgm", "pbm", "pam", "psd",
 ];

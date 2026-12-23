@@ -45,7 +45,9 @@
 //! (ZSoft PCX versions 0/2/3/4/5, raw/RLE scanlines, 1/2/4-bit 1..=4-plane
 //! 16-color indexed, 8-bit 1-plane VGA-palette indexed, 8-bit 3-plane RGB,
 //! 8-bit 4-plane straight RGBA decode, deterministic 24-bit RGB RLE encode),
-//! QOI
+//! Sun Raster (big-endian 32-byte header, raw types 0/1/3 and byte-run RLE
+//! type 2, 1/8/24/32-bit depths, equal-RGB colormaps, deterministic 24-bit
+//! BGR standard encode), QOI
 //! (lossless RGB/RGBA straight-alpha decode/encode), Netpbm (P1-P7
 //! PBM/PGM/PPM/PAM decode, deterministic P6 PPM encode), PSD (v1 composite
 //! RGB/Grayscale/CMYK 8/16-bit Raw/RLE decode, deterministic minimal RGB8/RGBA8
@@ -111,6 +113,7 @@ mod probe;
 mod psd;
 mod qoi;
 mod prores;
+mod sunraster;
 mod tga;
 mod theora;
 mod tiff;
@@ -252,6 +255,11 @@ pub use psd::{
 pub use qoi::{
     MAX_QOI_DIMENSION, MAX_QOI_INPUT_BYTES, MAX_QOI_OUTPUT_BYTES, MAX_QOI_PIXELS, decode_qoi,
     encode_qoi,
+};
+pub use sunraster::{
+    MAX_SUNRASTER_COLORS, MAX_SUNRASTER_DIMENSION, MAX_SUNRASTER_INPUT_BYTES,
+    MAX_SUNRASTER_OUTPUT_BYTES, MAX_SUNRASTER_PIXELS, MAX_SUNRASTER_WORKING_BYTES,
+    decode_sunraster, encode_sunraster,
 };
 pub use tga::{
     MAX_TGA_DIMENSION, MAX_TGA_INPUT_BYTES, MAX_TGA_OUTPUT_BYTES, MAX_TGA_PIXELS, decode_tga,
