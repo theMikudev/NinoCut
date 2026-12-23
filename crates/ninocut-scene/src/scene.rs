@@ -11,7 +11,9 @@ use crate::graph;
 use crate::precomp::MAX_PRECOMP_DEPTH;
 use crate::snapshot::SceneSnapshot;
 use crate::validate;
-use crate::{AssetReference, ContentHash, Node, NodeKind, PrecompDefinition, SceneError};
+use crate::{
+    AssetReference, ContentHash, MotionBlurSettings, Node, NodeKind, PrecompDefinition, SceneError,
+};
 
 /// Stable schema identifier written into every scene document.
 pub const SCENE_SCHEMA: &str = "ninocut.scene/v1";
@@ -41,6 +43,9 @@ pub struct Scene {
     /// Reusable precomposition definitions keyed by stable ID; omitted when empty.
     #[serde(default, with = "crate::unique_map", skip_serializing_if = "BTreeMap::is_empty")]
     precomps: BTreeMap<PrecompId, PrecompDefinition>,
+    /// Optional native temporal motion blur settings; omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    motion_blur: Option<MotionBlurSettings>,
 }
 
 impl Default for Scene {
@@ -55,6 +60,7 @@ impl Default for Scene {
             roots: Vec::new(),
             animations: BTreeMap::new(),
             precomps: BTreeMap::new(),
+            motion_blur: None,
         }
     }
 }
@@ -128,6 +134,31 @@ impl Scene {
     #[must_use]
     pub fn precomp_count(&self) -> usize {
         self.precomps.len()
+    }
+
+    /// Explicit scene motion blur settings, if set; omitted scenes return `None`.
+    #[must_use]
+    pub fn motion_blur(&self) -> Option<MotionBlurSettings> {
+        self.motion_blur
+    }
+
+    /// Effective scene motion blur settings (default disabled/180/8 when absent).
+    #[must_use]
+    pub fn effective_motion_blur(&self) -> MotionBlurSettings {
+        self.motion_blur.unwrap_or_default()
+    }
+
+    /// Transactionally set or clear scene motion blur settings. Invalid bounds
+    /// are rejected and leave the scene unchanged.
+    pub fn set_motion_blur(
+        &mut self,
+        settings: Option<MotionBlurSettings>,
+    ) -> Result<(), SceneError> {
+        if let Some(settings) = settings {
+            settings.validate()?;
+        }
+        self.motion_blur = settings;
+        Ok(())
     }
 
     /// Add a reusable precomposition definition transactionally.
@@ -270,6 +301,9 @@ impl Scene {
         validate::dimension(self.width, "scene width")?;
         validate::dimension(self.height, "scene height")?;
         validate::color(self.background, "scene background")?;
+        if let Some(motion_blur) = &self.motion_blur {
+            motion_blur.validate()?;
+        }
 
         graph::validate_graph(&self.nodes, &self.roots, &self.animations)?;
         for (key, definition) in &self.precomps {
@@ -1893,5 +1927,159 @@ mod tests {
             chain.validate(),
             Err(SceneError::TrackMatteCycle { .. })
         ));
+    }
+}
+#[cfg(test)]
+mod motion_blur_tests {
+    use super::*;
+    use ninocut_core::{Color, NodeId, Vec2};
+    use serde_json::{json, Value};
+
+    fn scene_with_rect() -> Scene {
+        let mut scene = Scene::new(16.0, 16.0, Color::BLACK).unwrap();
+        let mut node = Node::rect(NodeId::new("mover").unwrap(), Vec2::new(4.0, 4.0));
+        node.material.fill = Some(Color::from_srgba8(255, 0, 0, 255));
+        scene.add_node(node).unwrap();
+        scene
+    }
+
+    #[test]
+    fn motion_blur_is_omitted_by_default_and_keeps_legacy_hash() {
+        let scene = scene_with_rect();
+        assert_eq!(scene.motion_blur(), None);
+        assert_eq!(
+            scene.effective_motion_blur(),
+            MotionBlurSettings::default()
+        );
+        let serialized = scene.to_json().unwrap();
+        assert!(!serialized.contains("motion_blur"));
+        let round_trip = Scene::from_json(&serialized).unwrap();
+        assert_eq!(
+            round_trip.content_hash_hex().unwrap(),
+            scene.content_hash_hex().unwrap()
+        );
+    }
+
+    #[test]
+    fn scene_motion_blur_round_trips_and_changes_content_hash() {
+        let mut scene = scene_with_rect();
+        let base_hash = scene.content_hash_hex().unwrap();
+        let settings = MotionBlurSettings {
+            enabled: true,
+            shutter_angle_degrees: 90.0,
+            samples: 4,
+        };
+        scene.set_motion_blur(Some(settings)).unwrap();
+        assert_eq!(scene.motion_blur(), Some(settings));
+        assert_eq!(scene.effective_motion_blur(), settings);
+        assert_ne!(scene.content_hash_hex().unwrap(), base_hash);
+
+        let document: Value = serde_json::from_str(&scene.to_json().unwrap()).unwrap();
+        assert_eq!(document["motion_blur"]["enabled"], json!(true));
+        assert_eq!(
+            document["motion_blur"]["shutter_angle_degrees"].as_f64(),
+            Some(90.0)
+        );
+        assert_eq!(document["motion_blur"]["samples"], json!(4));
+        let round_trip = Scene::from_json(&scene.to_json().unwrap()).unwrap();
+        assert_eq!(round_trip, scene);
+        assert_eq!(
+            round_trip.content_hash_hex().unwrap(),
+            scene.content_hash_hex().unwrap()
+        );
+
+        scene.set_motion_blur(None).unwrap();
+        assert_eq!(scene.content_hash_hex().unwrap(), base_hash);
+        assert!(!scene.to_json().unwrap().contains("motion_blur"));
+    }
+
+    #[test]
+    fn node_motion_blur_is_optional_and_serialized_only_when_set() {
+        let mut scene = scene_with_rect();
+        let serialized: Value = serde_json::from_str(&scene.to_json().unwrap()).unwrap();
+        assert!(serialized["nodes"]["mover"].get("motion_blur").is_none());
+
+        scene
+            .update_node(&NodeId::new("mover").unwrap(), |node| {
+                node.motion_blur = Some(false);
+                Ok(())
+            })
+            .unwrap();
+        let serialized: Value = serde_json::from_str(&scene.to_json().unwrap()).unwrap();
+        assert_eq!(serialized["nodes"]["mover"]["motion_blur"], json!(false));
+        let round_trip = Scene::from_json(&scene.to_json().unwrap()).unwrap();
+        assert_eq!(
+            round_trip.node(&NodeId::new("mover").unwrap()).unwrap().motion_blur,
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn invalid_motion_blur_settings_are_rejected_and_defaults_fill_missing_fields() {
+        let mut scene = Scene::new(16.0, 16.0, Color::BLACK).unwrap();
+        let invalid = [
+            MotionBlurSettings {
+                enabled: true,
+                shutter_angle_degrees: -1.0,
+                samples: 4,
+            },
+            MotionBlurSettings {
+                enabled: true,
+                shutter_angle_degrees: 360.5,
+                samples: 4,
+            },
+            MotionBlurSettings {
+                enabled: true,
+                shutter_angle_degrees: f32::NAN,
+                samples: 4,
+            },
+            MotionBlurSettings {
+                enabled: true,
+                shutter_angle_degrees: 180.0,
+                samples: 0,
+            },
+            MotionBlurSettings {
+                enabled: true,
+                shutter_angle_degrees: 180.0,
+                samples: 33,
+            },
+        ];
+        for settings in invalid {
+            assert!(matches!(
+                scene.set_motion_blur(Some(settings)),
+                Err(SceneError::InvalidMotionBlur { .. })
+            ));
+            assert_eq!(scene.motion_blur(), None);
+        }
+
+        let mut document: Value = serde_json::from_str(&scene.to_json().unwrap()).unwrap();
+        document["motion_blur"] = json!({
+            "enabled": true,
+            "shutter_angle_degrees": 361.0,
+            "samples": 4
+        });
+        let error = Scene::from_json(&document.to_string()).unwrap_err();
+        assert!(matches!(error, SceneError::InvalidMotionBlur { .. }));
+        assert!(error.to_string().contains("shutter_angle_degrees"));
+
+        document["motion_blur"] = json!({
+            "enabled": true,
+            "shutter_angle_degrees": 180.0,
+            "samples": 0
+        });
+        let error = Scene::from_json(&document.to_string()).unwrap_err();
+        assert!(matches!(error, SceneError::InvalidMotionBlur { .. }));
+        assert!(error.to_string().contains("samples"));
+
+        document["motion_blur"] = json!({"enabled": true});
+        let loaded = Scene::from_json(&document.to_string()).unwrap();
+        assert_eq!(
+            loaded.motion_blur(),
+            Some(MotionBlurSettings {
+                enabled: true,
+                shutter_angle_degrees: 180.0,
+                samples: 8,
+            })
+        );
     }
 }

@@ -400,15 +400,24 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
 
 ## Native 2D limitations and workarounds
 
-- **No native 2D motion blur or shutter:** animated 2D layers are sampled at
-  discrete integer frames and offer only affine transforms, opacity, and the
-  documented typed/generic properties. There is no per-layer motion-blur or
-  shutter setting and no subframe accumulation. Fast motion smear must be
-  approximated manually: duplicate the layer at a few bracketing positions or
-  scales with decreasing opacity ("ghost" copies), reuse the existing channel
-  modifiers/keyframes to drive them, add pre-blurred ellipse/rect layers as
-  smear trails, and use gradient/opacity flashes for accents. Otherwise accept
-  hard snaps. Native motion blur on fast 2D animation is not supported yet.
+- **Native temporal motion blur/shutter v1 (M38):** opt-in scene
+  `motion_blur {enabled, shutter_angle_degrees: 0..=360, samples: 1..=32}`
+  (defaults disabled/180/8) or `render start`/`capture`/`inspect` flags
+  `--motion-blur`/`--no-motion-blur`, `--shutter-angle DEGREES`,
+  `--motion-blur-samples N` (CLI > scene > default). Active settings render N
+  full-frame subframes at exact rational centered shutter times through the
+  existing animation/effects/masks/precomps/HTML/3D pipeline, average linear
+  premultiplied RGBA frames deterministically, and sRGB-encode; samples 1,
+  shutter 0, or disabled bypass extra renders byte-identically. Per-node
+  `motion_blur: false` holds that node's own animation at frame-center time
+  while descendants and animated parents still move (`true`/omitted inherits).
+  Limits: no per-pixel motion vectors, no isolated per-layer pixel motion blur
+  (whole frames accumulate), no timeline/video source resampling across
+  subframes, stateful node plugin effects run once per subframe, and cost is
+  up to 32 full renders per output frame. For per-layer-only smear or
+  shape/text warp, approximate manually with ghost layers at bracketing
+  positions/scales, pre-blurred trail layers, or installed distortion plugins
+  (FX issues go to `theMikudev/NinoCut-MainFX`).
 - **Gradient stop/color animation:** supported via the generic ADR 0013 paths
   above (`gradient.stop.<i>.color`/`.position`, `gradient.angle`, and
   `stroke.gradient.*`), never via typed paths; stop count and radial
@@ -485,12 +494,16 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   glow for hero elements; use `--split` only with enough RAM/CPU. No timing
   numbers are invented here; measure on your machine.
 - Keep blur/shadow/glow radius <= 128 px (larger clamps with a warning).
-- Do not promise motion the schema cannot express: no native 2D motion
-  blur/shutter or subframe accumulation, no shape/text warp or morphing
-  between path command sets, no JS runtime (`project run-script` is a typed
-  `not_implemented` stub), no HTML CSS transition/keyframe sampling. Gradient
-  stop/color animation exists only through the generic ADR 0013 channels
-  described above.
+- Do not promise motion the schema cannot express: native temporal motion
+  blur/shutter v1 is opt-in full-frame subframe accumulation (`motion_blur` or
+  `--motion-blur`/`--shutter-angle`/`--motion-blur-samples`; per-node
+  `motion_blur: false` holds that node at frame center), but there is no
+  per-pixel motion-vector motion blur, isolated per-layer accumulation,
+  timeline/video subframe resampling, shape/text warp, or morphing between
+  path command sets, no JS runtime (`project run-script` is a typed
+  `not_implemented` stub), and no HTML CSS transition/keyframe sampling.
+  Gradient stop/color animation exists only through the generic ADR 0013
+  channels described above.
 - Checkpoint before risky edits (`checkpoint create --label NAME`, `list`,
   `restore ID`, `compare A B` with `--session-id`). Stop sessions with
   `session stop --id <ID>`.

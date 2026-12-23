@@ -51,7 +51,8 @@ use crate::display::{
     PathShape, RadialShape, StrokeShape,
 };
 use crate::{
-    blur_reach_pixels, plugin_effect_padding_pixels, quantize_shadow_offset, Frame, PixelRect,
+    blur_reach_pixels, plugin_effect_padding_pixels, premultiply_linear_pixel,
+    quantize_shadow_offset, Frame, LinearFrame, PixelRect,
     ANALYTIC_COVERAGE_AA_REACH as COVERAGE_AA_REACH,
     PluginEffectContext, PluginEffectHost, RenderError, RenderResult, MAX_BLUR_RADIUS,
 };
@@ -477,6 +478,22 @@ impl GpuRenderer {
         self.render_pixels(display, PixelRect::full(width, height), plugins)
     }
 
+    /// Render the complete target as a linear premultiplied RGBA float frame
+    /// with an optional plugin effect host. Reads back the linear `RGBA16F`
+    /// working canvas and premultiplies it on the CPU.
+    pub fn render_linear_with_plugins(
+        &self,
+        display: &DisplayList,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> RenderResult<LinearFrame> {
+        let width = display.target.width;
+        let height = display.target.height;
+        if width == 0 || height == 0 {
+            return Err(RenderError::invalid("render target must not be empty"));
+        }
+        self.render_linear_pixels(display, PixelRect::full(width, height), plugins)
+    }
+
     /// Render only the pixels inside `region`.
     ///
     /// The GPU path renders into region-sized canvas/final textures and reads
@@ -637,6 +654,118 @@ impl GpuRenderer {
         drop(arena);
 
         Frame::from_rgba8(readback_width, readback_height, pixels)
+    }
+
+    fn render_linear_pixels(
+        &self,
+        display: &DisplayList,
+        region: PixelRect,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> RenderResult<LinearFrame> {
+        if display.has_plugin_effects() && plugins.is_none() {
+            return Err(RenderError::invalid(
+                "display list contains plugin effects but no plugin host was provided",
+            ));
+        }
+        let width = display.target.width;
+        let height = display.target.height;
+        let max_texture = self.device.limits().max_texture_dimension_2d;
+        if width > max_texture || height > max_texture {
+            return Err(RenderError::gpu(format!(
+                "render target {width}x{height} exceeds GPU texture dimension limit {max_texture}"
+            )));
+        }
+        if std::mem::size_of::<ShaderUniform>() as u64
+            > u64::from(self.device.limits().max_uniform_buffer_binding_size)
+        {
+            return Err(RenderError::gpu(
+                "shader uniform exceeds GPU uniform binding limit",
+            ));
+        }
+
+        let mut state = RenderState::new(
+            self,
+            "ninocut linear render encoder",
+            width,
+            height,
+            display.frame_index,
+            plugins,
+        );
+        let mut canvas = state.fill(
+            "background",
+            region,
+            display.target.background.to_array(),
+        );
+        for layer in &display.layers {
+            canvas = state.render_layer(layer, canvas, 0)?;
+        }
+        let RenderState {
+            mut encoder,
+            arena,
+            ..
+        } = state;
+
+        let readback_width = region.width;
+        let readback_height = region.height;
+        let padded_bytes_per_row = align_to(readback_width * 8, 256);
+        let output_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ninocut linear readback buffer"),
+            size: u64::from(padded_bytes_per_row) * u64::from(readback_height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::ImageCopyTexture {
+                texture: &arena.textures[canvas].texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::ImageCopyBuffer {
+                buffer: &output_buffer,
+                layout: wgpu::ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_bytes_per_row),
+                    rows_per_image: Some(readback_height),
+                },
+            },
+            wgpu::Extent3d {
+                width: readback_width,
+                height: readback_height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit([encoder.finish()]);
+
+        let slice = output_buffer.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        self.device.poll(wgpu::Maintain::Wait);
+        receiver
+            .recv()
+            .map_err(|error| RenderError::gpu(format!("readback channel failed: {error}")))?
+            .map_err(|error| RenderError::gpu(format!("readback mapping failed: {error}")))?;
+
+        let data = slice.get_mapped_range();
+        let mut pixels = Vec::with_capacity(readback_width as usize * readback_height as usize);
+        for row in 0..readback_height as usize {
+            let start = row * padded_bytes_per_row as usize;
+            let row_bytes = &data[start..start + readback_width as usize * 8];
+            for texel in row_bytes.chunks_exact(8) {
+                let red = f16_bits_to_f32(u16::from_le_bytes([texel[0], texel[1]]));
+                let green = f16_bits_to_f32(u16::from_le_bytes([texel[2], texel[3]]));
+                let blue = f16_bits_to_f32(u16::from_le_bytes([texel[4], texel[5]]));
+                let alpha = f16_bits_to_f32(u16::from_le_bytes([texel[6], texel[7]]));
+                pixels.push(premultiply_linear_pixel([red, green, blue, alpha]));
+            }
+        }
+        drop(data);
+        output_buffer.unmap();
+        drop(arena);
+
+        LinearFrame::from_premultiplied(readback_width, readback_height, pixels)
     }
 
     fn create_render_texture(

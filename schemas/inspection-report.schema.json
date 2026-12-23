@@ -42,6 +42,9 @@
             "$ref": "#/$defs/render_warning"
           }
         },
+        "motion_blur": {
+          "$ref": "#/$defs/motion_blur"
+        },
         "reference": {
           "$ref": "#/$defs/reference_comparison"
         },
@@ -172,6 +175,9 @@
             "$ref": "#/$defs/render_warning"
           }
         },
+        "motion_blur": {
+          "$ref": "#/$defs/motion_blur"
+        },
         "evidence": {
           "$ref": "#/$defs/evidence_pack"
         }
@@ -240,6 +246,19 @@
         "total_pixels": {
           "$ref": "#/$defs/u64"
         }
+      },
+      "additionalProperties": false
+    },
+    "motion_blur": {
+      "description": "Effective native motion blur settings reported by capture/inspect/render: enabled is the resolved enable flag, active is true only when subframe accumulation runs, subframes_per_frame is samples when active and 1 otherwise.",
+      "type": "object",
+      "required": ["enabled", "active", "shutter_angle_degrees", "samples", "subframes_per_frame"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "shutter_angle_degrees": { "type": "number", "minimum": 0, "maximum": 360 },
+        "samples": { "type": "integer", "minimum": 1, "maximum": 32 },
+        "subframes_per_frame": { "type": "integer", "minimum": 1, "maximum": 32 }
       },
       "additionalProperties": false
     },

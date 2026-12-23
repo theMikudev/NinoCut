@@ -16,14 +16,15 @@ use ninocut_render::display::{
     PathShape as RenderPathShape, RadialShape as RenderRadialShape, RoundedRectClip, StrokeShape,
 };
 use ninocut_render::{
-    blur_reach_pixels, quantize_shadow_offset, Backend, Frame, PixelRect, PluginEffectHost,
-    RenderError, Renderer, ANALYTIC_COVERAGE_AA_REACH, MAX_BLUR_RADIUS,
+    blur_reach_pixels, quantize_shadow_offset, Backend, Frame, LinearFrame, PixelRect,
+    PluginEffectHost, RenderError, Renderer, ANALYTIC_COVERAGE_AA_REACH, MAX_BLUR_RADIUS,
 };
 use ninocut_scene::{
     flatten_path, precomp_local_time, scope_node_id, AnchorMode, CornerRadii, Effect,
-    Gradient as SceneGradient, GradientKind as SceneGradientKind, ImageFit, Mask, MaskMode, Node,
-    NodeKind, PathFillRule, PluginEffect, PrecompDefinition, RadialShape as SceneRadialShape,
-    Scene, TextBoxSize, TrackMatteMode,
+    Gradient as SceneGradient, GradientKind as SceneGradientKind, ImageFit, Mask, MaskMode,
+    MotionBlurSettings, Node, NodeKind, PathFillRule, PluginEffect, PrecompDefinition,
+    RadialShape as SceneRadialShape, Scene, TextBoxSize, TrackMatteMode,
+    MAX_MOTION_BLUR_SAMPLES, MAX_SHUTTER_ANGLE_DEGREES, MIN_MOTION_BLUR_SAMPLES,
 };
 use ninocut_text::{
     FontBook, FontStyle, FontWeight, PreparedText, TextAlign as TextCrateAlign, TextError,
@@ -43,11 +44,24 @@ use crate::{EngineError, EngineResult};
 /// renderer is constructed. A value of `0` disables frame caching.
 pub const DEFAULT_FRAME_CACHE_BYTES: usize = DEFAULT_MAX_BYTES;
 
+/// Per-render overrides for native temporal motion blur.
+///
+/// Precedence is CLI/render override > scene `motion_blur` > defaults
+/// (disabled, 180 degrees, 8 samples). `None` fields inherit the scene value.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct MotionBlurOverride {
+    pub enabled: Option<bool>,
+    pub shutter_angle_degrees: Option<f32>,
+    pub samples: Option<u32>,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct RenderOptions {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub backend: Backend,
+    /// Optional motion blur overrides; `None` uses the scene setting.
+    pub motion_blur: Option<MotionBlurOverride>,
 }
 
 impl Default for RenderOptions {
@@ -56,6 +70,7 @@ impl Default for RenderOptions {
             width: None,
             height: None,
             backend: Backend::Cpu,
+            motion_blur: None,
         }
     }
 }
@@ -419,6 +434,22 @@ impl SceneRenderer {
                 return Ok((*cached).clone());
             }
         }
+        if setup.motion_blur.is_active() {
+            let rendered = self.render_motion_blur_frame(
+                scene,
+                assets,
+                html_states,
+                overlays,
+                frame_index,
+                frame_rate,
+                &setup,
+                plugins,
+            )?;
+            if cache_enabled {
+                lock_cache(&self.cache).insert(setup.cache_key, rendered.clone());
+            }
+            return Ok(rendered);
+        }
         let (display, warnings) = self.build_display(
             scene,
             assets,
@@ -696,6 +727,22 @@ impl SceneRenderer {
             options,
         )?;
 
+        if setup.motion_blur.is_active() {
+            let mut rendered = self.render_with_states_with_plugins(
+                scene,
+                assets,
+                states,
+                frame_index,
+                frame_rate,
+                options,
+                plugins,
+            )?;
+            rendered.warnings.push(partial_render_fallback(
+                "motion blur requires full-frame temporal accumulation over subframes",
+            ));
+            return Ok(rendered);
+        }
+
         let cache_enabled = !scene_has_enabled_plugin_effects(scene);
         if previous.width() != setup.width || previous.height() != setup.height {
             let mut rendered = self.render_with_states_with_plugins(
@@ -828,6 +875,7 @@ impl SceneRenderer {
         if width == 0 || height == 0 {
             return Err(EngineError::invalid("render size must be positive"));
         }
+        let motion_blur = resolve_motion_blur(scene, options.motion_blur)?;
         let cache_key = render_cache_key(
             scene,
             assets,
@@ -838,11 +886,13 @@ impl SceneRenderer {
             width,
             height,
             self.renderer.backend(),
+            motion_blur,
         )?;
         Ok(RenderSetup {
             width,
             height,
             cache_key,
+            motion_blur,
         })
     }
 
@@ -860,7 +910,36 @@ impl SceneRenderer {
         height: u32,
     ) -> EngineResult<(DisplayList, Vec<RenderWarning>)> {
         let time = Time::from_frames(frame_index, frame_rate);
-        let samples = scene.evaluate_scene_animations(time)?;
+        self.build_display_at_time(
+            scene,
+            assets,
+            html_states,
+            overlays,
+            frame_index,
+            width,
+            height,
+            time,
+            time,
+        )
+    }
+
+    /// Build the display list evaluated at `time`. Nodes with
+    /// `motion_blur: Some(false)` keep their own animation sampled at
+    /// `center_time` (the output frame-center time).
+    #[allow(clippy::too_many_arguments)]
+    fn build_display_at_time(
+        &self,
+        scene: &Scene,
+        assets: &AssetMap,
+        html_states: &HtmlStates,
+        overlays: &[crate::timeline::TimelineOverlay],
+        frame_index: FrameIndex,
+        width: u32,
+        height: u32,
+        time: Time,
+        center_time: Time,
+    ) -> EngineResult<(DisplayList, Vec<RenderWarning>)> {
+        let samples = evaluate_scene_samples_at(scene, time, center_time)?;
         let mut display = DisplayList::new(width, height)
             .with_background(scene.background())
             .with_frame_index(frame_index);
@@ -886,6 +965,7 @@ impl SceneRenderer {
                 1.0,
                 true,
                 time,
+                center_time,
                 &self.text,
                 &self.html,
                 html_states,
@@ -955,6 +1035,96 @@ impl SceneRenderer {
         Ok((display, warnings))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn render_motion_blur_frame(
+        &self,
+        scene: &Scene,
+        assets: &AssetMap,
+        html_states: &HtmlStates,
+        overlays: &[crate::timeline::TimelineOverlay],
+        frame_index: FrameIndex,
+        frame_rate: FrameRate,
+        setup: &RenderSetup,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> EngineResult<RenderedFrame> {
+        let center_time = Time::from_frames(frame_index, frame_rate);
+        let subframe_times =
+            motion_blur_subframe_times(frame_index, frame_rate, setup.motion_blur)?;
+        let subframe_count = subframe_times.len();
+        if subframe_count == 0 {
+            return Err(EngineError::invalid(
+                "motion blur produced no subframe times",
+            ));
+        }
+        let mut accumulated: Option<Vec<[f32; 4]>> = None;
+        let mut warnings = Vec::new();
+        let mut backend = self.renderer.backend();
+        for time in subframe_times {
+            let (display, frame_warnings) = self.build_display_at_time(
+                scene,
+                assets,
+                html_states,
+                overlays,
+                frame_index,
+                setup.width,
+                setup.height,
+                time,
+                center_time,
+            )?;
+            merge_render_warnings(&mut warnings, frame_warnings);
+            let outcome = self
+                .renderer
+                .render_linear_outcome_with_plugins(&display, plugins)?;
+            if outcome.backend != self.renderer.backend() {
+                backend = outcome.backend;
+            }
+            for backend_warning in outcome.warnings {
+                if backend_warning.code.trim().is_empty()
+                    || backend_warning.message.trim().is_empty()
+                {
+                    continue;
+                }
+                merge_render_warning(
+                    &mut warnings,
+                    RenderWarning {
+                        node: None,
+                        code: backend_warning.code,
+                        message: backend_warning.message,
+                    },
+                );
+            }
+            let pixels = outcome.frame.pixels();
+            match accumulated.as_mut() {
+                Some(sum) => {
+                    for (destination, source) in sum.iter_mut().zip(pixels) {
+                        destination[0] += source[0];
+                        destination[1] += source[1];
+                        destination[2] += source[2];
+                        destination[3] += source[3];
+                    }
+                }
+                None => accumulated = Some(pixels.to_vec()),
+            }
+        }
+        let mut pixels = accumulated.ok_or_else(|| {
+            EngineError::invalid("motion blur produced no accumulated subframes")
+        })?;
+        let sample_count = subframe_count as f32;
+        for pixel in &mut pixels {
+            pixel[0] /= sample_count;
+            pixel[1] /= sample_count;
+            pixel[2] /= sample_count;
+            pixel[3] /= sample_count;
+        }
+        let linear = LinearFrame::from_premultiplied(setup.width, setup.height, pixels)?;
+        let frame = linear.to_srgb_frame()?;
+        Ok(RenderedFrame {
+            frame,
+            warnings,
+            backend,
+        })
+    }
+
     fn finish_full_render(
         &self,
         display: DisplayList,
@@ -1017,10 +1187,53 @@ impl SceneRenderer {
     }
 }
 
+fn evaluate_scene_samples_at(
+    scene: &Scene,
+    time: Time,
+    center_time: Time,
+) -> EngineResult<BTreeMap<NodeId, AnimationSample>> {
+    let mut samples = scene.evaluate_scene_animations(time)?;
+    if time != center_time {
+        for node in scene.nodes() {
+            if node.motion_blur == Some(false) {
+                let held = scene.evaluate_node_animations(&node.id, center_time)?;
+                if held.is_empty() {
+                    samples.remove(&node.id);
+                } else {
+                    samples.insert(node.id.clone(), held);
+                }
+            }
+        }
+    }
+    Ok(samples)
+}
+
+fn evaluate_precomp_samples_at(
+    definition: &PrecompDefinition,
+    time: Time,
+    center_time: Time,
+) -> EngineResult<BTreeMap<NodeId, AnimationSample>> {
+    let mut samples = definition.evaluate_animations(time)?;
+    if time != center_time {
+        for node in definition.nodes() {
+            if node.motion_blur == Some(false) {
+                let held = definition.evaluate_node_animations(&node.id, center_time)?;
+                if held.is_empty() {
+                    samples.remove(&node.id);
+                } else {
+                    samples.insert(node.id.clone(), held);
+                }
+            }
+        }
+    }
+    Ok(samples)
+}
+
 struct RenderSetup {
     width: u32,
     height: u32,
     cache_key: String,
+    motion_blur: MotionBlurSettings,
 }
 
 const fn is_false(value: &bool) -> bool {
@@ -1039,6 +1252,40 @@ pub fn scene_has_enabled_plugin_effects(scene: &Scene) -> bool {
         || scene
             .precomps()
             .any(|(_, definition)| definition.nodes().any(node_has_plugin))
+}
+
+/// Resolve effective motion blur settings with precedence render/CLI override >
+/// scene `motion_blur` > defaults (disabled, 180 degrees, 8 samples).
+pub fn resolve_motion_blur(
+    scene: &Scene,
+    overrides: Option<MotionBlurOverride>,
+) -> EngineResult<MotionBlurSettings> {
+    let mut settings = scene.effective_motion_blur();
+    if let Some(overrides) = overrides {
+        if let Some(enabled) = overrides.enabled {
+            settings.enabled = enabled;
+        }
+        if let Some(shutter_angle_degrees) = overrides.shutter_angle_degrees {
+            if !shutter_angle_degrees.is_finite()
+                || !(0.0..=MAX_SHUTTER_ANGLE_DEGREES).contains(&shutter_angle_degrees)
+            {
+                return Err(EngineError::invalid(format!(
+                    "shutter angle must be finite and within 0..=360 degrees, got {shutter_angle_degrees}"
+                )));
+            }
+            settings.shutter_angle_degrees = shutter_angle_degrees;
+        }
+        if let Some(samples) = overrides.samples {
+            if !(MIN_MOTION_BLUR_SAMPLES..=MAX_MOTION_BLUR_SAMPLES).contains(&samples) {
+                return Err(EngineError::invalid(format!(
+                    "motion blur samples must be within 1..=32, got {samples}"
+                )));
+            }
+            settings.samples = samples;
+        }
+    }
+    settings.validate()?;
+    Ok(settings)
 }
 
 /// World-space axis-aligned bounds of one node's painted content, in target
@@ -1431,6 +1678,7 @@ fn render_cache_key(
     width: u32,
     height: u32,
     backend: Backend,
+    motion_blur: MotionBlurSettings,
 ) -> EngineResult<String> {
     let scene_hash = scene.content_hash_hex()?;
     let asset_hash = assets.content_hash_hex();
@@ -1470,7 +1718,106 @@ fn render_cache_key(
             ),
         );
     }
+    // Inactive motion blur bypasses subframe rendering and keeps historical
+    // cache keys unchanged. Active settings include shutter angle and the
+    // subframe count so toggling CLI overrides can never serve a stale frame.
+    if motion_blur.is_active() {
+        let _ = std::fmt::Write::write_fmt(
+            &mut key,
+            format_args!(
+                ":motion_blur:{}:{}",
+                motion_blur.shutter_angle_degrees.to_bits(),
+                motion_blur.subframe_count()
+            ),
+        );
+    }
     Ok(key)
+}
+
+const MOTION_BLUR_SHUTTER_SCALE: i128 = 1_000_000;
+
+/// Exact rational subframe evaluation times for one output frame.
+///
+/// Active settings produce `samples` strictly increasing open-interval times
+/// `center + ((i + 0.5) / N - 0.5) * (shutter / 360) * frame_duration`, with
+/// shutter degrees converted to rational microdegrees and all arithmetic done
+/// in integers before reducing to `Time`. Inactive settings return the frame
+/// center once. Times are not clamped at frame 0 or the nominal end.
+fn motion_blur_subframe_times(
+    frame_index: FrameIndex,
+    frame_rate: FrameRate,
+    settings: MotionBlurSettings,
+) -> EngineResult<Vec<Time>> {
+    let center = Time::from_frames(frame_index, frame_rate);
+    let subframes = settings.subframe_count();
+    if !settings.is_active() || subframes <= 1 {
+        return Ok(vec![center]);
+    }
+    let shutter_microdegrees =
+        (f64::from(settings.shutter_angle_degrees) * MOTION_BLUR_SHUTTER_SCALE as f64).round()
+            as i128;
+    let samples = i128::from(subframes);
+    let scale = MOTION_BLUR_SHUTTER_SCALE;
+    let frame = i128::from(frame_index);
+    let fps_num = i128::from(frame_rate.numerator);
+    let fps_den = i128::from(frame_rate.denominator);
+    let overflow = || {
+        EngineError::invalid(format!(
+            "motion blur subframe time overflow for frame {frame_index}"
+        ))
+    };
+    let denominator = 720i128
+        .checked_mul(scale)
+        .and_then(|value| value.checked_mul(samples))
+        .and_then(|value| value.checked_mul(fps_num))
+        .ok_or_else(|| overflow())?;
+    let base = frame
+        .checked_mul(720)
+        .and_then(|value| value.checked_mul(scale))
+        .and_then(|value| value.checked_mul(samples))
+        .and_then(|value| value.checked_mul(fps_den))
+        .ok_or_else(|| overflow())?;
+    let mut times = Vec::with_capacity(subframes as usize);
+    for index in 0..samples {
+        let centered = (2 * index + 1) - samples;
+        let offset = shutter_microdegrees
+            .checked_mul(centered)
+            .and_then(|value| value.checked_mul(fps_den))
+            .ok_or_else(|| overflow())?;
+        let numerator = base.checked_add(offset).ok_or_else(|| overflow())?;
+        let time = rational_time(numerator, denominator).ok_or_else(|| overflow())?;
+        times.push(time);
+    }
+    Ok(times)
+}
+
+fn gcd_u128(mut left: u128, mut right: u128) -> u128 {
+    while right != 0 {
+        let remainder = left % right;
+        left = right;
+        right = remainder;
+    }
+    if left == 0 {
+        1
+    } else {
+        left
+    }
+}
+
+fn rational_time(numerator: i128, denominator: i128) -> Option<Time> {
+    if denominator <= 0 {
+        return None;
+    }
+    let negative = numerator < 0;
+    let raw_num = numerator.unsigned_abs();
+    let raw_den = u128::try_from(denominator).ok()?;
+    let divisor = gcd_u128(raw_num, raw_den);
+    let reduced_num = raw_num / divisor;
+    let reduced_den = raw_den / divisor;
+    let num = i64::try_from(reduced_num).ok()?;
+    let num = if negative { num.checked_neg()? } else { num };
+    let den = i64::try_from(reduced_den).ok()?;
+    Time::new(num, den).ok()
 }
 
 #[derive(Clone, Copy)]
@@ -1529,6 +1876,7 @@ fn visit(
     parent_opacity: f32,
     parent_visible: bool,
     time: Time,
+    center_time: Time,
     text_renderer: &Mutex<TextRenderer>,
     html_cache: &Mutex<HtmlCache>,
     html_states: &HtmlStates,
@@ -1594,6 +1942,7 @@ fn visit(
                 1.0,
                 true,
                 time,
+                center_time,
                 text_renderer,
                 html_cache,
                 html_states,
@@ -1731,6 +2080,17 @@ fn visit(
                                 "precomp instance `{id}` time mapping overflowed or has invalid denominators"
                             ))
                         })?;
+                let child_center_time = if center_time == time {
+                    child_time
+                } else {
+                    precomp_local_time(
+                        center_time,
+                        *time_offset,
+                        *time_scale,
+                        time_remap.as_ref(),
+                    )
+                    .unwrap_or(child_time)
+                };
                 let content_affine = world.compose(Affine {
                     m11: 1.0,
                     m12: 0.0,
@@ -1757,7 +2117,7 @@ fn visit(
                 let definition_samples = if definition.animations.is_empty() {
                     BTreeMap::new()
                 } else {
-                    definition.evaluate_animations(child_time)?
+                    evaluate_precomp_samples_at(definition, child_time, child_center_time)?
                 };
                 let child_graph = NodeGraph::Precomp {
                     definition,
@@ -1776,6 +2136,7 @@ fn visit(
                         1.0,
                         true,
                         child_time,
+                        child_center_time,
                         text_renderer,
                         html_cache,
                         html_states,
@@ -2301,6 +2662,7 @@ fn visit(
             child_parent_opacity,
             effective_visible,
             time,
+            center_time,
             text_renderer,
             html_cache,
             html_states,
@@ -3658,6 +4020,26 @@ fn scene_text_style(style: &ninocut_scene::TextStyle) -> TextCrateStyle {
     }
 }
 
+fn merge_render_warning(warnings: &mut Vec<RenderWarning>, warning: RenderWarning) {
+    if warning.is_blank() {
+        return;
+    }
+    if warnings.iter().any(|existing| {
+        existing.node == warning.node
+            && existing.code == warning.code
+            && existing.message == warning.message
+    }) {
+        return;
+    }
+    warnings.push(warning);
+}
+
+fn merge_render_warnings(warnings: &mut Vec<RenderWarning>, incoming: Vec<RenderWarning>) {
+    for warning in incoming {
+        merge_render_warning(warnings, warning);
+    }
+}
+
 fn push_backend_warnings(
     warnings: &mut Vec<RenderWarning>,
     backend_warnings: Vec<ninocut_render::RenderWarning>,
@@ -4449,7 +4831,7 @@ mod tests {
                 &[overlay],
                 0,
                 rate(),
-                RenderOptions { width: Some(16), height: Some(16), backend: Backend::Cpu },
+                RenderOptions { width: Some(16), height: Some(16), backend: Backend::Cpu, motion_blur: None },
             )
             .unwrap();
         let left = rendered.frame.pixel(2, 8).unwrap();
@@ -5519,6 +5901,7 @@ mod tests {
                     width: Some(128),
                     height: Some(64),
                     backend: Backend::Cpu,
+                    motion_blur: None,
                 },
             )
             .unwrap();
@@ -5778,6 +6161,7 @@ mod tests {
             width: Some(128),
             height: Some(90),
             backend: Backend::Cpu,
+            motion_blur: None,
         };
         let renderer = renderer();
         let first = renderer
@@ -6662,7 +7046,7 @@ mod tests {
                 &[slide],
                 0,
                 rate(),
-                RenderOptions { width: Some(16), height: Some(16), backend: Backend::Cpu },
+                RenderOptions { width: Some(16), height: Some(16), backend: Backend::Cpu, motion_blur: None },
             )
             .unwrap();
         assert_eq!(rendered.frame.pixel(4, 8), Some([0, 0, 0, 255]));
@@ -6685,7 +7069,7 @@ mod tests {
                 &[dip],
                 0,
                 rate(),
-                RenderOptions { width: Some(16), height: Some(16), backend: Backend::Cpu },
+                RenderOptions { width: Some(16), height: Some(16), backend: Backend::Cpu, motion_blur: None },
             )
             .unwrap();
         let dipped = rendered.frame.pixel(8, 8).unwrap();
@@ -7669,5 +8053,273 @@ mod tests {
             }
             other => panic!("unexpected effect {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod motion_blur_unit_tests {
+    use super::{
+        motion_blur_subframe_times, render_cache_key, resolve_motion_blur, MotionBlurOverride,
+        RenderOptions,
+    };
+    use ninocut_core::{Color, FrameRate, Time};
+    use crate::assets::AssetMap;
+    use crate::html_bridge::HtmlStates;
+    use ninocut_render::Backend;
+    use ninocut_scene::{MotionBlurSettings, Scene};
+
+    fn time(numerator: i64, denominator: i64) -> Time {
+        Time::new(numerator, denominator).unwrap()
+    }
+
+    #[test]
+    fn subframe_times_are_exact_symmetric_rationals_and_exclude_shutter_endpoints() {
+        let rate = FrameRate::new(2, 1).unwrap();
+        let active = MotionBlurSettings {
+            enabled: true,
+            shutter_angle_degrees: 180.0,
+            samples: 2,
+        };
+        assert_eq!(
+            motion_blur_subframe_times(1, rate, active).unwrap(),
+            vec![time(7, 16), time(9, 16)]
+        );
+
+        let single = MotionBlurSettings {
+            samples: 1,
+            ..active
+        };
+        assert_eq!(
+            motion_blur_subframe_times(1, rate, single).unwrap(),
+            vec![time(1, 2)]
+        );
+
+        let full_shutter = MotionBlurSettings {
+            enabled: true,
+            shutter_angle_degrees: 360.0,
+            samples: 4,
+        };
+        assert_eq!(
+            motion_blur_subframe_times(0, FrameRate::new(1, 1).unwrap(), full_shutter).unwrap(),
+            vec![time(-3, 8), time(-1, 8), time(1, 8), time(3, 8)]
+        );
+
+        let ntsc = FrameRate::new(30000, 1001).unwrap();
+        assert_eq!(
+            motion_blur_subframe_times(1, ntsc, active).unwrap(),
+            vec![time(7007, 240000), time(9009, 240000)]
+        );
+
+        // Zero shutter and disabled settings return exactly the frame center.
+        for inactive in [
+            MotionBlurSettings {
+                enabled: false,
+                ..full_shutter
+            },
+            MotionBlurSettings {
+                shutter_angle_degrees: 0.0,
+                samples: 8,
+                ..active
+            },
+        ] {
+            assert_eq!(
+                motion_blur_subframe_times(3, rate, inactive).unwrap(),
+                vec![time(3, 2)]
+            );
+        }
+    }
+
+    #[test]
+    fn cache_key_includes_active_settings_and_stays_legacy_when_inactive() {
+        let scene = Scene::new(16.0, 16.0, Color::BLACK).unwrap();
+        let assets = AssetMap::new();
+        let states = HtmlStates::new();
+        let rate = FrameRate::new(30, 1).unwrap();
+        let default_settings = MotionBlurSettings::default();
+        let legacy_key = render_cache_key(
+            &scene,
+            &assets,
+            &states,
+            &[],
+            0,
+            rate,
+            16,
+            16,
+            Backend::Cpu,
+            default_settings,
+        )
+        .unwrap();
+        assert!(!legacy_key.contains("motion_blur"));
+        for inactive in [
+            MotionBlurSettings {
+                enabled: false,
+                shutter_angle_degrees: 90.0,
+                samples: 4,
+            },
+            MotionBlurSettings {
+                enabled: true,
+                shutter_angle_degrees: 0.0,
+                samples: 4,
+            },
+            MotionBlurSettings {
+                enabled: true,
+                shutter_angle_degrees: 180.0,
+                samples: 1,
+            },
+        ] {
+            let key = render_cache_key(
+                &scene,
+                &assets,
+                &states,
+                &[],
+                0,
+                rate,
+                16,
+                16,
+                Backend::Cpu,
+                inactive,
+            )
+            .unwrap();
+            assert_eq!(key, legacy_key);
+        }
+
+        let active = MotionBlurSettings {
+            enabled: true,
+            shutter_angle_degrees: 180.0,
+            samples: 4,
+        };
+        let active_key = render_cache_key(
+            &scene,
+            &assets,
+            &states,
+            &[],
+            0,
+            rate,
+            16,
+            16,
+            Backend::Cpu,
+            active,
+        )
+        .unwrap();
+        assert!(active_key.contains(":motion_blur:"));
+        assert_ne!(active_key, legacy_key);
+        let more_samples = MotionBlurSettings {
+            samples: 8,
+            ..active
+        };
+        let more_key = render_cache_key(
+            &scene,
+            &assets,
+            &states,
+            &[],
+            0,
+            rate,
+            16,
+            16,
+            Backend::Cpu,
+            more_samples,
+        )
+        .unwrap();
+        assert_ne!(active_key, more_key);
+        let wider = MotionBlurSettings {
+            shutter_angle_degrees: 360.0,
+            ..active
+        };
+        let wider_key = render_cache_key(
+            &scene,
+            &assets,
+            &states,
+            &[],
+            0,
+            rate,
+            16,
+            16,
+            Backend::Cpu,
+            wider,
+        )
+        .unwrap();
+        assert_ne!(active_key, wider_key);
+    }
+
+    #[test]
+    fn resolver_validates_override_bounds_and_precedence() {
+        let mut scene = Scene::new(16.0, 16.0, Color::BLACK).unwrap();
+        let scene_settings = MotionBlurSettings {
+            enabled: true,
+            shutter_angle_degrees: 90.0,
+            samples: 4,
+        };
+        scene.set_motion_blur(Some(scene_settings)).unwrap();
+        assert_eq!(
+            resolve_motion_blur(&scene, None).unwrap(),
+            scene_settings
+        );
+        assert_eq!(
+            resolve_motion_blur(
+                &scene,
+                Some(MotionBlurOverride {
+                    enabled: None,
+                    shutter_angle_degrees: Some(240.0),
+                    samples: Some(6),
+                })
+            )
+            .unwrap(),
+            MotionBlurSettings {
+                enabled: true,
+                shutter_angle_degrees: 240.0,
+                samples: 6,
+            }
+        );
+        assert_eq!(
+            resolve_motion_blur(
+                &scene,
+                Some(MotionBlurOverride {
+                    enabled: Some(false),
+                    shutter_angle_degrees: None,
+                    samples: None,
+                })
+            )
+            .unwrap(),
+            MotionBlurSettings {
+                enabled: false,
+                ..scene_settings
+            }
+        );
+        for overrides in [
+            MotionBlurOverride {
+                enabled: Some(true),
+                shutter_angle_degrees: Some(-0.1),
+                samples: None,
+            },
+            MotionBlurOverride {
+                enabled: Some(true),
+                shutter_angle_degrees: Some(f32::NAN),
+                samples: None,
+            },
+            MotionBlurOverride {
+                enabled: Some(true),
+                shutter_angle_degrees: Some(360.1),
+                samples: None,
+            },
+            MotionBlurOverride {
+                enabled: Some(true),
+                shutter_angle_degrees: None,
+                samples: Some(0),
+            },
+            MotionBlurOverride {
+                enabled: Some(true),
+                shutter_angle_degrees: None,
+                samples: Some(33),
+            },
+        ] {
+            assert!(resolve_motion_blur(&scene, Some(overrides)).is_err());
+        }
+        // Default RenderOptions still disables motion blur for legacy scenes.
+        let defaults = RenderOptions::default();
+        assert!(defaults.motion_blur.is_none());
+        assert_eq!(
+            resolve_motion_blur(&Scene::new(16.0, 16.0, Color::BLACK).unwrap(), None).unwrap(),
+            MotionBlurSettings::default()
+        );
     }
 }

@@ -267,6 +267,7 @@ pub(crate) fn export_html_frame_with_timeline(
             width: Some(width),
             height: Some(height),
             backend: renderer.backend(),
+            motion_blur: None,
         },
         plugins,
     )?;
@@ -540,6 +541,7 @@ impl FrameExporter<'_> {
                 width: Some(self.width),
                 height: Some(self.height),
                 backend: self.renderer.backend(),
+                motion_blur: None,
             },
             self.plugins,
         )?;
@@ -2126,6 +2128,7 @@ impl FrameExporter<'_> {
                 width: Some(self.width),
                 height: Some(self.height),
                 backend: self.renderer.backend(),
+                motion_blur: None,
             },
             self.plugins,
         )?;
@@ -2171,6 +2174,7 @@ impl FrameExporter<'_> {
                 width: Some(self.width),
                 height: Some(self.height),
                 backend: self.renderer.backend(),
+                motion_blur: None,
             },
         )?;
         self.merge_warnings(rendered.warnings);

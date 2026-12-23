@@ -1044,6 +1044,11 @@ pub struct Node {
     /// omitted from JSON when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Optional per-node motion blur override; `false` holds this node's own
+    /// animation at the frame-center time during subframes, `true`/omitted
+    /// inherits the scene or CLI setting. Omitted from JSON when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_blur: Option<bool>,
     #[serde(flatten)]
     pub kind: NodeKind,
 }
@@ -1080,6 +1085,7 @@ impl Node {
             anchor_mode: AnchorMode::Legacy,
             adjustment: false,
             tags: Vec::new(),
+            motion_blur: None,
             kind,
         }
     }

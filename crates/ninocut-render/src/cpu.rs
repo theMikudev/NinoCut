@@ -47,8 +47,9 @@ use crate::display::{
     Paint, PathShape, RoundedRectClip, StrokeShape,
 };
 use crate::{
-    plugin_effect_padding_pixels, Frame, PixelRect, PluginEffectContext, PluginEffectHost,
-    RenderError, RenderResult, ANALYTIC_COVERAGE_AA_REACH as COVERAGE_AA_REACH,
+    plugin_effect_padding_pixels, Frame, LinearFrame, PixelRect, PluginEffectContext,
+    PluginEffectHost, RenderError, RenderResult,
+    ANALYTIC_COVERAGE_AA_REACH as COVERAGE_AA_REACH,
 };
 
 /// Maximum integer box radius used by the three-pass blur approximation.
@@ -112,6 +113,22 @@ impl CpuRenderer {
         }
         render_pixels(display, region, true, true, plugins)
     }
+
+    /// Render the complete target as a linear premultiplied RGBA float frame
+    /// with an optional plugin host, using the same canvas as the sRGB render.
+    pub fn render_linear_with_plugins(
+        display: &DisplayList,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> RenderResult<LinearFrame> {
+        let region = PixelRect::full(display.target.width, display.target.height);
+        let canvas = render_canvas(display, region, true, true, plugins)?;
+        let pixels = canvas
+            .pixels
+            .into_iter()
+            .map(crate::premultiply_linear_pixel)
+            .collect();
+        LinearFrame::from_premultiplied(display.target.width, display.target.height, pixels)
+    }
 }
 
 /// A region-sized float colour buffer that remembers where it sits in the
@@ -167,6 +184,30 @@ fn render_pixels(
     bounded_effects: bool,
     plugins: Option<&dyn PluginEffectHost>,
 ) -> RenderResult<Frame> {
+    let canvas = render_canvas(
+        display,
+        region,
+        allow_effects,
+        bounded_effects,
+        plugins,
+    )?;
+    let mut frame = Frame::new(region.width, region.height)?;
+    let pixels = frame.pixels_mut();
+    for (index, color) in canvas.pixels.into_iter().enumerate() {
+        let rgba = Color::new(color[0], color[1], color[2], color[3]).to_srgba8();
+        let offset = index * 4;
+        pixels[offset..offset + 4].copy_from_slice(&rgba);
+    }
+    Ok(frame)
+}
+
+fn render_canvas(
+    display: &DisplayList,
+    region: PixelRect,
+    allow_effects: bool,
+    bounded_effects: bool,
+    plugins: Option<&dyn PluginEffectHost>,
+) -> RenderResult<Canvas> {
     let width = display.target.width;
     let height = display.target.height;
     if width == 0 || height == 0 {
@@ -206,15 +247,7 @@ fn render_pixels(
             plugins,
         )?;
     }
-
-    let mut frame = Frame::new(region.width, region.height)?;
-    let pixels = frame.pixels_mut();
-    for (index, color) in canvas.pixels.into_iter().enumerate() {
-        let rgba = Color::new(color[0], color[1], color[2], color[3]).to_srgba8();
-        let offset = index * 4;
-        pixels[offset..offset + 4].copy_from_slice(&rgba);
-    }
-    Ok(frame)
+    Ok(canvas)
 }
 
 /// Bounding result for a layer's output in target pixel coordinates.
@@ -4337,5 +4370,58 @@ mod tests {
         let frame = CpuRenderer::render(&list).unwrap();
         let alpha = frame.pixel(16, 16).unwrap()[3];
         assert!((126..=128).contains(&alpha), "group opacity alpha {alpha}");
+    }
+}
+
+#[cfg(test)]
+mod linear_tests {
+    use ninocut_core::{Color, NodeId, Rect};
+
+    use super::CpuRenderer;
+    use crate::display::{DisplayList, Layer};
+
+    fn red_node() -> NodeId {
+        NodeId::new("red").unwrap()
+    }
+
+    #[test]
+    fn linear_cpu_render_is_premultiplied_and_encodes_to_srgb() {
+        let list = DisplayList::new(4, 4)
+            .with_background(Color::BLACK)
+            .with_layer(Layer::solid(
+                red_node(),
+                Rect::new(0.0, 0.0, 2.0, 4.0),
+                Color::from_srgba8(255, 0, 0, 255),
+            ));
+        let linear = CpuRenderer::render_linear_with_plugins(&list, None).unwrap();
+        assert_eq!(linear.pixels()[0], [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(linear.pixels()[15], [0.0, 0.0, 0.0, 1.0]);
+        let encoded = linear.to_srgb_frame().unwrap();
+        assert_eq!(encoded.pixel(0, 0), Some([255, 0, 0, 255]));
+        assert_eq!(encoded.pixel(3, 3), Some([0, 0, 0, 255]));
+        assert_eq!(encoded, CpuRenderer::render(&list).unwrap());
+    }
+
+    #[test]
+    fn linear_cpu_render_premultiplies_transparent_pixels() {
+        let list = DisplayList::new(2, 1)
+            .with_background(Color::TRANSPARENT)
+            .with_layer(
+                Layer::solid(
+                    red_node(),
+                    Rect::new(0.0, 0.0, 1.0, 1.0),
+                    Color::from_srgba8(255, 0, 0, 255),
+                )
+                .with_opacity(0.5),
+            );
+        let linear = CpuRenderer::render_linear_with_plugins(&list, None).unwrap();
+        assert_eq!(linear.pixels()[0], [0.5, 0.0, 0.0, 0.5]);
+        assert_eq!(linear.pixels()[1], [0.0, 0.0, 0.0, 0.0]);
+        let encoded = linear.to_srgb_frame().unwrap();
+        assert_eq!(
+            encoded.pixel(0, 0),
+            Some(Color::new(1.0, 0.0, 0.0, 0.5).to_srgba8())
+        );
+        assert_eq!(encoded, CpuRenderer::render(&list).unwrap());
     }
 }

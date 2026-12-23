@@ -12,6 +12,7 @@ mod gradient;
 mod graph;
 mod hash;
 mod mask;
+mod motion_blur;
 mod node;
 mod path;
 mod precomp;
@@ -31,6 +32,10 @@ pub use gradient::{
 pub use hash::{ContentHash, ContentHashError};
 pub use mask::{
     Mask, MaskId, MaskMode, MaskShape, MAX_MASKS_PER_NODE, MAX_MASK_POLYGON_POINTS,
+};
+pub use motion_blur::{
+    MotionBlurSettings, DEFAULT_MOTION_BLUR_SAMPLES, DEFAULT_SHUTTER_ANGLE_DEGREES,
+    MAX_MOTION_BLUR_SAMPLES, MAX_SHUTTER_ANGLE_DEGREES, MIN_MOTION_BLUR_SAMPLES,
 };
 pub use node::{
     AnchorMode, CornerRadii, Effect, FontStyle, HTML_PARSE_EFFECT_SOURCE, ImageFit, Material, Node,

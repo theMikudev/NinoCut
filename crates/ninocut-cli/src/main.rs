@@ -33,8 +33,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use cli::{
-    AiCommand, CheckpointCommand, Cli, CodecCommand, Command, FontCommand, PluginCommand,
-    ProjectCommand, RenderCommand, SessionCommand, TextCommand,
+    AiCommand, CheckpointCommand, Cli, CodecCommand, Command, FontCommand, MotionBlurArgs,
+    PluginCommand, ProjectCommand, RenderCommand, SessionCommand, TextCommand,
 };
 use ninocut_core::{
     default_install_root, BuildInfo, ErrorCode, ErrorInfo, FrameRate, NodeId, PRODUCT_NAME,
@@ -42,10 +42,11 @@ use ninocut_core::{
 };
 use ninocut_daemon::{ClientMessage, Request, Response};
 use ninocut_engine::{
-    analyze_audio, html_node_has_element, master_audio, normalize_to_lufs, AssetMap,
-    AudioAnalysis, EngineError, HtmlFrameExportOptions, HtmlStates, HtmlTimelineMetadata,
-    InteractionState, MasteringConfig, MasteringReport, NormalizeReport, Project, RenderOptions,
-    RenderWarning, SceneRenderer, TimelineAudioBuffer, PROJECT_SCHEMA,
+    analyze_audio, html_node_has_element, master_audio, normalize_to_lufs, resolve_motion_blur,
+    AssetMap, AudioAnalysis, EngineError, HtmlFrameExportOptions, HtmlStates,
+    HtmlTimelineMetadata, InteractionState, MasteringConfig, MasteringReport, MotionBlurOverride,
+    NormalizeReport, Project, RenderOptions, RenderWarning, SceneRenderer, TimelineAudioBuffer,
+    PROJECT_SCHEMA,
 };
 use ninocut_install::{
     InstallError, InstallLayout, InstallManifest, InstallRequest, Installer, UninstallOptions,
@@ -419,6 +420,7 @@ fn dispatch(
             output: output_dir,
             fps,
             backend,
+            motion_blur,
             width,
             height,
             effect_fuel_limit,
@@ -429,6 +431,7 @@ fn dispatch(
             output_dir,
             fps.as_deref(),
             &backend,
+            motion_blur,
             width,
             height,
             effect_fuel_limit,
@@ -463,6 +466,7 @@ fn dispatch(
             evidence: evidence_dir,
             fps,
             backend,
+            motion_blur,
             values,
             feedback,
             sheet,
@@ -480,6 +484,7 @@ fn dispatch(
             evidence_dir,
             fps.as_deref(),
             &backend,
+            motion_blur,
             values,
             feedback,
             sheet,
@@ -10028,6 +10033,81 @@ fn apply_post_effect_frames(
     Ok(output)
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct MotionBlurSummary {
+    enabled: bool,
+    active: bool,
+    shutter_angle_degrees: f32,
+    samples: u32,
+    subframes_per_frame: u32,
+}
+
+impl MotionBlurSummary {
+    fn from_settings(settings: &ninocut_scene::MotionBlurSettings) -> Self {
+        Self {
+            enabled: settings.enabled,
+            active: settings.is_active(),
+            shutter_angle_degrees: settings.shutter_angle_degrees,
+            samples: settings.samples,
+            subframes_per_frame: settings.subframe_count(),
+        }
+    }
+}
+
+fn validate_motion_blur_args(args: &MotionBlurArgs) -> Result<(), ErrorInfo> {
+    if args.motion_blur && args.no_motion_blur {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "--motion-blur and --no-motion-blur cannot be combined",
+        ));
+    }
+    if let Some(degrees) = args.shutter_angle {
+        if !degrees.is_finite() || !(0.0..=360.0).contains(&degrees) {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("--shutter-angle must be finite and within 0..=360 degrees, got {degrees}"),
+            ));
+        }
+    }
+    if let Some(samples) = args.motion_blur_samples {
+        if !(1..=ninocut_scene::MAX_MOTION_BLUR_SAMPLES).contains(&samples) {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "--motion-blur-samples must be within 1..={}, got {samples}",
+                    ninocut_scene::MAX_MOTION_BLUR_SAMPLES
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn motion_blur_override_from_args(args: &MotionBlurArgs) -> MotionBlurOverride {
+    MotionBlurOverride {
+        enabled: if args.motion_blur {
+            Some(true)
+        } else if args.no_motion_blur {
+            Some(false)
+        } else {
+            None
+        },
+        shutter_angle_degrees: args.shutter_angle,
+        samples: args.motion_blur_samples,
+    }
+}
+
+fn resolve_cli_motion_blur(
+    scene: &ninocut_scene::Scene,
+    args: &MotionBlurArgs,
+) -> Result<(MotionBlurOverride, ninocut_scene::MotionBlurSettings), ErrorInfo> {
+    validate_motion_blur_args(args)?;
+    let overrides = motion_blur_override_from_args(args);
+    let effective = resolve_motion_blur(scene, Some(overrides))
+        .map_err(|error| ErrorInfo::new(ErrorCode::InvalidArgument, format!("motion blur: {error}")))?;
+    Ok((overrides, effective))
+}
+
 #[derive(Debug, Serialize)]
 struct RenderSummary {
     output: String,
@@ -10038,6 +10118,7 @@ struct RenderSummary {
     height: u32,
     fps: String,
     backend: String,
+    motion_blur: MotionBlurSummary,
     format: String,
     video_codec: String,
     audio_codec: Option<String>,
@@ -10229,6 +10310,7 @@ struct RenderDryRunSummary {
     audio_plan: RenderAudioPlan,
     fonts: RenderFontsSummary,
     backend: String,
+    motion_blur: MotionBlurSummary,
     warnings: Vec<RenderWarning>,
     #[serde(skip_serializing_if = "Option::is_none")]
     split_jobs: Option<u32>,
@@ -10282,6 +10364,8 @@ struct RenderPlan {
     audio_effect_params: String,
     audio_effect_preset: String,
     effect_fuel_limit: Option<u64>,
+    motion_blur: MotionBlurOverride,
+    effective_motion_blur: ninocut_scene::MotionBlurSettings,
 }
 
 fn dispatch_render(
@@ -10306,6 +10390,7 @@ fn dispatch_render(
             height,
             fps,
             backend,
+            motion_blur,
             split,
             strict_warnings,
             video_quality,
@@ -10337,6 +10422,7 @@ fn dispatch_render(
             height,
             fps.as_deref(),
             &backend,
+            motion_blur,
             split,
             strict_warnings,
             video_quality,
@@ -10406,6 +10492,7 @@ fn resolve_render_plan(
     height: Option<u32>,
     fps: Option<&str>,
     backend: &str,
+    motion_blur: &MotionBlurArgs,
     split: Option<u32>,
     strict_warnings: bool,
     video_quality: Option<u8>,
@@ -10426,6 +10513,7 @@ fn resolve_render_plan(
     effect_fuel_limit: Option<u64>,
     session_id: Option<&str>,
 ) -> Result<RenderPlan, ErrorInfo> {
+    validate_motion_blur_args(motion_blur)?;
     if let Some(limit) = effect_fuel_limit {
         plugin_host::validate_effect_fuel_limit_arg(limit)?;
     }
@@ -10481,6 +10569,9 @@ fn resolve_render_plan(
         .map(|path| session::ensure_within(&session_record.folder, &path))
         .transpose()?;
     let mut input = load_input(&project_file)?;
+    let motion_blur_override = motion_blur_override_from_args(motion_blur);
+    let effective_motion_blur = resolve_motion_blur(&input.scene, Some(motion_blur_override))
+        .map_err(|error| ErrorInfo::new(ErrorCode::InvalidArgument, format!("motion blur: {error}")))?;
     let frame_rate = resolve_frame_rate(fps, input.fps)?;
     let quality = quality
         .unwrap_or_else(|| "final".to_string())
@@ -11041,6 +11132,8 @@ fn resolve_render_plan(
         audio_effect_params,
         audio_effect_preset,
         effect_fuel_limit,
+        motion_blur: motion_blur_override,
+        effective_motion_blur,
     })
 }
 
@@ -11632,6 +11725,7 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
         audio_plan,
         fonts,
         backend: format!("{:?}", renderer.backend()).to_ascii_lowercase(),
+        motion_blur: MotionBlurSummary::from_settings(&plan.effective_motion_blur),
         warnings: Vec::new(),
         split_jobs: plan.split,
         split_chunks,
@@ -11759,6 +11853,7 @@ fn render_start(
     height: Option<u32>,
     fps: Option<&str>,
     backend: &str,
+    motion_blur: MotionBlurArgs,
     split: Option<u32>,
     strict_warnings: bool,
     video_quality: Option<u8>,
@@ -11789,6 +11884,7 @@ fn render_start(
         height,
         fps,
         backend,
+        &motion_blur,
         split,
         strict_warnings,
         video_quality,
@@ -11846,6 +11942,8 @@ fn render_start(
         audio_effect_params,
         audio_effect_preset,
         effect_fuel_limit,
+        motion_blur: motion_blur_override,
+        effective_motion_blur,
         ..
     } = plan;
     let renderer = select_renderer(&backend)?;
@@ -11858,6 +11956,7 @@ fn render_start(
         width: Some(width),
         height: Some(height),
         backend: renderer.backend(),
+        motion_blur: Some(motion_blur_override),
     };
     let mut warnings = Vec::new();
     let frame_count = end - start;
@@ -11973,6 +12072,7 @@ fn render_start(
                         start,
                         end,
                         backend: &backend,
+                        motion_blur: motion_blur_override,
                         work_root: &session_record.folder,
                         width,
                         height,
@@ -12048,6 +12148,7 @@ fn render_start(
                         start,
                         end,
                         backend: &backend,
+                        motion_blur: motion_blur_override,
                         work_root: &session_record.folder,
                         width,
                         height,
@@ -12142,6 +12243,7 @@ fn render_start(
                         start,
                         end,
                         backend: &backend,
+                        motion_blur: motion_blur_override,
                         work_root: &session_record.folder,
                         width,
                         height,
@@ -12266,6 +12368,7 @@ fn render_start(
                         start,
                         end,
                         backend: &backend,
+                        motion_blur: motion_blur_override,
                         work_root: &session_record.folder,
                         width,
                         height,
@@ -12345,6 +12448,7 @@ fn render_start(
             frame_rate.numerator, frame_rate.denominator
         ),
         backend: format!("{:?}", renderer.backend()).to_ascii_lowercase(),
+        motion_blur: MotionBlurSummary::from_settings(&effective_motion_blur),
         format: format.format_name().to_string(),
         video_codec: video_codec.to_string(),
         audio_codec,
@@ -12419,6 +12523,7 @@ struct SplitRenderRequest<'a> {
     start: u64,
     end: u64,
     backend: &'a str,
+    motion_blur: MotionBlurOverride,
     work_root: &'a Path,
     width: u32,
     height: u32,
@@ -12578,6 +12683,21 @@ fn render_split_frames(
             .arg(request.width.to_string())
             .arg("--height")
             .arg(request.height.to_string());
+        if let Some(enabled) = request.motion_blur.enabled {
+            command.arg(if enabled {
+                "--motion-blur"
+            } else {
+                "--no-motion-blur"
+            });
+        }
+        if let Some(shutter_angle) = request.motion_blur.shutter_angle_degrees {
+            command.arg("--shutter-angle").arg(shutter_angle.to_string());
+        }
+        if let Some(samples) = request.motion_blur.samples {
+            command
+                .arg("--motion-blur-samples")
+                .arg(samples.to_string());
+        }
         if let Some(limit) = request.effect_fuel_limit {
             command.arg("--effect-fuel-limit").arg(limit.to_string());
         }
@@ -12832,6 +12952,7 @@ struct CaptureSummary {
     width: u32,
     height: u32,
     backend: String,
+    motion_blur: MotionBlurSummary,
     warnings: Vec<RenderWarning>,
     #[serde(skip_serializing_if = "Option::is_none")]
     limiter: Option<resource_runtime::LimiterReport>,
@@ -12844,18 +12965,22 @@ fn dispatch_capture(
     output_directory: Option<PathBuf>,
     fps: Option<&str>,
     backend: &str,
+    motion_blur: MotionBlurArgs,
     width: Option<u32>,
     height: Option<u32>,
     effect_fuel_limit: Option<u64>,
     session_id: Option<&str>,
     output: Output,
 ) -> Result<(), ErrorInfo> {
+    validate_motion_blur_args(&motion_blur)?;
     if let Some(limit) = effect_fuel_limit {
         plugin_host::validate_effect_fuel_limit_arg(limit)?;
     }
     let session_record = active_session(session_id)?;
     let project = resolve_project_path(project, session_id)?;
     let input = load_input(&project)?;
+    let (motion_blur_override, effective_motion_blur) =
+        resolve_cli_motion_blur(&input.scene, &motion_blur)?;
     let frame_rate = resolve_frame_rate(fps, input.fps)?;
     let scene = &input.scene;
     let (start, end) = match range.as_deref() {
@@ -12917,6 +13042,7 @@ fn dispatch_capture(
         width: Some(width),
         height: Some(height),
         backend: renderer.backend(),
+        motion_blur: Some(motion_blur_override),
     };
     let plugin_host =
         load_cli_plugin_host(scene, frame_rate, end - start, effect_fuel_limit)?;
@@ -12953,6 +13079,7 @@ fn dispatch_capture(
         width,
         height,
         backend: format!("{:?}", renderer.backend()).to_ascii_lowercase(),
+        motion_blur: MotionBlurSummary::from_settings(&effective_motion_blur),
         warnings,
         limiter: limiter.as_ref().map(resource_runtime::SampledLimiter::report),
     };
@@ -15682,6 +15809,7 @@ fn dispatch_inspect(
     evidence_dir: Option<PathBuf>,
     fps: Option<&str>,
     backend: &str,
+    motion_blur: MotionBlurArgs,
     values: bool,
     feedback: bool,
     sheet_dir: Option<PathBuf>,
@@ -15693,6 +15821,7 @@ fn dispatch_inspect(
     session_id: Option<&str>,
     output: Output,
 ) -> Result<(), ErrorInfo> {
+    validate_motion_blur_args(&motion_blur)?;
     if let Some(limit) = effect_fuel_limit {
         plugin_host::validate_effect_fuel_limit_arg(limit)?;
     }
@@ -15755,6 +15884,9 @@ fn dispatch_inspect(
         ));
     }
     let input = load_input(&project)?;
+    let (motion_blur_override, effective_motion_blur) =
+        resolve_cli_motion_blur(&input.scene, &motion_blur)?;
+    let motion_blur_summary = MotionBlurSummary::from_settings(&effective_motion_blur);
     let frame_rate = resolve_frame_rate(fps, input.fps)?;
     let renderer = select_renderer(backend)?;
     let width = input.scene.width().round().max(1.0) as u32;
@@ -15763,6 +15895,7 @@ fn dispatch_inspect(
         width: Some(width),
         height: Some(height),
         backend: renderer.backend(),
+        motion_blur: Some(motion_blur_override),
     };
     let mut warnings = Vec::new();
     let mut media = MediaContext::from_input(&input);
@@ -15879,6 +16012,7 @@ fn dispatch_inspect(
             "height": height,
             "timeline": { "start": start, "end": end },
             "frames": frames,
+            "motion_blur": motion_blur_summary.clone(),
             "warnings": warnings,
         });
         let mut human = format!("inspected {count} frame(s) from {start}:{end}");
@@ -15987,6 +16121,7 @@ fn dispatch_inspect(
             "height": height,
             "frame": frame_index,
             "metadata": metadata,
+            "motion_blur": motion_blur_summary.clone(),
             "warnings": warnings,
         });
         if let Some(payload) = feedback_payload {

@@ -79,6 +79,8 @@ ninocut project validate --stats --session-id <ID> --json
 ninocut inspect --frame 5 --values --backend cpu --session-id <ID> --json
 ninocut render start --output .\work\out.mp4 --frames 0:30 --fps 30 --quality preview --dry-run --session-id <ID> --json
 ninocut render start --output .\work\out.mp4 --frames 0:30 --fps 30 --quality preview --backend cpu --strict-warnings --session-id <ID> --json
+# native temporal motion blur (scene motion_blur or CLI overrides; CLI > scene > default)
+ninocut render start --output .\work\out-mb.mp4 --frames 0:30 --fps 30 --motion-blur --shutter-angle 180 --motion-blur-samples 8 --backend cpu --session-id <ID> --json
 ninocut session stop --id <ID> --json
 ```
 
@@ -300,12 +302,21 @@ deliverables.
   `generic.scalar:gradient.stop.<i>.position`, or `generic.scalar:gradient.angle`
   (and `stroke.gradient.*`). Stop count/kind/radial center/shape are static;
   for palette swaps stack two gradient layers and keyframe `opacity`.
-- **Fast motion smear or shape/text warp looks impossible**: native 2D motion
-  blur/shutter/subframe accumulation is not implemented, and there is no
-  2D shape/text warp or path-command morphing. Approximate smear with
+- **Fast motion smear or shape/text warp looks impossible**: native temporal
+  motion blur/shutter v1 is opt-in: scene `motion_blur {enabled,
+  shutter_angle_degrees: 0..=360, samples: 1..=32}` or `render start`/
+  `capture`/`inspect` flags `--motion-blur`/`--no-motion-blur`,
+  `--shutter-angle DEGREES`, `--motion-blur-samples N` (CLI > scene > default
+  disabled/180/8; samples 1/shutter 0/disabled bypass byte-identically).
+  It accumulates the full frame at exact rational subframe times in linear
+  premultiplied light on CPU/GPU; per-node `motion_blur: false` holds that
+  node's own animation at frame center. Limits: no per-pixel motion vectors,
+  no isolated per-layer motion blur, no timeline/video source subframe
+  resampling, up to 32 full renders per frame. For per-layer-only smear use
   duplicate ghost layers at bracketing transforms with decreasing opacity or
-  pre-blurred trail shapes; approximate morphs with stepped shape/path swaps
-  and crossfades (or an installed distortion plugin, with FX issues going to
+  pre-blurred trail shapes. There is no 2D shape/text warp or path-command
+  morphing; approximate morphs with stepped shape/path swaps and crossfades
+  (or an installed distortion plugin, with FX issues going to
   `theMikudev/NinoCut-MainFX`).
 - **Plugin effect exhausts fuel** (`plugin.fuel_exhausted`): the per-call
   budget is `min(max_fuel, 200M + width * height * 1024)` (default `max_fuel`
@@ -2377,12 +2388,17 @@ failure and removes incomplete output.
   plus `stroke.gradient.*`), not typed paths. Stop count/kind/radial
   center/shape stay static; positions clamp 0..1. For palette crossfades stack
   gradient layers and animate `opacity`.
-- **Motion blur/shutter, shape warp, or path morphing requested** → not
-  implemented natively for 2D layers: no per-layer shutter/subframe sampling,
-  no shape/text warp, no path-command morphing. Use manual ghost/trail layers,
-  stepped path swaps with opacity/scale transitions, or installed distortion
-  plugins (`node plugin-effect add`; FX issues belong to the dedicated
-  `theMikudev/NinoCut-MainFX` repository).
+- **Motion blur/shutter, shape warp, or path morphing requested** → native
+  temporal motion blur/shutter v1 exists as opt-in full-frame subframe
+  accumulation (`motion_blur` scene field or `--motion-blur`,
+  `--shutter-angle`, `--motion-blur-samples` on render start/capture/inspect;
+  per-node `motion_blur: false` holds node animation at center). It is not
+  isolated per-layer pixel motion blur and has no motion vectors or
+  timeline/video subframe resampling; use manual ghost/trail layers for
+  per-layer-only smear. No shape/text warp or path-command morphing exists;
+  use stepped path swaps with opacity/scale transitions, or installed
+  distortion plugins (`node plugin-effect add`; FX issues belong to the
+  dedicated `theMikudev/NinoCut-MainFX` repository).
 - **Plugin effect fails with fuel exhausted** → the default host budget is
   `min(max_fuel, 200,000,000 + region_width * region_height * 1024)` (default
   `max_fuel` 2,000,000,000); node attachments use the padded scratch region

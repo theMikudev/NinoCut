@@ -74,6 +74,26 @@
           "additionalProperties": {
             "$ref": "#/$defs/precomp_definition"
           }
+        },
+        "motion_blur": {
+          "description": "Optional scene-level native temporal motion blur settings; omitted from JSON when absent. Defaults: enabled=false, shutter_angle_degrees=180, samples=8. Blur is active only when enabled=true, shutter_angle_degrees>0, and samples>1; disabled, shutter 0, or samples 1 bypasses subframe rendering and matches single-frame output. CLI render start/capture/inspect flags override scene values (precedence CLI > scene > default).",
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean", "default": false },
+            "shutter_angle_degrees": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 360,
+              "default": 180
+            },
+            "samples": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 32,
+              "default": 8
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false,
@@ -626,6 +646,26 @@
       },
       "additionalProperties": false
     },
+    "motion_blur": {
+      "description": "Optional scene-level native temporal motion blur settings; omitted from JSON when absent. Defaults: enabled=false, shutter_angle_degrees=180, samples=8. Blur is active only when enabled=true, shutter_angle_degrees>0, and samples>1; disabled, shutter 0, or samples 1 bypasses subframe rendering and matches single-frame output. CLI render start/capture/inspect flags override scene values (precedence CLI > scene > default).",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "shutter_angle_degrees": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 360,
+          "default": 180
+        },
+        "samples": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32,
+          "default": 8
+        }
+      },
+      "additionalProperties": false
+    },
     "node": {
       "description": "A node is a closed object: base fields plus exactly one kind's fields. Serde flattens NodeKind into the node object with a 'kind' tag.",
       "oneOf": [
@@ -712,6 +752,10 @@
               },
               "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
             },
+              "motion_blur": {
+                "type": "boolean",
+                "description": "Optional per-node motion blur override. false holds this node's own animation sample at the frame-center time during subframes; descendants and animated parents still move normally. true or omitted inherits the effective scene/CLI setting and never enables motion blur by itself. Omitted from JSON when unset."
+              },
             "adjustment": {
               "type": "boolean",
               "description": "When true on a childless group node, applies the node's effects, plugin effects, masks, opacity, and blend mode to lower siblings in the same composition scope."
@@ -807,6 +851,10 @@
               },
               "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
             },
+              "motion_blur": {
+                "type": "boolean",
+                "description": "Optional per-node motion blur override. false holds this node's own animation sample at the frame-center time during subframes; descendants and animated parents still move normally. true or omitted inherits the effective scene/CLI setting and never enables motion blur by itself. Omitted from JSON when unset."
+              },
             "kind": {
               "const": "rect"
             },
@@ -903,6 +951,10 @@
               },
               "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
             },
+              "motion_blur": {
+                "type": "boolean",
+                "description": "Optional per-node motion blur override. false holds this node's own animation sample at the frame-center time during subframes; descendants and animated parents still move normally. true or omitted inherits the effective scene/CLI setting and never enables motion blur by itself. Omitted from JSON when unset."
+              },
             "kind": {
               "const": "ellipse"
             },
@@ -998,6 +1050,10 @@
               },
               "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
             },
+              "motion_blur": {
+                "type": "boolean",
+                "description": "Optional per-node motion blur override. false holds this node's own animation sample at the frame-center time during subframes; descendants and animated parents still move normally. true or omitted inherits the effective scene/CLI setting and never enables motion blur by itself. Omitted from JSON when unset."
+              },
             "kind": {
               "const": "image"
             },
@@ -1101,6 +1157,10 @@
               },
               "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
             },
+              "motion_blur": {
+                "type": "boolean",
+                "description": "Optional per-node motion blur override. false holds this node's own animation sample at the frame-center time during subframes; descendants and animated parents still move normally. true or omitted inherits the effective scene/CLI setting and never enables motion blur by itself. Omitted from JSON when unset."
+              },
             "kind": {
               "const": "text"
             },
@@ -1216,6 +1276,10 @@
               },
               "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
             },
+              "motion_blur": {
+                "type": "boolean",
+                "description": "Optional per-node motion blur override. false holds this node's own animation sample at the frame-center time during subframes; descendants and animated parents still move normally. true or omitted inherits the effective scene/CLI setting and never enables motion blur by itself. Omitted from JSON when unset."
+              },
             "kind": {
               "const": "video"
             },
@@ -1330,6 +1394,10 @@
               },
               "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
             },
+              "motion_blur": {
+                "type": "boolean",
+                "description": "Optional per-node motion blur override. false holds this node's own animation sample at the frame-center time during subframes; descendants and animated parents still move normally. true or omitted inherits the effective scene/CLI setting and never enables motion blur by itself. Omitted from JSON when unset."
+              },
             "kind": {
               "const": "html"
             },
@@ -1426,6 +1494,10 @@
               },
               "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
             },
+              "motion_blur": {
+                "type": "boolean",
+                "description": "Optional per-node motion blur override. false holds this node's own animation sample at the frame-center time during subframes; descendants and animated parents still move normally. true or omitted inherits the effective scene/CLI setting and never enables motion blur by itself. Omitted from JSON when unset."
+              },
             "kind": {
               "const": "mesh3d"
             },
@@ -1485,6 +1557,10 @@
               },
               "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
             },
+              "motion_blur": {
+                "type": "boolean",
+                "description": "Optional per-node motion blur override. false holds this node's own animation sample at the frame-center time during subframes; descendants and animated parents still move normally. true or omitted inherits the effective scene/CLI setting and never enables motion blur by itself. Omitted from JSON when unset."
+              },
             "kind": { "const": "path" },
             "commands": {
               "type": "array",
@@ -1580,6 +1656,10 @@
               },
               "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
             },
+              "motion_blur": {
+                "type": "boolean",
+                "description": "Optional per-node motion blur override. false holds this node's own animation sample at the frame-center time during subframes; descendants and animated parents still move normally. true or omitted inherits the effective scene/CLI setting and never enables motion blur by itself. Omitted from JSON when unset."
+              },
             "kind": {
               "const": "precomp"
             },

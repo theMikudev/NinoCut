@@ -119,6 +119,7 @@ impl JobExecutor for RenderExecutor {
             width: Some(width),
             height: Some(height),
             backend: renderer.backend(),
+            motion_blur: None,
         };
         let output = PathBuf::from(&job.output);
         if let Some(parent) = output.parent() {

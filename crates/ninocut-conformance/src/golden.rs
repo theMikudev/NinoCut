@@ -193,6 +193,7 @@ fn with_options(width: u32, height: u32) -> RenderOptions {
         width: Some(width),
         height: Some(height),
         backend: Backend::Cpu,
+        motion_blur: None,
     }
 }
 

@@ -11,6 +11,7 @@ pub mod cpu;
 pub mod display;
 pub mod frame;
 pub mod gpu;
+pub mod linear;
 
 pub use cpu::CpuRenderer;
 pub use display::{
@@ -21,6 +22,7 @@ pub use display::{
 };
 pub use frame::{Frame, PixelRect};
 pub use gpu::GpuRenderer;
+pub use linear::{premultiply_linear_pixel, LinearFrame};
 
 /// Distance in local units that analytic coverage extends outside geometry
 /// bounds (`clamp(0.5 - distance, 0, 1)` is positive while `distance < 0.5`).
@@ -215,6 +217,15 @@ impl RenderWarning {
 #[derive(Debug, Clone)]
 pub struct RenderOutcome {
     pub frame: Frame,
+    pub warnings: Vec<RenderWarning>,
+    /// The backend that produced `frame` (the CPU reference after a fallback).
+    pub backend: Backend,
+}
+
+/// A rendered linear premultiplied frame plus backend/warning reporting.
+#[derive(Debug, Clone)]
+pub struct LinearRenderOutcome {
+    pub frame: LinearFrame,
     pub warnings: Vec<RenderWarning>,
     /// The backend that produced `frame` (the CPU reference after a fallback).
     pub backend: Backend,
@@ -415,6 +426,54 @@ impl Renderer {
             },
             _ => Ok(RenderOutcome {
                 frame: CpuRenderer::render_with_plugins(display, plugins)?,
+                warnings: Vec::new(),
+                backend: Backend::Cpu,
+            }),
+        }
+    }
+
+    /// Render a full-target linear premultiplied RGBA float frame with an
+    /// optional plugin host. Uses the same display-list semantics, plugin
+    /// host calls, and GPU-to-CPU fallback reporting as [`Self::render_with_plugins`].
+    pub fn render_linear_with_plugins(
+        &self,
+        display: &DisplayList,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> RenderResult<LinearFrame> {
+        self.render_linear_outcome_with_plugins(display, plugins)
+            .map(|outcome| outcome.frame)
+    }
+
+    /// Linear premultiplied render with backend and warning reporting.
+    pub fn render_linear_outcome_with_plugins(
+        &self,
+        display: &DisplayList,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> RenderResult<LinearRenderOutcome> {
+        match (&self.backend, &self.gpu) {
+            (Backend::Gpu, Some(gpu)) => match gpu.render_linear_with_plugins(display, plugins) {
+                Ok(frame) => Ok(LinearRenderOutcome {
+                    frame,
+                    warnings: Vec::new(),
+                    backend: Backend::Gpu,
+                }),
+                Err(RenderError::Gpu(reason)) => {
+                    let frame = CpuRenderer::render_linear_with_plugins(display, plugins)?;
+                    Ok(LinearRenderOutcome {
+                        frame,
+                        warnings: vec![RenderWarning::new(
+                            "gpu_cpu_fallback",
+                            format!(
+                                "GPU backend deferred this display list to the CPU reference: {reason}"
+                            ),
+                        )],
+                        backend: Backend::Cpu,
+                    })
+                }
+                Err(error) => Err(error),
+            },
+            _ => Ok(LinearRenderOutcome {
+                frame: CpuRenderer::render_linear_with_plugins(display, plugins)?,
                 warnings: Vec::new(),
                 backend: Backend::Cpu,
             }),

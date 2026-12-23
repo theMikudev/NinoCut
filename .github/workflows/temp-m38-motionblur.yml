@@ -1,0 +1,52 @@
+name: M38 native motion blur temp verification
+
+on:
+  push:
+    branches: [feat/m38-native-motion-blur]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  linux:
+    name: Linux check and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      NINOCUT_REQUIRE_GPU: "1"
+      RUST_TEST_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Install software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+          ls -l /usr/share/vulkan/icd.d
+          vulkaninfo --summary
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+      - name: Test packages
+        run: cargo test --locked -p ninocut-scene -p ninocut-render -p ninocut-engine -p ninocut-cli
+  windows:
+    name: Windows check and tests
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+      - name: Test packages
+        run: cargo test --locked -p ninocut-scene -p ninocut-render -p ninocut-engine -p ninocut-cli

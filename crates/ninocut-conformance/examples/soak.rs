@@ -180,6 +180,7 @@ fn main() {
         width: args.width,
         height: args.height,
         backend: Backend::Cpu,
+        motion_blur: None,
     };
     let expected = renderer
         .render(&scenes[0].1, &assets, 0, rate, options)

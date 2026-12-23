@@ -1,6 +1,6 @@
 ---
 name: ninocut-rendering
-description: Render NinoCut projects to PNG/JPEG/MP4/WebM/GIF/WebP/MOV/OGV/IVF/HEVC with the correct backend, codec limits, dry-run planning, quality/bitrate/encoding/audio-effect-plugin controls, v3 custom-sized effect plugin output/bounds, strict warnings, linear normalization and dynamic mastering, all-format split workers, animated image assets, full 2D GPU parity including node plugin effects via bounded scratch readback/upload with region-sized dirty rendering, 3D GPU visibility counters, Linux lavapipe/Windows WARP CI, font/user-font environment, bounded-effect/partial-region performance guidance, frame cache, and resource limiter behavior.
+description: Render NinoCut projects to PNG/JPEG/MP4/WebM/GIF/WebP/MOV/OGV/IVF/HEVC with the correct backend, codec limits, dry-run planning, native temporal motion blur flags/scene settings/per-node opt-out, quality/bitrate/encoding/audio-effect-plugin controls, v3 custom-sized effect plugin output/bounds, strict warnings, linear normalization and dynamic mastering, all-format split workers, animated image assets, full 2D GPU parity including node plugin effects via bounded scratch readback/upload with region-sized dirty rendering, 3D GPU visibility counters, Linux lavapipe/Windows WARP CI, font/user-font environment, bounded-effect/partial-region performance guidance, frame cache, and resource limiter behavior.
 ---
 
 # NinoCut Rendering
@@ -62,6 +62,9 @@ ninocut render start --session-id <ID> --output frame.png --frame 0 --split 2 --
 $env:NINOCUT_GPU_DEVICES="NVIDIA RTX 5060 Ti,NVIDIA RTX 4090"
 ninocut render start --session-id <ID> --output out.mp4 --frames 0:300 --split 2 --backend gpu --json
 
+# native temporal motion blur (shutter 180 deg, 8 subframes; CLI > scene > default)
+ninocut render start --session-id <ID> --output blurred.mp4 --frames 0:60 --fps 30 --motion-blur --shutter-angle 180 --motion-blur-samples 8 --backend cpu --json
+
 ninocut capture --session-id <ID> --project scene.json --frame 0 --output .\frames --backend cpu --json
 ninocut inspect --session-id <ID> --frame 0 --values --backend cpu --json
 ```
@@ -91,7 +94,8 @@ rationals; `--width`/`--height` override dimensions (one given keeps aspect).
 `RenderSummary` includes `format`, `video_codec`, and `audio_codec` alongside
 `output`, optional `clip`, `frames`, `width`, `height` (final output
 dimensions when a v3 custom-output effect plugin changes them), `fps`
-(rational string), `backend`, `warnings`, optional split metadata
+(rational string), `backend`, `motion_blur` (`enabled`, `active`,
+`shutter_angle_degrees`, `samples`, `subframes_per_frame`), `warnings`, optional split metadata
 (`split_jobs`, `split_chunks`, `split_workers`, `split_devices`), optional
 `limiter`, `encoding`, and optional `audio` (audio source/analysis/normalization; with an
 audio effect plugin, `audio.plugin` = `{plugin_id, frames, channels,
@@ -124,7 +128,10 @@ reports additive `plugin_fuel` bounded per-call budget estimates: `post_effect`
 WAV `interleaved_samples` -> `estimated_per_call_fuel`,
 `fuel_per_audio_sample`; null for timeline audio mixed at render time), and
 `node_effects` (static `node_world_bounds` + padding estimates; null/`unknown`
-for animated scenes, precomp-scoped nodes, or non-visible bounds). Estimates
+for animated scenes, precomp-scoped nodes, or non-visible bounds). It also
+validates motion blur flag bounds and reports effective `motion_blur`
+(`enabled`, `active`, `shutter_angle_degrees`, `samples`,
+`subframes_per_frame`). Estimates
 are caps, not predicted `fuel_used`; fuel exhaustion is only detected at
 render/capture/inspect/export time unless an explicit bounded override (v3
 `effect.fuel_limit` or `--effect-fuel-limit U64`, 10000..=16000000000) changes
@@ -230,19 +237,55 @@ unsupported format/flag/audio combinations without trial and error.
 - Not native browser parity: HTML CSS transforms/animations are documented
   subsets; embedded JavaScript was removed; 3D Mesh3D composites as an image
   layer; see `html-scenes` and `3d-scenes` skills for limits and warnings.
-- **2D motion blur/shutter is not implemented:** there is no per-layer
-  shutter, temporal supersampling, or subframe accumulation; animated 2D nodes
-  are sampled at discrete frames. Fast motion smear must be approximated
-  manually (duplicate ghost layers at bracketing offsets/scales with
-  decreasing opacity, pre-blurred trail layers, or gradient/opacity flashes).
-  There is likewise no 2D shape/text warp or path-command morphing; use
-  stepped shape swaps/crossfades or an installed distortion plugin if
-  available (FX plugin issues belong to the dedicated
+- **Native motion blur/shutter v1 (M38):** opt-in scene `motion_blur`
+  (`enabled`, `shutter_angle_degrees` 0..=360, `samples` 1..=32; defaults
+  disabled/180/8) or CLI `--motion-blur`/`--no-motion-blur`,
+  `--shutter-angle`, `--motion-blur-samples` on render start/capture/inspect
+  (CLI > scene > default). Active settings render N subframes at exact rational
+  centered shutter times across the open interval, evaluate the full scene
+  pipeline, average linear premultiplied RGBA frames deterministically, then
+  sRGB-encode. Disabled, shutter 0, or samples 1 bypasses extra renders and
+  matches single-frame output byte-identically. Per-node `motion_blur: false`
+  holds that node's own animation at frame-center time while children/animated
+  parents still move; `true`/omitted inherits. Scene motion blur is part of
+  scene hashes/checkpoints; active cache keys include shutter bits and sample
+  count; dirty renders fall back to full blurred frames with
+  `partial_render_fallback`; `--split` forwards the flags. Limits: no
+  per-pixel motion vectors, no isolated per-layer pixel motion blur, no
+  timeline/video source resampling across subframes (those frames hold at the
+  integer playhead), stateful node plugin effects run once per subframe, cost
+  up to 32 full renders per output frame; approximate per-layer-only smear
+  with duplicate ghost layers at bracketing offsets/scales with decreasing
+  opacity or pre-blurred trail layers. There is likewise no 2D shape/text warp
+  or path-command morphing; use stepped shape swaps/crossfades or an installed
+  distortion plugin if available (FX plugin issues belong to the dedicated
   `theMikudev/NinoCut-MainFX` repository). Gradient stop/color/angle
   animation is supported only through generic ADR 0013 channels on native
   gradient materials (no typed gradient path; fixed stop count/kind/radial
   center/shape; positions clamp 0..1), or stack gradient layers and animate
   `opacity`.
+
+## Native motion blur (M38 v1)
+
+Scene JSON (optional, omitted when absent; legacy scenes hash identically):
+`"motion_blur": {"enabled": true, "shutter_angle_degrees": 180.0, "samples": 8}`
+on the scene, plus optional per-node `"motion_blur": false` to hold that node's
+sampled transform/opacity/effects/mask/generic/plugin-param animation at
+frame-center time. CLI flags on `render start`, `capture`, `inspect`:
+`--motion-blur` / `--no-motion-blur` (conflict), `--shutter-angle DEGREES`
+(finite 0..=360), `--motion-blur-samples N` (integer 1..=32); out-of-range
+values fail typed `invalid_argument`. Precedence: CLI > scene > default.
+
+Timing/accumulation: for frame k, rate num/den, shutter theta (rational
+microdegrees) and N samples, subframe i uses exact rational time
+`k*den/num + ((i+0.5)/N - 0.5)*(theta/360)*(den/num)`; endpoints excluded,
+frame 0 may use negative times and the last frame may exceed the timeline end
+(no clamping). Each subframe builds/renderers the existing display list
+(animations, precomps, effects, masks, HTML, 3D, images, plugin effects) into
+a linear premultiplied float frame; equal-weight samples are summed in order,
+divided by N, unpremultiplied, and sRGB-encoded. Report `motion_blur` =
+`{enabled, active, shutter_angle_degrees, samples, subframes_per_frame}` in
+render/capture/inspect/dry-run output.
 
 ## Quality, bitrate, encoding, warnings, and audio
 
@@ -252,7 +295,10 @@ unsupported format/flag/audio combinations without trial and error.
 | `--video-quality 1..=100` | Overrides native H.264 quality (higher = better/larger; QP = 51 - floor(quality*50/100), e.g. 85->9, 60->21, 40->31, 100->1) and JPEG quality for `.jpg`/`.jpeg` output (used directly; otherwise resolved encoding default/preset applies, default 85) |
 | `--audio-bitrate <KBPS>` | Overrides AAC bitrate; valid range 16..=192 kbps (`invalid_argument` outside range) |
 | `--encoding-preset web|balanced|high` | Exact preset mapping `(video quality, AAC kbps)`: `web` = (55, 96), `balanced` = (70, 128), `high` = (85, 168). Explicit `--video-quality`/`--audio-bitrate` override the corresponding preset value. |
-| `--dry-run` | Validate and return plan with `dry_run: true` and `warnings` (empty for a valid plan; invalid combinations fail typed); no writes, no output directories; validates mastering/normalize flags, effect plugin/params/preset/inputs, and reports planned/source `width`/`height` (custom plugin output dimensions apply at render) plus additive `plugin_fuel` bounded per-call estimates |
+| `--dry-run` | Validate and return plan with `dry_run: true` and `warnings` (empty for a valid plan; invalid combinations fail typed); no writes, no output directories; validates mastering/normalize flags, effect plugin/params/preset/inputs, and motion blur flag bounds; reports planned/source `width`/`height` (custom plugin output dimensions apply at render), effective `motion_blur` settings, and additive `plugin_fuel` bounded per-call estimates |
+| `--motion-blur` / `--no-motion-blur` | Enable/disable native temporal motion blur (CLI > scene `motion_blur.enabled` > default false; flags conflict) |
+| `--shutter-angle DEGREES` | Shutter openness override 0..=360 degrees (default scene 180; 0 bypasses blur; invalid typed `invalid_argument`) |
+| `--motion-blur-samples N` | Subframe sample count override 1..=32 (default scene 8; 1 bypasses blur; invalid typed `invalid_argument`) |
 | `--effect-fuel-limit U64` | Explicit bounded per-call plugin fuel ceiling override (10000..=16000000000; precedence CLI > manifest `effect.fuel_limit` > default 2,000,000,000; below the 200,000,000 base lowers the base too; invalid values typed `invalid_argument`; forwarded to split capture workers) |
 | `--strict-warnings` / `--fail-on-warning` | Any render warning fails with a non-zero typed error carrying the warnings; incomplete output is removed/never published |
 | `--normalize-audio` | Deterministic linear LUFS-targeted scalar gain + fixed -1 dBFS peak ceiling before audio encode (MP4 AAC or WebM Opus; rejected for PNG/JPEG/WebP/GIF). Without `--mastering`, unchanged legacy path. |
@@ -374,7 +420,7 @@ Render warning codes:
 | `unsupported_effect_on_group` | Native effects on group or materialized HTML-with-children not rendered; apply effects to leaf nodes. |
 | `degenerate_shape`, `invalid_stroke`, `no_fill` | Zero/negative content size not drawn; non-finite/negative stroke width skipped; path/shape has no fill or stroke material. |
 | `gpu_cpu_fallback` | GPU backend returned explicit `RenderError::Gpu` (adapter/data limit, >64 masks on one layer, texture/validation error); CPU reference rendered instead and `backend` reports `cpu`. |
-| `partial_render_fallback` | `render_dirty` could not use region rendering (invalid/non-finite dirty rect, mismatched previous frame, unsupported region) and rendered the full frame instead. |
+| `partial_render_fallback` | `render_dirty` could not use region rendering (invalid/non-finite dirty rect, mismatched previous frame, unsupported region, or active motion blur requiring full-frame temporal accumulation) and rendered the full frame instead. |
 | `gpu_3d_unavailable`, `gpu_3d_fallback`, `3d_render_error`, `3d_camera_error` | 3D GPU renderer unavailable/failed (CPU 3D used); 3D render failed or no usable camera; node not painted. |
 | `invalid_index`, `degenerate_triangle`, `missing_uv_set`, `missing_normal_uv_set`, `missing_skin_attributes`, `incomplete_primitive_data`, `unsupported_primitive_mode`, `texture_unavailable`, `texture_decode_failed`, `invalid_material_value`, `unsupported_texture_uv_set`, `invalid_light`, `light_budget_exceeded` | 3D renderer diagnostics forwarded from CPU/GPU 3D: invalid indices, degenerate triangles, missing UV/skin attributes, incomplete primitives, skipped primitive modes, missing/undecodable textures, invalid material/light values, texture maps using a non-base UV set sampled with the base UV set, light budget exceeded. |
 | `html_compile_error`, `html_empty_box`, `html_clip_approximated`, `html_overflow`, `html_blur_clamped`, `html_text_shadow_error`, `html_text_error`, `html_border`, `html_box_shadow_inset` | HTML/CSS subset warnings: compile failure, non-positive box, rotated overflow clipping approximation, overflow clipping to node box, clamped text/box shadow blur, text-shadow/text rasterization failure, borders painted only when all four sides share a solid style/width/color, inset box-shadow not painted. |
@@ -407,7 +453,9 @@ still PNG/JPEG/WebP). Requirements/behavior:
   `.webp` always have one frame, so `--split N` (N >= 2) fails with a typed
   frame-count/frame-range error and no partial output.
 - Workers honor `--quality preview|draft` scaling (no need to manually size
-  around native scene size) and `--width`/`--height`.
+  around native scene size), `--width`/`--height`, and motion blur override
+  flags (`--motion-blur`/`--no-motion-blur`, `--shutter-angle`,
+  `--motion-blur-samples`) so split output matches single-process accumulation.
 - Strict warnings from all workers are aggregated; any warning fails before
   the output is published; failures leave no partial output.
 - Each worker is a full render process with its own in-memory frame cache and
@@ -454,6 +502,7 @@ WARP and Linux Mesa lavapipe (`NINOCUT_REQUIRE_GPU=1` + required smoke tests).
 | --- | --- | --- |
 | Small layer blur/glow/shadow/color adjust | Verified in code/tests (bounded region, byte-identical parity) | Cost tracks content bounds + reach, not full frame; still a pass per effect layer |
 | GPU with gradients/masks/track mattes/paths/effects/blends | Verified renderer behavior | Full 2D support including native track matte coverage (`fs_matte`), node plugin effects (bounded scratch readback/upload, `backend` stays `gpu`) without `gpu_cpu_fallback`; use `--backend cpu` for byte-reference claims |
+| Native temporal motion blur (M38 v1) | Verified deterministic linear premultiplied subframe accumulation on CPU/GPU within existing tolerance, scene default/bypass byte-identity, per-node opt-out, cache invalidation, dirty fallback, split parity | CLI > scene > default (disabled/180/8); samples 1/disabled/shutter 0 bypasses extra renders; up to N full renders per frame; no per-pixel motion vectors, no isolated per-layer accumulation, no shape/text warp, timeline/video source frames held at integer playhead; stateful node plugins run once per subframe |
 | Per-node WASM plugin effects | Verified host application on bounded node scratch region with padding; CPU/GPU paths share conversion helpers; GPU region render matches full GPU crop exactly | Keyframed params via `plugin_effect.<index>.<param>` generic scalar/bool/color/vec2/vec3/vec4 channels; state cached per node/effect across sequential frames (`--split` fresh per chunk). Fuel per invocation is `min(max_fuel, 200,000,000 + region_width * region_height * 1024)` (default `max_fuel` 2,000,000,000; override via v3 `effect.fuel_limit` or `--effect-fuel-limit`, CLI > manifest > default); the region is content bounds + `--padding` at that frame, so animated scale and padding change it. `render start --dry-run --json` reports `plugin_fuel.node_effects` static estimates (null/`unknown` for animated scenes, precomp-scoped nodes, or non-visible bounds); exhaustion fails render as `invalid_argument` (exit 2, host `plugin.fuel_exhausted`). Reduce padding/scale/kernel cost or use built-in blur; MainFX plugin fuel/efficiency issues go to `theMikudev/NinoCut-MainFX` |
 | Partial dirty-region re-render | Verified CPU region parity; 2D GPU region-sized resources/readback with bounded effect scratch | CPU/GPU byte-identical if dirty covers effect reach; GPU avoids full-frame work except nested full-target effect scratch |
 | 28 small glow layers | Guidance (no timing benchmark claimed here) | Replace decorative glows with radial gradient ellipses + `--blend-mode add`; reserve real glow for hero elements; merge layers; use `--split` with sufficient RAM/CPU |

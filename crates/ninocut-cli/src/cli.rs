@@ -10,12 +10,34 @@
 
 use std::path::PathBuf;
 
-use clap::{ArgGroup, Parser, Subcommand};
+use clap::{ArgGroup, Args, Parser, Subcommand};
 
 use crate::editor_cli::{
     AnimationCommand, AssetCommand, NodeCommand, PrecompCommand, ProjectArg, ProjectEditArgs,
     TimelineCommand,
 };
+
+/// Native temporal motion blur overrides shared by render start, capture, and inspect.
+///
+/// Precedence is CLI > scene `motion_blur` > defaults (disabled, 180 degrees, 8 samples).
+#[derive(Debug, Clone, Copy, Default, Args)]
+pub struct MotionBlurArgs {
+    /// Enable native temporal motion blur (overrides scene motion_blur.enabled).
+    #[arg(long = "motion-blur", conflicts_with = "no_motion_blur")]
+    pub motion_blur: bool,
+
+    /// Disable native motion blur even when the scene enables it (overrides scene motion_blur.enabled).
+    #[arg(long = "no-motion-blur", conflicts_with = "motion_blur")]
+    pub no_motion_blur: bool,
+
+    /// Shutter openness in degrees 0..=360 (0 bypasses blur; default scene value 180).
+    #[arg(long, value_name = "DEGREES")]
+    pub shutter_angle: Option<f32>,
+
+    /// Temporal subframe samples per output frame 1..=32 (1 bypasses blur; default scene value 8).
+    #[arg(long, value_name = "N")]
+    pub motion_blur_samples: Option<u32>,
+}
 
 /// NinoCut - headless AI video editor.
 #[derive(Debug, Parser)]
@@ -193,6 +215,9 @@ pub enum Command {
         #[arg(long, default_value = "auto", value_name = "BACKEND")]
         backend: String,
 
+        #[command(flatten)]
+        motion_blur: MotionBlurArgs,
+
         /// Output width override in pixels.
         #[arg(long, value_name = "PIXELS")]
         width: Option<u32>,
@@ -245,6 +270,9 @@ pub enum Command {
         /// Rendering backend: auto, cpu, or gpu.
         #[arg(long, default_value = "auto", value_name = "BACKEND")]
         backend: String,
+
+        #[command(flatten)]
+        motion_blur: MotionBlurArgs,
 
         /// Include sampled animation values per node/channel at the inspected frame (requires --frame).
         #[arg(long, requires = "frame", conflicts_with = "timeline")]
@@ -1742,6 +1770,9 @@ pub enum RenderCommand {
         /// Rendering backend: auto, cpu, or gpu.
         #[arg(long, default_value = "auto", value_name = "BACKEND")]
         backend: String,
+
+        #[command(flatten)]
+        motion_blur: MotionBlurArgs,
 
         /// Render the range in N parallel worker processes, merge frames in order, and encode the target format.
         #[arg(long, visible_alias = "split-jobs", value_name = "JOBS")]

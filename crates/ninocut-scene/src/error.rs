@@ -22,6 +22,9 @@ pub enum SceneError {
         context: &'static str,
         reason: &'static str,
     },
+    InvalidMotionBlur {
+        reason: String,
+    },
     NodeIdMismatch {
         key: NodeId,
         node: NodeId,
@@ -139,6 +142,7 @@ impl SceneError {
             Self::InvalidSchema { .. } => "invalid_schema",
             Self::InvalidDimension { .. } => "invalid_dimension",
             Self::InvalidColor { .. } => "invalid_color",
+            Self::InvalidMotionBlur { .. } => "invalid_motion_blur",
             Self::NodeIdMismatch { .. } => "node_id_mismatch",
             Self::InvalidNode { .. } => "invalid_node",
             Self::MissingNode { .. } => "missing_node",
@@ -186,6 +190,9 @@ impl fmt::Display for SceneError {
             }
             Self::InvalidColor { context, reason } => {
                 write!(formatter, "invalid color for {context}: {reason}")
+            }
+            Self::InvalidMotionBlur { reason } => {
+                write!(formatter, "invalid motion blur settings: {reason}")
             }
             Self::NodeIdMismatch { key, node } => write!(
                 formatter,
