@@ -129,7 +129,8 @@ ninocut status --json
 - Every capability entry (generated from clap) includes canonical path
   (`command`), summary, `implemented`, `requires_session`, `mutating`,
   optional `mutating_flags` (only on conditionally mutating commands such as
-  `project.doctor`, whose `--apply-safe` flag is the sole mutating flag), and
+  `project.doctor`, whose `--apply-safe` flag is the sole mutating flag, and
+  `project.template.vary`, whose `--out-dir` flag is the sole mutating flag), and
   `flags` metadata for every argument: `name`, `long`, `short`, `value_name`,
   `takes_value`, `required`, `positional`, `global`, `default`,
   `possible_values`, `help`, and `aliases` (including visible and hidden
@@ -1822,6 +1823,70 @@ linear `{r,g,b,a}`):
   original bytes on verification/notify failure while preserving external
   edits; stale revisions fail `invalid_state` `stale_revision`. The template
   manifest is never modified by any command.
+- `project template vary --axis SLOT [--axis SLOT ...] [--count N] [--seed S] [--out-dir DIR] [--max-variants N] [--dry-run] [--project FILE]`
+  - deterministic in-memory generation and validation of slot-axis variations
+  (`project.template.vary`, session-required, capability `mutating: true`,
+  `mutating_flags: ["out-dir"]`). Requires a valid template; the master
+  project, template manifest, and session watcher are never modified or
+  notified. Axes are repeatable slot names in CLI order; duplicate, unknown,
+  non-variable, locked, or fewer-than-2-choice axes fail typed
+  `invalid_argument` with `error.context.axis` and kinds
+  `template_variation_axis_duplicate`, `template_variation_axis_unknown`,
+  `template_variation_axis_not_variable`, `template_variation_axis_locked`, or
+  `template_variation_axis_choices`. Choices are declared `enum`/`one_of`
+  values in declaration order, else `[true,false]` for boolean slots. Bounds:
+  at most 8 axes, 64 choices/axis, and 1024 total combinations;
+  `--max-variants` is 1..=256 (default 256), `--count` defaults to
+  `min(total_combinations, max_variants)`, and explicit counts must satisfy
+  1..=min(total_combinations, max_variants). Invalid bounds/counts fail
+  `invalid_argument` with `error.context.kind="template_variation_limit"` and
+  `limit` (`axes`, `choices`, `combinations`, `max-variants`, `count`).
+  Enumeration is the stable lexicographic Cartesian product in axis order with
+  the last axis varying fastest; seed defaults to 0 and drives splitmix64
+  (`state.wrapping_add(0x9e3779b97f4a7c15)`, then
+  `z=(z^(z>>30)).wrapping_mul(0xbf58476d1ce4e5b9)`,
+  `z=(z^(z>>27)).wrapping_mul(0x94d049bb133111eb)`, `z^(z>>31)`) with
+  Fisher-Yates from the last index down to 1 (`j = next_u64() % (i+1)`); the
+  first `count` shuffled combination indices are taken. Same inputs produce
+  identical variants, order, and hashes with no duplicates, wall-clock time,
+  or unseeded randomness. Each variant is staged/validated in memory with the
+  same apply logic and reported with zero-based `index`, `id`
+  (`variant-0001`), `values` (axis raw values usable directly by `template
+  apply`), `valid` (invalid variants are kept with `valid:false`),
+  `errors` (array of typed error objects), `changed`, `changes`,
+  `changed_nodes`, `resolved_values`, `unset_slots`, `visibility`,
+  `text_layout`, `warnings` count, `warnings_truncated`, `diagnostics`, and
+  `revision`/`scene_hash`/`nodes` plus matching `after` (`revision` is the
+  apply dry-run projected canonical revision; unchanged variants retain the
+  before revision). Command payload uses schema `ninocut.project.template/v1`
+  and includes `valid:true` (template valid), `all_valid`, `dry_run`, `out_dir`,
+  `manifest_path`, `written`, `seed`, `axis_count`, `axes` (`slot`, `type`,
+  `choice_source`, `choices`, `choice_count`, `required`, `target`),
+  `total_combinations`, `max_variants`, `count`, `selection`, `summary`
+  (`count`, `total_combinations`, `valid`, `invalid`), `variants`, `source`,
+  `template_revision`, `variation_schema`, and `limits`.
+  `--out-dir DIR` must be session-contained and is preflighted even for
+  `--dry-run`: symlinks (path components, output directory, ancestors, or
+  targets), outside/escape paths, non-directory/unsafe paths, and collisions
+  with the project/template files or their directories are rejected
+  (`invalid_state`/`invalid_argument`, `error.context.kind`
+  `template_variations_unsafe_path` or `template_variations_invalid_output`).
+  Without `--dry-run`, writes deterministic pretty JSON with trailing newline:
+  per-variant `variant-0001.json` values objects plus `variants.json` manifest
+  (`schema: "ninocut.template.variations/v1"`, `template_schema`,
+  `template_path`, `template_revision`, `template_size_bytes`, `template_id`,
+  `template_name`, `project`/`project_revision`/`project_scene_hash`/
+  `project_nodes`, `source`, `axes`, `seed`, `axis_count`,
+  `total_combinations`, `max_variants`, `count`, `valid` (all variants valid),
+  `selection`, `summary`, `variants`, `limits`; no timestamps). Variants in
+  manifest/report include `values_file` and `values_revision` when `--out-dir`
+  is supplied. Writes use a unique `create_new` temporary file, atomic rename,
+  and byte readback; only its own target files are overwritten and unrelated
+  files/directories remain untouched. `--dry-run` never creates directories or
+  writes files even with `--out-dir`. Honest v1 limits: generation/validation
+  and optional values/manifest output only; no automatic batch rendering,
+  preview, variant filtering/ranking beyond per-variant `valid`/`errors`, or
+  applying variants to the master project.
 - Template manifest details (`.ninocut/template.json`, schema
   `ninocut.template/v1`): closed root with required `schema` and optional
   bounded `id` (<=128 chars), `name` (<=128), `description` (<=1024), `slots`

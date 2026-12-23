@@ -882,6 +882,7 @@ fn capabilities() -> Vec<Capability> {
         "project.template.validate",
         "project.template.show",
         "project.template.apply",
+        "project.template.vary",
         "workflow.validate",
         "workflow.run",
         "workflow.status",
@@ -1011,6 +1012,8 @@ fn capabilities() -> Vec<Capability> {
             }
             let mutating_flags = if path == "project.doctor" {
                 vec!["apply-safe".to_owned()]
+            } else if path == "project.template.vary" {
+                vec!["out-dir".to_owned()]
             } else {
                 Vec::new()
             };

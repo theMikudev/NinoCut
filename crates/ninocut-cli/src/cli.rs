@@ -1662,6 +1662,36 @@ pub enum ProjectTemplateCommand {
         #[command(flatten)]
         project: ProjectArg,
     },
+
+    /// Generate deterministic slot-axis variations, validate each variant in memory, and optionally write per-variant values files plus a manifest.
+    Vary {
+        /// Variable slot name to vary (repeatable; axis order follows flag order; choices are declared enum/one_of values in order, or [true,false] for boolean slots without enum).
+        #[arg(long = "axis", value_name = "SLOT", action = clap::ArgAction::Append, required = true)]
+        axis: Vec<String>,
+
+        /// Number of variants to generate (default: all combinations, capped by --max-variants).
+        #[arg(long, value_name = "N")]
+        count: Option<usize>,
+
+        /// Deterministic shuffle seed (splitmix64; default 0).
+        #[arg(long, value_name = "S", default_value_t = 0)]
+        seed: u64,
+
+        /// Session-contained output directory for variant-0001.json values files and variants.json manifest (created only when not --dry-run).
+        #[arg(long = "out-dir", value_name = "DIR")]
+        out_dir: Option<PathBuf>,
+
+        /// Maximum number of generated variants (1..=256; default 256).
+        #[arg(long = "max-variants", value_name = "N", default_value_t = 256)]
+        max_variants: usize,
+
+        /// Validate and report variants without creating directories or writing any files, even with --out-dir.
+        #[arg(long)]
+        dry_run: bool,
+
+        #[command(flatten)]
+        project: ProjectArg,
+    },
 }
 
 impl ProjectTemplateCommand {
@@ -1670,6 +1700,7 @@ impl ProjectTemplateCommand {
             Self::Validate { .. } => "project.template.validate",
             Self::Show { .. } => "project.template.show",
             Self::Apply { .. } => "project.template.apply",
+            Self::Vary { .. } => "project.template.vary",
         }
     }
 }

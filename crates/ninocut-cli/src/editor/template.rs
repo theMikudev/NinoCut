@@ -9,8 +9,8 @@
 //! checks. The template manifest itself is read-only for every command.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
 
 use ninocut_core::{AssetId, Color, ErrorCode, ErrorInfo, NodeId, Vec2, Vec3};
 use ninocut_engine::{Project, SceneRenderer};
@@ -52,6 +52,12 @@ pub(crate) const MAX_SLOT_ENUM_VALUES: usize = 64;
 pub(crate) const MAX_TEMPLATE_ISSUES: usize = 32;
 const MAX_APPLY_WARNINGS: usize = 64;
 const MAX_TEXT_LAYOUT_WARNINGS_PER_NODE: usize = 16;
+const MAX_VARIATION_AXES: usize = 8;
+const MAX_VARIATION_CHOICES: usize = 64;
+const MAX_VARIATION_COMBINATIONS: usize = 1024;
+const MAX_VARIATION_VARIANTS: usize = 256;
+const VARIATION_MANIFEST_FILE: &str = "variants.json";
+const VARIATION_RESULT_SCHEMA: &str = "ninocut.template.variations/v1";
 
 const IMAGE_ASSET_EXTENSIONS: &[&str] = &[
     "png", "gif", "webp", "jpg", "jpeg", "bmp", "dds", "ktx2", "tga", "ico", "cur", "xbm", "xpm",
@@ -3259,6 +3265,10 @@ pub(crate) fn limits_value() -> Value {
         "max_slot_name_chars": MAX_SLOT_NAME_CHARS,
         "max_slot_text_chars": MAX_SLOT_TEXT_CHARS,
         "max_slot_enum_values": MAX_SLOT_ENUM_VALUES,
+        "max_variation_axes": MAX_VARIATION_AXES,
+        "max_variation_choices": MAX_VARIATION_CHOICES,
+        "max_variation_combinations": MAX_VARIATION_COMBINATIONS,
+        "max_variation_variants": MAX_VARIATION_VARIANTS,
         "max_locked_entries": MAX_TEMPLATE_LOCK_ENTRIES,
         "max_locked_properties_per_node": MAX_LOCKED_PROPERTIES_PER_NODE,
         "max_template_id_chars": MAX_TEMPLATE_ID_CHARS,
@@ -3278,7 +3288,8 @@ pub(crate) fn limits_value() -> Value {
         "locks": r#"Locked node IDs block node update/delete/reparent/reorder/duplicate/import and template targets; per-node locked properties block updates to those canonical properties (vector components share the parent property; all corner radii share corner_radius). Enforced by project template apply, project patch apply (node.update/create/delete/reparent), and direct node create/update/delete/duplicate/reparent/reorder/import. Other low-level commands (node effect/mask/plugin-effect, animation, precomp, timeline, asset, project update, doctor --apply-safe) are not intercepted and may bypass locks."#,
         "text_fit": r#"After changed text/font/box slots apply, unanimated text layout is measured with the CPU font path and reported as text_layout entries and warning diagnostics (text_overflow, text_missing_font, text_missing_glyph, hidden_node_change); overflow is a diagnostic warning, never an automatic resize or rejection. Horizontal glyph overhang beyond a fixed box width may not be reported by the underlying layout."#,
         "atomicity": r#"Apply loads the project once, validates all values and the resulting project, rejects stale revisions immediately before save, writes atomically, verifies exact saved bytes, sends one watcher notification, and rolls back exact original bytes if verification/notify fails. Dry-run and no-op apply (changed:false) do not write or notify."#,
-        "revision": r#"SHA-256 hex of project.json raw bytes re-checked before save; no OS file lock (a concurrent writer between the final check and atomic rename is outside the guarantee)."#
+        "revision": r#"SHA-256 hex of project.json raw bytes re-checked before save; no OS file lock (a concurrent writer between the final check and atomic rename is outside the guarantee)."#,
+        "variations": r#"project template vary generates deterministic seeded slot-axis combinations, validates each variant in memory with the same apply rules, and optionally writes per-variant apply-compatible values JSON files plus variants.json. v1 does generation/validation/manifest output only: it does not automatically batch render, preview, apply variants, or modify the master project/session/watcher."#
     })
 }
 
@@ -4155,70 +4166,32 @@ fn stale_revision_error(expected: &str, actual: &str, message: &str) -> ErrorInf
     .with_context("actual", actual)
 }
 
-pub fn apply(
-    values_file: PathBuf,
-    dry_run: bool,
-    project_arg: ProjectArg,
+struct StagedTemplate {
+    project: Project,
+    changes: Vec<Value>,
+    changed_nodes: Vec<String>,
+    resolved_values: Vec<Value>,
+    unset_slots: Vec<String>,
+    visibility: Vec<Value>,
+    text_layout: Vec<Value>,
+    warnings: WarningCollector,
+    changed: bool,
+    after_scene_hash: String,
+}
+
+/// Resolve slot values, apply all bound node edits to an in-memory project
+/// clone, validate it, and compute changes/visibility/text-layout/warning
+/// diagnostics exactly like `project template apply`, without touching disk
+/// or notifying the session watcher.
+fn stage_template_values(
+    project: &Project,
+    definition: &TemplateDefinition,
+    values: &BTreeMap<String, Value>,
+    before_scene_hash: &str,
     session_id: Option<&str>,
-    output: Output,
-) -> Result<(), ErrorInfo> {
-    let session = crate::session_required(session_id)?;
-    let project_file = crate::resolve_project_path(project_arg.project, session_id)?;
-    let project_raw = read_project_json_string(&project_file)?;
-    let mut project = Project::from_json(&project_raw).map_err(engine_error)?;
-    let before_revision = sha256_hex(project_raw.as_bytes());
-    let before_scene_hash = project.scene.content_hash_hex().map_err(scene_error)?;
-    let before_node_count = project.scene.node_count();
-    let state = load_template_state(&project_file, &project);
-    if !state.present {
-        return Err(missing_template_error(&state.path, &project_file));
-    }
-    let values_raw = read_values_file(&values_file, session_id)?;
-    let values_value: Value = serde_json::from_str(&values_raw).map_err(|error| {
-        ErrorInfo::new(
-            ErrorCode::InvalidArgument,
-            format!("invalid template values JSON: {error}"),
-        )
-        .with_context("kind", "template_values_invalid_json")
-        .with_context("path", values_file.display().to_string())
-    })?;
-    let Some(values_object) = values_value.as_object() else {
-        return Err(ErrorInfo::new(
-            ErrorCode::InvalidArgument,
-            format!(
-                "template values must be a JSON object mapping slot names to values, got {}",
-                json_type_name(&values_value)
-            ),
-        )
-        .with_context("kind", "template_values_invalid_format")
-        .with_context("path", values_file.display().to_string()));
-    };
-    let mut values: BTreeMap<String, Value> = BTreeMap::new();
-    for (key, value) in values_object {
-        values.insert(key.clone(), value.clone());
-    }
-    if let Some(definition) = state.definition.as_ref() {
-        let locks = TemplateLocks::from_definition(definition);
-        for (slot_name, slot) in &definition.slots {
-            if !values.contains_key(slot_name) {
-                continue;
-            }
-            if let Some((property, reason)) = locks.locked_target_reason(slot) {
-                return Err(locked_mutation_error(
-                    "project.template.apply",
-                    &slot.target.node,
-                    property.as_deref(),
-                    format!("slot `{slot_name}` attempts to modify a locked target: {reason}"),
-                ));
-            }
-        }
-    }
-    let definition = ensure_valid_definition(&state, &project_file)?;
-    for slot_name in values.keys() {
-        if !definition.slots.contains_key(slot_name) {
-            return Err(unknown_slot_error(slot_name));
-        }
-    }
+) -> Result<StagedTemplate, ErrorInfo> {
+    let original_project = Project::clone(project);
+    let mut project = Project::clone(project);
     let locks = TemplateLocks::from_definition(definition);
     let mut assignments: Vec<SlotAssignment> = Vec::new();
     let mut resolved_values_json: Vec<Value> = Vec::new();
@@ -4269,7 +4242,6 @@ pub fn apply(
             }
         }
     }
-    let original_project = project.clone();
     let mut by_node: BTreeMap<NodeId, Vec<SlotAssignment>> = BTreeMap::new();
     for assignment in assignments {
         by_node
@@ -4626,8 +4598,103 @@ pub fn apply(
     let after_scene_hash = if changed {
         project.scene.content_hash_hex().map_err(scene_error)?
     } else {
-        before_scene_hash.clone()
+        before_scene_hash.to_owned()
     };
+    Ok(StagedTemplate {
+        project,
+        changes,
+        changed_nodes,
+        resolved_values: resolved_values_json,
+        unset_slots,
+        visibility: visibility_entries,
+        text_layout: text_layout_entries,
+        warnings,
+        changed,
+        after_scene_hash,
+    })
+}
+
+pub fn apply(
+    values_file: PathBuf,
+    dry_run: bool,
+    project_arg: ProjectArg,
+    session_id: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let session = crate::session_required(session_id)?;
+    let project_file = crate::resolve_project_path(project_arg.project, session_id)?;
+    let project_raw = read_project_json_string(&project_file)?;
+    let project = Project::from_json(&project_raw).map_err(engine_error)?;
+    let before_revision = sha256_hex(project_raw.as_bytes());
+    let before_scene_hash = project.scene.content_hash_hex().map_err(scene_error)?;
+    let before_node_count = project.scene.node_count();
+    let state = load_template_state(&project_file, &project);
+    if !state.present {
+        return Err(missing_template_error(&state.path, &project_file));
+    }
+    let values_raw = read_values_file(&values_file, session_id)?;
+    let values_value: Value = serde_json::from_str(&values_raw).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid template values JSON: {error}"),
+        )
+        .with_context("kind", "template_values_invalid_json")
+        .with_context("path", values_file.display().to_string())
+    })?;
+    let Some(values_object) = values_value.as_object() else {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "template values must be a JSON object mapping slot names to values, got {}",
+                json_type_name(&values_value)
+            ),
+        )
+        .with_context("kind", "template_values_invalid_format")
+        .with_context("path", values_file.display().to_string()));
+    };
+    let mut values: BTreeMap<String, Value> = BTreeMap::new();
+    for (key, value) in values_object {
+        values.insert(key.clone(), value.clone());
+    }
+    if let Some(definition) = state.definition.as_ref() {
+        let locks = TemplateLocks::from_definition(definition);
+        for (slot_name, slot) in &definition.slots {
+            if !values.contains_key(slot_name) {
+                continue;
+            }
+            if let Some((property, reason)) = locks.locked_target_reason(slot) {
+                return Err(locked_mutation_error(
+                    "project.template.apply",
+                    &slot.target.node,
+                    property.as_deref(),
+                    format!("slot `{slot_name}` attempts to modify a locked target: {reason}"),
+                ));
+            }
+        }
+    }
+    let definition = ensure_valid_definition(&state, &project_file)?;
+    for slot_name in values.keys() {
+        if !definition.slots.contains_key(slot_name) {
+            return Err(unknown_slot_error(slot_name));
+        }
+    }
+    let staged = stage_template_values(
+        &project,
+        definition,
+        &values,
+        &before_scene_hash,
+        session_id,
+    )?;
+    let project = staged.project;
+    let changes = staged.changes;
+    let changed_nodes = staged.changed_nodes;
+    let resolved_values_json = staged.resolved_values;
+    let unset_slots = staged.unset_slots;
+    let visibility_entries = staged.visibility;
+    let text_layout_entries = staged.text_layout;
+    let warnings = staged.warnings;
+    let changed = staged.changed;
+    let after_scene_hash = staged.after_scene_hash;
     let projected_raw = if changed {
         let projected_json = project.to_json_pretty().map_err(engine_error)?;
         Some(format!("{projected_json}\n"))
@@ -4797,6 +4864,956 @@ pub fn apply(
     }
 }
 
+static VARIATION_TEMP_COUNTER: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+struct VariationAxis {
+    slot: String,
+    choices: Vec<Value>,
+}
+
+struct VariationOutDirPlan {
+    root: PathBuf,
+    manifest_path: PathBuf,
+    variant_paths: Vec<PathBuf>,
+}
+
+fn variation_error(kind: &str, message: impl Into<String>) -> ErrorInfo {
+    ErrorInfo::new(ErrorCode::InvalidArgument, message).with_context("kind", kind)
+}
+
+fn variation_axis_error(axis: &str, kind: &str, message: impl Into<String>) -> ErrorInfo {
+    variation_error(kind, message).with_context("axis", axis)
+}
+
+fn variation_limit_error(message: impl Into<String>, limit: &str) -> ErrorInfo {
+    variation_error("template_variation_limit", message).with_context("limit", limit)
+}
+
+fn variation_output_error(
+    kind: &str,
+    code: ErrorCode,
+    message: impl Into<String>,
+    path: &Path,
+) -> ErrorInfo {
+    ErrorInfo::new(code, message)
+        .with_context("kind", kind)
+        .with_context("path", path.display().to_string())
+}
+
+fn variation_selection_description() -> Value {
+    json!({
+        "algorithm": "splitmix64-fisher-yates",
+        "enumeration": "stable lexicographic Cartesian product in --axis order with the last axis varying fastest (index = (((choice0 * choices1) + choice1) * choices2) + ...)",
+        "rng": "splitmix64: state = state.wrapping_add(0x9e3779b97f4a7c15); z = state; z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9); z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb); return z ^ (z >> 31)",
+        "shuffle": "Fisher-Yates over combination indices: for i from total-1 down to 1, j = rng.next_u64() % (i + 1), swap(index[i], index[j])",
+        "take": "first count combination indices from the shuffled order",
+        "default_seed": 0
+    })
+}
+
+fn validate_variation_axis_names(
+    definition: &TemplateDefinition,
+    axis_names: &[String],
+    locks: &TemplateLocks,
+) -> Result<(), ErrorInfo> {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for name in axis_names {
+        if name.is_empty() {
+            return Err(variation_error(
+                "template_variation_axis_unknown",
+                "variation axis slot name must not be empty",
+            )
+            .with_context("axis", ""));
+        }
+        if !seen.insert(name.clone()) {
+            return Err(variation_axis_error(
+                name,
+                "template_variation_axis_duplicate",
+                format!("duplicate variation axis {name}; each slot may be used as an axis at most once"),
+            ));
+        }
+        let Some(slot) = definition.slots.get(name) else {
+            return Err(variation_axis_error(
+                name,
+                "template_variation_axis_unknown",
+                format!("unknown variation axis {name}: the project template has no slot named {name}"),
+            ));
+        };
+        if let Some((property, reason)) = locks.locked_target_reason(slot) {
+            let target = property
+                .as_deref()
+                .map(|property| format!("locked property {property}"))
+                .unwrap_or_else(|| "locked node".to_owned());
+            return Err(variation_axis_error(
+                name,
+                "template_variation_axis_locked",
+                format!("variation axis {name} targets a {target}: {reason}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn build_variation_axes(
+    definition: &TemplateDefinition,
+    axis_names: &[String],
+) -> Result<Vec<VariationAxis>, ErrorInfo> {
+    let mut axes = Vec::with_capacity(axis_names.len());
+    for name in axis_names {
+        let Some(slot) = definition.slots.get(name) else {
+            return Err(variation_axis_error(
+                name,
+                "template_variation_axis_unknown",
+                format!("unknown variation axis {name}: the project template has no slot named {name}"),
+            ));
+        };
+        let choices = if let Some(raw) = &slot.enum_raw {
+            raw.clone()
+        } else if slot.slot_type == SlotType::Boolean {
+            vec![json!(true), json!(false)]
+        } else {
+            return Err(variation_axis_error(
+                name,
+                "template_variation_axis_not_variable",
+                format!(
+                    "variation axis {name} is not variable: slot type {} has no enum/one_of choices and is not boolean",
+                    slot.slot_type.as_str()
+                ),
+            ));
+        };
+        if choices.len() < 2 {
+            return Err(variation_axis_error(
+                name,
+                "template_variation_axis_choices",
+                format!(
+                    "variation axis {name} has {} choice(s); at least 2 choices are required",
+                    choices.len()
+                ),
+            ));
+        }
+        if choices.len() > MAX_VARIATION_CHOICES {
+            return Err(variation_axis_error(
+                name,
+                "template_variation_limit",
+                format!(
+                    "variation axis {name} has {} choices; the maximum is {MAX_VARIATION_CHOICES}",
+                    choices.len()
+                ),
+            )
+            .with_context("limit", "choices"));
+        }
+        axes.push(VariationAxis {
+            slot: name.clone(),
+            choices,
+        });
+    }
+    Ok(axes)
+}
+
+fn total_variation_combinations(axes: &[VariationAxis]) -> Result<usize, ErrorInfo> {
+    let mut total = 1usize;
+    for axis in axes {
+        let choices = axis.choices.len();
+        total = total
+            .checked_mul(choices)
+            .filter(|value| *value <= MAX_VARIATION_COMBINATIONS)
+            .ok_or_else(|| {
+                variation_limit_error(
+                    format!(
+                        "variation axes produce more than the maximum {MAX_VARIATION_COMBINATIONS} total combinations (adding axis {} with {choices} choices)",
+                        axis.slot
+                    ),
+                    "combinations",
+                )
+            })?;
+    }
+    Ok(total)
+}
+
+fn variation_axes_json(
+    axes: &[VariationAxis],
+    definition: &TemplateDefinition,
+) -> Vec<Value> {
+    axes.iter()
+        .map(|axis| {
+            let slot = definition.slots.get(&axis.slot);
+            let (slot_type, choice_source, required, target) = match slot {
+                Some(slot) => {
+                    let choice_source = if slot.enum_key.is_some() {
+                        slot.enum_key.unwrap_or("enum")
+                    } else {
+                        "boolean"
+                    };
+                    (
+                        slot.slot_type.as_str(),
+                        choice_source,
+                        slot.required,
+                        json!({
+                            "node": slot.target.node.to_string(),
+                            "property": slot.target.property,
+                        }),
+                    )
+                }
+                None => ("unknown", "unknown", false, Value::Null),
+            };
+            json!({
+                "slot": &axis.slot,
+                "type": slot_type,
+                "choice_source": choice_source,
+                "choices": &axis.choices,
+                "choice_count": axis.choices.len(),
+                "required": required,
+                "target": target,
+            })
+        })
+        .collect()
+}
+
+fn variation_combination_values(
+    axes: &[VariationAxis],
+    mut combination_index: usize,
+) -> BTreeMap<String, Value> {
+    let mut choice_indices = vec![0usize; axes.len()];
+    for position in (0..axes.len()).rev() {
+        let choices = axes[position].choices.len();
+        choice_indices[position] = combination_index % choices;
+        combination_index /= choices;
+    }
+    let mut values = BTreeMap::new();
+    for (axis, choice_index) in axes.iter().zip(choice_indices) {
+        values.insert(axis.slot.clone(), axis.choices[choice_index].clone());
+    }
+    values
+}
+
+struct VariationRng {
+    state: u64,
+}
+
+impl VariationRng {
+    fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+}
+
+fn shuffled_variation_indices(total: usize, seed: u64) -> Vec<usize> {
+    let mut indices: Vec<usize> = (0..total).collect();
+    let mut rng = VariationRng::new(seed);
+    for index in (1..total).rev() {
+        let upper = index as u64 + 1;
+        let swap = (rng.next_u64() % upper) as usize;
+        indices.swap(index, swap);
+    }
+    indices
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    crate::session::is_within(left, right) && crate::session::is_within(right, left)
+}
+
+fn reject_symlink_variation_path(path: &Path, label: &str) -> Result<(), ErrorInfo> {
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component.as_os_str());
+        if matches!(component, Component::Prefix(_) | Component::RootDir) {
+            continue;
+        }
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(variation_output_error(
+                    "template_variations_unsafe_path",
+                    ErrorCode::InvalidState,
+                    format!(
+                        "{label} {} contains symlink component {}; symlinks are rejected",
+                        path.display(),
+                        current.display()
+                    ),
+                    &current,
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(ErrorInfo::io(format!("inspect {label}"), error)),
+        }
+    }
+    Ok(())
+}
+
+fn prepare_variation_out_dir(
+    session_id: Option<&str>,
+    project_file: &Path,
+    template_path: &Path,
+    out_dir: &Path,
+    variant_count: usize,
+) -> Result<VariationOutDirPlan, ErrorInfo> {
+    if out_dir.as_os_str().is_empty() {
+        return Err(variation_error(
+            "template_variations_invalid_output",
+            "--out-dir must not be empty",
+        ));
+    }
+    reject_symlink_variation_path(out_dir, "variation output directory")?;
+    let record = crate::active_session(session_id)?;
+    let root = match crate::session::ensure_within(&record.folder, out_dir) {
+        Ok(root) => root,
+        Err(error) => {
+            return Err(error
+                .with_context("kind", "template_variations_unsafe_path")
+                .with_context("path", out_dir.display().to_string()));
+        }
+    };
+    let project_canonical = crate::session::ensure_within(&record.folder, project_file)
+        .unwrap_or_else(|_| project_file.to_path_buf());
+    let template_canonical = crate::session::ensure_within(&record.folder, template_path)
+        .unwrap_or_else(|_| template_path.to_path_buf());
+    let project_dir_collision = project_canonical
+        .parent()
+        .is_some_and(|directory| same_path(&root, directory));
+    let template_dir_collision = template_canonical
+        .parent()
+        .is_some_and(|directory| same_path(&root, directory));
+    if same_path(&root, &project_canonical)
+        || same_path(&root, &template_canonical)
+        || project_dir_collision
+        || template_dir_collision
+    {
+        return Err(variation_output_error(
+            "template_variations_unsafe_path",
+            ErrorCode::InvalidState,
+            format!(
+                "variation output directory {} collides with the project or template path; collisions are rejected",
+                root.display()
+            ),
+            &root,
+        ));
+    }
+    match std::fs::symlink_metadata(&root) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(variation_output_error(
+                "template_variations_unsafe_path",
+                ErrorCode::InvalidState,
+                format!(
+                    "variation output directory {} is a symlink; symlinks are rejected",
+                    root.display()
+                ),
+                &root,
+            ));
+        }
+        Ok(metadata) if !metadata.is_dir() => {
+            return Err(variation_output_error(
+                "template_variations_invalid_output",
+                ErrorCode::InvalidArgument,
+                format!(
+                    "variation output path is not a directory: {}",
+                    root.display()
+                ),
+                &root,
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let mut parent = root.parent();
+            while let Some(candidate) = parent {
+                match std::fs::symlink_metadata(candidate) {
+                    Ok(metadata) if metadata.file_type().is_symlink() => {
+                        return Err(variation_output_error(
+                            "template_variations_unsafe_path",
+                            ErrorCode::InvalidState,
+                            format!(
+                                "variation output directory {} has symlink ancestor {}; symlinks are rejected",
+                                root.display(),
+                                candidate.display()
+                            ),
+                            candidate,
+                        ));
+                    }
+                    Ok(metadata) if !metadata.is_dir() => {
+                        return Err(variation_output_error(
+                            "template_variations_invalid_output",
+                            ErrorCode::InvalidArgument,
+                            format!(
+                                "variation output parent is not a directory: {}",
+                                candidate.display()
+                            ),
+                            candidate,
+                        ));
+                    }
+                    Ok(_) => break,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        parent = candidate.parent();
+                    }
+                    Err(error) => {
+                        return Err(ErrorInfo::io(
+                            "inspect variation output parent directory",
+                            error,
+                        ));
+                    }
+                }
+            }
+        }
+        Err(error) => {
+            return Err(ErrorInfo::io(
+                "inspect variation output directory",
+                error,
+            ));
+        }
+    }
+    let manifest_path = root.join(VARIATION_MANIFEST_FILE);
+    let mut variant_paths = Vec::with_capacity(variant_count);
+    for ordinal in 1..=variant_count {
+        variant_paths.push(root.join(format!("variant-{ordinal:04}.json")));
+    }
+    for target in variant_paths
+        .iter()
+        .map(PathBuf::as_path)
+        .chain(std::iter::once(manifest_path.as_path()))
+    {
+        if same_path(target, &project_canonical) || same_path(target, &template_canonical) {
+            return Err(variation_output_error(
+                "template_variations_unsafe_path",
+                ErrorCode::InvalidState,
+                format!(
+                    "variation output file {} collides with the project or template file; collisions are rejected",
+                    target.display()
+                ),
+                target,
+            ));
+        }
+        match std::fs::symlink_metadata(target) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(variation_output_error(
+                    "template_variations_unsafe_path",
+                    ErrorCode::InvalidState,
+                    format!(
+                        "variation output target {} is a symlink; symlinks are rejected",
+                        target.display()
+                    ),
+                    target,
+                ));
+            }
+            Ok(metadata) if !metadata.is_file() => {
+                return Err(variation_output_error(
+                    "template_variations_invalid_output",
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "variation output target is not a regular file: {}",
+                        target.display()
+                    ),
+                    target,
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(ErrorInfo::io("inspect variation output file", error)),
+        }
+    }
+    Ok(VariationOutDirPlan {
+        root,
+        manifest_path,
+        variant_paths,
+    })
+}
+
+fn write_variation_file(path: &Path, bytes: &[u8]) -> Result<(), ErrorInfo> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(variation_output_error(
+                "template_variations_unsafe_path",
+                ErrorCode::InvalidState,
+                format!(
+                    "variation output target {} is a symlink; symlinks are rejected",
+                    path.display()
+                ),
+                path,
+            ));
+        }
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(variation_output_error(
+                "template_variations_invalid_output",
+                ErrorCode::InvalidArgument,
+                format!(
+                    "variation output target is not a regular file: {}",
+                    path.display()
+                ),
+                path,
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(ErrorInfo::io("inspect variation output target", error)),
+    }
+    let parent = path.parent().ok_or_else(|| {
+        ErrorInfo::new(
+            ErrorCode::Internal,
+            format!("variation output target has no parent: {}", path.display()),
+        )
+    })?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("variation");
+    for _ in 0..16 {
+        let counter = VARIATION_TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp = parent.join(format!(
+            ".{name}.tmp-{}-{counter}",
+            std::process::id()
+        ));
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(ErrorInfo::io("create temporary variation file", error));
+            }
+        };
+        if let Err(error) = file.write_all(bytes) {
+            drop(file);
+            let _ = std::fs::remove_file(&temp);
+            return Err(ErrorInfo::io("write temporary variation file", error));
+        }
+        if let Err(error) = file.flush() {
+            drop(file);
+            let _ = std::fs::remove_file(&temp);
+            return Err(ErrorInfo::io("flush temporary variation file", error));
+        }
+        if let Err(error) = file.sync_all() {
+            drop(file);
+            let _ = std::fs::remove_file(&temp);
+            return Err(ErrorInfo::io("sync temporary variation file", error));
+        }
+        drop(file);
+        let readback = match std::fs::read(&temp) {
+            Ok(readback) => readback,
+            Err(error) => {
+                let _ = std::fs::remove_file(&temp);
+                return Err(ErrorInfo::io("read temporary variation file", error));
+            }
+        };
+        if readback != bytes {
+            let _ = std::fs::remove_file(&temp);
+            return Err(ErrorInfo::new(
+                ErrorCode::Internal,
+                format!(
+                    "temporary variation file readback does not match generated bytes: {}",
+                    temp.display()
+                ),
+            ));
+        }
+        if let Err(error) = std::fs::rename(&temp, path) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(ErrorInfo::io("finish variation file write", error));
+        }
+        let final_readback = match std::fs::read(path) {
+            Ok(readback) => readback,
+            Err(error) => return Err(ErrorInfo::io("read back variation file", error)),
+        };
+        if final_readback != bytes {
+            return Err(ErrorInfo::new(
+                ErrorCode::Internal,
+                format!(
+                    "variation output readback does not match written bytes: {}",
+                    path.display()
+                ),
+            ));
+        }
+        return Ok(());
+    }
+    Err(ErrorInfo::new(
+        ErrorCode::Io,
+        format!(
+            "could not allocate a unique temporary file for variation output {}",
+            path.display()
+        ),
+    ))
+}
+
+fn build_variation_variant_report(
+    index: usize,
+    id: &str,
+    values: &BTreeMap<String, Value>,
+    staged: Result<StagedTemplate, ErrorInfo>,
+    before_revision: &str,
+    before_scene_hash: &str,
+    before_nodes: usize,
+) -> Result<Value, ErrorInfo> {
+    let values_json = serde_json::to_value(values)
+        .map_err(|error| ErrorInfo::io("encode variation values", error))?;
+    match staged {
+        Ok(staged) => {
+            let after_revision = if staged.changed {
+                let projected_json = staged.project.to_json_pretty().map_err(engine_error)?;
+                sha256_hex(format!("{projected_json}\n").as_bytes())
+            } else {
+                before_revision.to_owned()
+            };
+            let nodes = staged.project.scene.node_count();
+            Ok(json!({
+                "index": index,
+                "id": id,
+                "values": &values_json,
+                "valid": true,
+                "errors": [],
+                "changed": staged.changed,
+                "changes": &staged.changes,
+                "changed_nodes": &staged.changed_nodes,
+                "resolved_values": &staged.resolved_values,
+                "unset_slots": &staged.unset_slots,
+                "visibility": &staged.visibility,
+                "text_layout": &staged.text_layout,
+                "warnings": staged.warnings.items.len(),
+                "warnings_truncated": staged.warnings.truncated,
+                "diagnostics": &staged.warnings.items,
+                "revision": &after_revision,
+                "scene_hash": &staged.after_scene_hash,
+                "nodes": nodes,
+                "after": {
+                    "revision": &after_revision,
+                    "scene_hash": &staged.after_scene_hash,
+                    "nodes": nodes,
+                },
+            }))
+        }
+        Err(error) => {
+            let error_json = serde_json::to_value(&error)
+                .map_err(|encode_error| ErrorInfo::io("encode variation error", encode_error))?;
+            Ok(json!({
+                "index": index,
+                "id": id,
+                "values": &values_json,
+                "valid": false,
+                "errors": [error_json],
+                "changed": false,
+                "changes": [],
+                "changed_nodes": [],
+                "resolved_values": [],
+                "unset_slots": [],
+                "visibility": [],
+                "text_layout": [],
+                "warnings": 0,
+                "warnings_truncated": false,
+                "diagnostics": [],
+                "revision": before_revision,
+                "scene_hash": before_scene_hash,
+                "nodes": before_nodes,
+                "after": {
+                    "revision": before_revision,
+                    "scene_hash": before_scene_hash,
+                    "nodes": before_nodes,
+                },
+            }))
+        }
+    }
+}
+
+pub fn vary(
+    axis: Vec<String>,
+    count: Option<usize>,
+    seed: u64,
+    out_dir: Option<PathBuf>,
+    max_variants: usize,
+    dry_run: bool,
+    project_arg: ProjectArg,
+    session_id: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let project_file = crate::resolve_project_path(project_arg.project, session_id)?;
+    let project_raw = read_project_json_string(&project_file)?;
+    let project = Project::from_json(&project_raw).map_err(engine_error)?;
+    let before_revision = sha256_hex(project_raw.as_bytes());
+    let before_scene_hash = project.scene.content_hash_hex().map_err(scene_error)?;
+    let before_node_count = project.scene.node_count();
+    let state = load_template_state(&project_file, &project);
+    if !state.present {
+        return Err(missing_template_error(&state.path, &project_file));
+    }
+    if !(1..=MAX_VARIATION_VARIANTS).contains(&max_variants) {
+        return Err(variation_limit_error(
+            format!(
+                "--max-variants must be within 1..={MAX_VARIATION_VARIANTS}, got {max_variants}"
+            ),
+            "max-variants",
+        ));
+    }
+    if axis.is_empty() {
+        return Err(variation_error(
+            "template_variation_limit",
+            "at least one --axis SLOT is required",
+        ));
+    }
+    if axis.len() > MAX_VARIATION_AXES {
+        return Err(variation_limit_error(
+            format!(
+                "project template vary supports at most {MAX_VARIATION_AXES} axes (got {})",
+                axis.len()
+            ),
+            "axes",
+        ));
+    }
+    let definition_candidate = match state.definition.as_ref() {
+        Some(definition) => definition,
+        None => {
+            ensure_valid_definition(&state, &project_file)?;
+            return Err(ErrorInfo::new(
+                ErrorCode::Internal,
+                "project template definition is missing after validation",
+            ));
+        }
+    };
+    let locks = TemplateLocks::from_definition(definition_candidate);
+    validate_variation_axis_names(definition_candidate, &axis, &locks)?;
+    let definition = ensure_valid_definition(&state, &project_file)?;
+    let axes = build_variation_axes(definition, &axis)?;
+    let total_combinations = total_variation_combinations(&axes)?;
+    let cap = total_combinations.min(max_variants);
+    let selected_count = match count {
+        None => cap,
+        Some(0) => {
+            return Err(variation_limit_error(
+                "--count must be at least 1, got 0",
+                "count",
+            ));
+        }
+        Some(requested) if requested > total_combinations => {
+            return Err(variation_limit_error(
+                format!(
+                    "--count {requested} exceeds the {total_combinations} total combination(s) for the selected axes"
+                ),
+                "count",
+            ));
+        }
+        Some(requested) if requested > cap => {
+            return Err(variation_limit_error(
+                format!(
+                    "--count {requested} exceeds the effective maximum of {cap} variants (total combinations {total_combinations}, --max-variants {max_variants})"
+                ),
+                "count",
+            ));
+        }
+        Some(requested) => requested,
+    };
+    let out_plan = match out_dir.as_ref() {
+        Some(path) => Some(prepare_variation_out_dir(
+            session_id,
+            &project_file,
+            &state.path,
+            path,
+            selected_count,
+        )?),
+        None => None,
+    };
+    let shuffled = shuffled_variation_indices(total_combinations, seed);
+    let selected = &shuffled[..selected_count];
+    let mut variant_reports: Vec<Value> = Vec::with_capacity(selected_count);
+    let mut variant_values: Vec<BTreeMap<String, Value>> = Vec::with_capacity(selected_count);
+    let mut valid_count = 0usize;
+    let mut invalid_count = 0usize;
+    for (position, combination_index) in selected.iter().copied().enumerate() {
+        let ordinal = position + 1;
+        let id = format!("variant-{ordinal:04}");
+        let values_map = variation_combination_values(&axes, combination_index);
+        let staged = stage_template_values(
+            &project,
+            definition,
+            &values_map,
+            &before_scene_hash,
+            session_id,
+        );
+        let is_valid = staged.is_ok();
+        let report = build_variation_variant_report(
+            position,
+            &id,
+            &values_map,
+            staged,
+            &before_revision,
+            &before_scene_hash,
+            before_node_count,
+        )?;
+        if is_valid {
+            valid_count += 1;
+        } else {
+            invalid_count += 1;
+        }
+        variant_reports.push(report);
+        variant_values.push(values_map);
+    }
+    let mut variant_value_bytes: Vec<Vec<u8>> = Vec::new();
+    if let Some(_plan) = &out_plan {
+        variant_value_bytes.reserve(selected_count);
+        for (position, values_map) in variant_values.iter().enumerate() {
+            let text = serde_json::to_string_pretty(values_map)
+                .map_err(|error| ErrorInfo::io("encode variation values file", error))?;
+            let bytes = format!("{text}\n").into_bytes();
+            let ordinal = position + 1;
+            let file_name = format!("variant-{ordinal:04}.json");
+            let values_revision = sha256_hex(&bytes);
+            if let Some(object) = variant_reports[position].as_object_mut() {
+                object.insert("values_file".to_owned(), json!(file_name));
+                object.insert("values_revision".to_owned(), json!(values_revision));
+            }
+            variant_value_bytes.push(bytes);
+        }
+    }
+    let axes_json = variation_axes_json(&axes, definition);
+    let selection = variation_selection_description();
+    let summary = json!({
+        "count": variant_reports.len(),
+        "total_combinations": total_combinations,
+        "valid": valid_count,
+        "invalid": invalid_count,
+    });
+    let source = json!({
+        "project": project_file.display().to_string(),
+        "project_revision": &before_revision,
+        "project_scene_hash": &before_scene_hash,
+        "project_nodes": before_node_count,
+        "template_path": state.path.display().to_string(),
+        "template_revision": &state.revision,
+        "template_size_bytes": &state.size_bytes,
+    });
+    let manifest_value = json!({
+        "schema": VARIATION_RESULT_SCHEMA,
+        "project": project_file.display().to_string(),
+        "project_revision": &before_revision,
+        "project_scene_hash": &before_scene_hash,
+        "project_nodes": before_node_count,
+        "template_schema": TEMPLATE_SCHEMA,
+        "template_path": state.path.display().to_string(),
+        "template_revision": &state.revision,
+        "template_size_bytes": &state.size_bytes,
+        "template_id": &definition.id,
+        "template_name": &definition.name,
+        "source": &source,
+        "axes": &axes_json,
+        "seed": seed,
+        "axis_count": axes.len(),
+        "total_combinations": total_combinations,
+        "max_variants": max_variants,
+        "count": selected_count,
+        "valid": invalid_count == 0,
+        "selection": &selection,
+        "summary": &summary,
+        "variants": &variant_reports,
+        "limits": limits_value(),
+    });
+    let manifest_bytes = if out_plan.is_some() {
+        let text = serde_json::to_string_pretty(&manifest_value)
+            .map_err(|error| ErrorInfo::io("encode variation manifest", error))?;
+        Some(format!("{text}\n").into_bytes())
+    } else {
+        None
+    };
+    let mut written_paths: Vec<String> = Vec::new();
+    if let Some(plan) = &out_plan {
+        if !dry_run {
+            std::fs::create_dir_all(&plan.root)
+                .map_err(|error| ErrorInfo::io("create variation output directory", error))?;
+            for (position, path) in plan.variant_paths.iter().enumerate() {
+                let bytes = variant_value_bytes.get(position).ok_or_else(|| {
+                    ErrorInfo::new(
+                        ErrorCode::Internal,
+                        "variation values file bytes are missing",
+                    )
+                })?;
+                write_variation_file(path, bytes)?;
+                written_paths.push(path.display().to_string());
+            }
+            let bytes = manifest_bytes.as_ref().ok_or_else(|| {
+                ErrorInfo::new(
+                    ErrorCode::Internal,
+                    "variation manifest bytes are missing",
+                )
+            })?;
+            write_variation_file(&plan.manifest_path, bytes)?;
+            written_paths.push(plan.manifest_path.display().to_string());
+        }
+    }
+    let mut payload = template_payload(&project_file, session_id);
+    template_state_fields(&mut payload, &state);
+    payload["valid"] = json!(true);
+    payload["all_valid"] = json!(invalid_count == 0);
+    payload["template"] = definition_json(definition);
+    payload["template_revision"] = json!(&state.revision);
+    payload["variation_schema"] = json!(VARIATION_RESULT_SCHEMA);
+    payload["source"] = source;
+    payload["dry_run"] = json!(dry_run);
+    payload["out_dir"] = json!(out_plan
+        .as_ref()
+        .map(|plan| plan.root.display().to_string()));
+    payload["manifest_path"] = json!(out_plan
+        .as_ref()
+        .map(|plan| plan.manifest_path.display().to_string()));
+    payload["written"] = json!(&written_paths);
+    payload["seed"] = json!(seed);
+    payload["axis_count"] = json!(axes.len());
+    payload["axes"] = json!(&axes_json);
+    payload["total_combinations"] = json!(total_combinations);
+    payload["max_variants"] = json!(max_variants);
+    payload["count"] = json!(selected_count);
+    payload["selection"] = json!(&selection);
+    payload["summary"] = json!(&summary);
+    payload["variants"] = json!(&variant_reports);
+    payload["limits"] = limits_value();
+    if output.is_json() {
+        output.success("project.template.vary", &payload)
+    } else {
+        println!(
+            "template variations: {selected_count} generated ({valid_count} valid, {invalid_count} invalid), seed={seed}, axes={}, total_combinations={total_combinations}",
+            axes.len()
+        );
+        for report in &variant_reports {
+            println!(
+                "  {} (index {}): valid={}, changes={}, warnings={}",
+                report["id"].as_str().unwrap_or("?"),
+                report["index"].as_u64().unwrap_or(0),
+                report["valid"].as_bool().unwrap_or(false),
+                report["changes"].as_array().map_or(0, Vec::len),
+                report["warnings"].as_u64().unwrap_or(0)
+            );
+            if report["valid"].as_bool() == Some(false) {
+                if let Some(errors) = report["errors"].as_array() {
+                    for error in errors {
+                        println!(
+                            "    error [{}]: {}",
+                            error["code"].as_str().unwrap_or("?"),
+                            error["message"].as_str().unwrap_or("")
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(plan) = &out_plan {
+            if dry_run {
+                println!(
+                    "dry-run: no variation files written (planned manifest {})",
+                    plan.manifest_path.display()
+                );
+            } else {
+                println!(
+                    "wrote {} file(s) to {} (manifest {})",
+                    written_paths.len(),
+                    plan.root.display(),
+                    plan.manifest_path.display()
+                );
+            }
+        } else {
+            println!("no --out-dir: report only (no files written)");
+        }
+        Ok(())
+    }
+}
+
 pub fn dispatch(
     command: ProjectTemplateCommand,
     session_id: Option<&str>,
@@ -4812,6 +5829,25 @@ pub fn dispatch(
             dry_run,
             project,
         } => apply(values, dry_run, project, session_id, output),
+        ProjectTemplateCommand::Vary {
+            axis,
+            count,
+            seed,
+            out_dir,
+            max_variants,
+            dry_run,
+            project,
+        } => vary(
+            axis,
+            count,
+            seed,
+            out_dir,
+            max_variants,
+            dry_run,
+            project,
+            session_id,
+            output,
+        ),
     }
 }
 

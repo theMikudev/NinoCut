@@ -2251,6 +2251,42 @@ WebP outputs are silent.
   plugin-effect, animation, precomp, timeline, asset, project update, doctor
   --apply-safe) are not intercepted and may bypass locks. See
   `docs/editor-cli.md`.
+- `project template vary --axis SLOT [--axis SLOT ...] [--count N] [--seed S]
+  [--out-dir DIR] [--max-variants N] [--dry-run] [--project FILE]` —
+  `project.template.vary` (session-required, capability `mutating: true` with
+  `mutating_flags: ["out-dir"]`) deterministically generates slot-axis
+  variations and validates each in memory using the template apply rules
+  without modifying the master project/template or notifying the watcher.
+  Repeatable `--axis` slot names preserve CLI order; duplicate,
+  unknown, non-variable, locked, or fewer-than-2-choice axes fail typed
+  `invalid_argument` (`context.axis`; kinds `template_variation_axis_*`).
+  Choices are declared `enum`/`one_of` values in order, else `[true,false]` for
+  boolean slots. Limits: 8 axes, 64 choices/axis, 1024 total combinations,
+  `--max-variants` 1..=256 (default 256), `--count` default
+  `min(total,max_variants)`; count/bounds errors are `invalid_argument` with
+  `context.kind="template_variation_limit"` and `limit`. Seed default 0 uses
+  splitmix64 (additive `0x9e3779b97f4a7c15`, multipliers
+  `0xbf58476d1ce4e5b9`/`0x94d049bb133111eb`) to Fisher-Yates shuffle stable
+  lexicographic Cartesian-product indices (last axis fastest); first `count` are
+  taken, deterministic/no duplicates. Report (`schema
+  ninocut.project.template/v1`) has `valid`, `all_valid`, `dry_run`, `out_dir`,
+  `manifest_path`, `written`, `seed`, `axes`, `total_combinations`,
+  `max_variants`, `count`, `selection`, `summary {count,total_combinations,valid,
+  invalid}`, `variants`, `source`, `template_revision`, `limits`; each variant
+  has zero-based `index`, `id` (`variant-0001`), apply-compatible `values`,
+  `valid` (invalid variants kept with `valid:false`), `errors`, `changed`,
+  `changes`, `changed_nodes`, `resolved_values`, `unset_slots`, `visibility`,
+  `text_layout`, `warnings`, `warnings_truncated`, `diagnostics`,
+  `revision`/`scene_hash`/`nodes`, and `after`. With `--out-dir` (session-
+  contained; symlink/escape/non-dir/project-or-template collisions rejected
+  even for dry-run; preflight never creates dirs) non-dry-run writes
+  deterministic `variant-0001.json` values files plus `variants.json` manifest
+  (`schema: "ninocut.template.variations/v1"`, template/project hashes/source,
+  axes, seed/selection, summary, variants, limits; no timestamps) via
+  create_new temp + rename + readback, leaving unrelated files untouched.
+  `--dry-run` writes nothing. Honest v1 limits: generation/validation/manifest
+  only; no automatic batch render/preview/filtering or applying to master. See
+  `docs/editor-cli.md`.
 - Legacy helpers remain available: `project add-node` (primitive nodes) and
   `project add-preset` (presets `fade-in`, `fade-out`, `slide-in`, `pop-in`
   with `--node`, `--start`, `--duration`, plus preset-specific flags).
