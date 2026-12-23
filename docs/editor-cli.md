@@ -707,11 +707,24 @@ pivot:
   percentage `line-height` computes to an inherited pixel length while unitless
   values stay multipliers; `currentColor` resolves against the final cascaded
   `color`; inherited `white-space` supports `normal`, `nowrap`, `pre`,
-  `pre-wrap`, and `pre-line` with deterministic 8-space tab stops (other
-  values such as `break-spaces` report `html_unsupported_value`, malformed
-  values `html_invalid_value`; `nowrap`/preserved modes apply to layout,
-  materialization, and HTML frame semantic export). See the `html-scenes`
-  skill.
+  `pre-wrap`, `pre-line`, and `break-spaces` with deterministic 8-space tab
+  stops, and `<pre>` defaults to UA `white-space: pre` unless an author rule
+  overrides it. Inherited `overflow-wrap` (legacy alias `word-wrap`) supports
+  `normal`, `break-word`, and `anywhere`; inherited `word-break` supports
+  `normal`, `break-all`, and `keep-all`. `break-word`/`anywhere` break an
+  unbreakable word only when it cannot fit on a line by itself (`anywhere`
+  also reduces min-content widths; `break-word` keeps longest-word
+  min-content), `break-all` allows breaks between any characters and fills
+  the remaining line, and `keep-all` currently behaves like `normal` because
+  only whitespace/explicit newlines create breaks (no CJK/UAX #14 rules).
+  `break-spaces` preserves spaces including trailing spaces and wraps at
+  preserved spaces; breaks use UTF-8 scalar boundaries. Malformed values
+  report `html_invalid_value` and unsupported keywords report
+  `html_unsupported_value`; supported values never emit
+  `html_unsupported_property`. These properties apply to layout line
+  boxes/heights, intrinsic flex/grid/inline-block sizing, appended rendering,
+  forced states, materialization, and HTML frame semantic export. See the
+  `html-scenes` skill.
 - **mesh3d**: `--asset ID`, optional `--size W,H` / `--clear-size`.
 - **path**: `--commands JSON` or `--commands-file FILE`, `--closed BOOL`,
   `--fill-rule RULE`. Commands are a non-empty JSON array of

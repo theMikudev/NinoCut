@@ -9,8 +9,8 @@ use crate::diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use crate::dom::{Dom, NodeId, SceneId};
 use crate::style::{
     AlignItems, AlignSelf, BoxSizing, ComputedStyle, Dimension, Display, FlexWrap, GridAutoFlow,
-    GridPlacement, JustifyContent, Position, TextAlign, TextTransform, TextStyle, TrackSize,
-    WhiteSpace,
+    GridPlacement, JustifyContent, OverflowWrap, Position, TextAlign, TextTransform, TextStyle,
+    TrackSize, WhiteSpace, WordBreak,
 };
 
 /// Index into [\`LayoutTree::boxes\`].
@@ -363,6 +363,329 @@ fn normalize_line_endings(text: &str) -> String {
     out
 }
 
+/// Whether CSS `overflow-wrap: break-word/anywhere` or `word-break: break-all`
+/// can introduce character-boundary breaks inside an otherwise unbreakable word.
+fn text_breaks_enabled(style: &TextStyle) -> bool {
+    style.overflow_wrap != OverflowWrap::Normal || style.word_break == WordBreak::BreakAll
+}
+
+/// Whether `word-break: break-all` lets words fill the remaining space on a
+/// non-empty line instead of moving intact to the next line.
+fn word_break_fills_line(style: &TextStyle) -> bool {
+    style.word_break == WordBreak::BreakAll
+}
+
+/// Whether breaks introduced by the word-breaking properties reduce min-content
+/// intrinsic widths. `overflow-wrap: anywhere` and `word-break: break-all` do;
+/// `overflow-wrap: break-word` does not.
+fn breaks_everywhere_for_intrinsic(style: &TextStyle) -> bool {
+    style.overflow_wrap == OverflowWrap::Anywhere
+        || style.word_break == WordBreak::BreakAll
+}
+
+fn first_scalar_len(text: &str) -> usize {
+    text.chars().next().map_or(0, char::len_utf8)
+}
+
+/// Find the longest UTF-8 scalar-boundary prefix of `text` whose measured width
+/// fits in `max_width` (with the layout 0.01px tolerance). Returns `None` when
+/// not even the first scalar fits, including negative budgets.
+fn fitting_prefix(
+    text: &str,
+    max_width: f32,
+    style: &TextStyle,
+    measurer: &dyn TextMeasurer,
+) -> Option<(usize, f32)> {
+    if text.is_empty() || !max_width.is_finite() || max_width < 0.0 {
+        return None;
+    }
+    let first_len = first_scalar_len(text);
+    let first_width = measurer.measure(&text[..first_len], style).width.max(0.0);
+    if !first_width.is_finite() || first_width > max_width + 0.01 {
+        return None;
+    }
+    if first_len >= text.len() {
+        return Some((first_len, first_width));
+    }
+    let mut boundaries: Vec<usize> = text
+        .char_indices()
+        .skip(1)
+        .map(|(index, _)| index)
+        .collect();
+    boundaries.push(text.len());
+    let mut best_len = first_len;
+    let mut best_width = first_width;
+    let mut low = 0usize;
+    let mut high = boundaries.len();
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let candidate = boundaries[mid];
+        let width = measurer.measure(&text[..candidate], style).width.max(0.0);
+        if width.is_finite() && width <= max_width + 0.01 {
+            best_len = candidate;
+            best_width = width;
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    Some((best_len, best_width))
+}
+
+/// Widest single Unicode scalar (non-whitespace) for min-content sizing when
+/// breaks are allowed between any two characters.
+fn widest_scalar_width(text: &str, style: &TextStyle, measurer: &dyn TextMeasurer) -> f32 {
+    let mut width = 0.0f32;
+    for character in text.chars() {
+        if character.is_whitespace() || character == '\n' {
+            continue;
+        }
+        let mut buffer = [0u8; 4];
+        let encoded = character.encode_utf8(&mut buffer);
+        width = width.max(measurer.measure(encoded, style).width.max(0.0));
+    }
+    width
+}
+
+/// Place a word starting on an empty current line, breaking it at UTF-8 scalar
+/// boundaries whenever it is wider than `width` and breaks are enabled. `lines`
+/// already counts the current line; the function advances it for every wrap and
+/// leaves `line_width` set to the width of the final fragment.
+fn place_breakable_word_from_empty(
+    word: &str,
+    width: f32,
+    style: &TextStyle,
+    measurer: &dyn TextMeasurer,
+    line_width: &mut f32,
+    lines: &mut usize,
+) {
+    let mut rest = word;
+    loop {
+        if rest.is_empty() {
+            *line_width = 0.0;
+            return;
+        }
+        let rest_width = measurer.measure(rest, style).width.max(0.0);
+        if rest_width <= width + 0.01 {
+            *line_width = rest_width;
+            return;
+        }
+        let (len, prefix_width) = match fitting_prefix(rest, width, style, measurer) {
+            Some((len, prefix_width)) if len > 0 && len < rest.len() => (len, prefix_width),
+            _ => {
+                let first = first_scalar_len(rest);
+                let first_width = measurer.measure(&rest[..first], style).width.max(0.0);
+                (first, first_width)
+            }
+        };
+        rest = &rest[len..];
+        if rest.is_empty() {
+            *line_width = prefix_width;
+            return;
+        }
+        *lines += 1;
+        *line_width = 0.0;
+    }
+}
+
+fn place_word_breakable(
+    word: &str,
+    width: f32,
+    style: &TextStyle,
+    measurer: &dyn TextMeasurer,
+    line_width: &mut f32,
+    lines: &mut usize,
+) {
+    let word_width = measurer.measure(word, style).width.max(0.0);
+    let space = measure_space(measurer, style);
+    if *line_width > 0.0 {
+        if *line_width + space + word_width <= width + 0.01 {
+            *line_width += space + word_width;
+            return;
+        }
+        if word_break_fills_line(style) {
+            let occupied = *line_width + space;
+            let budget = width - occupied;
+            if let Some((len, _)) = fitting_prefix(word, budget, style, measurer) {
+                if len >= word.len() {
+                    *line_width = occupied + word_width;
+                    return;
+                }
+                if len > 0 {
+                    *lines += 1;
+                    *line_width = 0.0;
+                    place_breakable_word_from_empty(
+                        &word[len..],
+                        width,
+                        style,
+                        measurer,
+                        line_width,
+                        lines,
+                    );
+                    return;
+                }
+            }
+        }
+        *lines += 1;
+        *line_width = 0.0;
+    }
+    if word_width <= width + 0.01 || !text_breaks_enabled(style) {
+        *line_width = word_width;
+        return;
+    }
+    place_breakable_word_from_empty(word, width, style, measurer, line_width, lines);
+}
+
+fn collapsed_soft_lines_breakable(
+    text: &str,
+    width: f32,
+    style: &TextStyle,
+    measurer: &dyn TextMeasurer,
+) -> usize {
+    let (words, _, _) = tokenize_words(text);
+    if words.is_empty() {
+        return 0;
+    }
+    let mut line_width = 0.0f32;
+    let mut lines = 1usize;
+    for word in words {
+        place_word_breakable(&word, width, style, measurer, &mut line_width, &mut lines);
+    }
+    lines
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_preserved_chunk_breakable(
+    chunk: &str,
+    is_ws: bool,
+    break_spaces: bool,
+    width: f32,
+    style: &TextStyle,
+    measurer: &dyn TextMeasurer,
+    line_width: &mut f32,
+    lines: &mut usize,
+    has_content: &mut bool,
+) {
+    let space_width = measure_space(measurer, style);
+    let expanded = expand_tabs(chunk, *line_width, space_width, style, measurer);
+    let mut chunk_width = measurer.measure(&expanded, style).width.max(0.0);
+    if is_ws && !break_spaces {
+        *line_width += chunk_width;
+        return;
+    }
+    if is_ws {
+        if *line_width > 0.0 && *line_width + chunk_width > width + 0.01 {
+            *lines += 1;
+            *line_width = 0.0;
+            *has_content = false;
+            let expanded = expand_tabs(chunk, 0.0, space_width, style, measurer);
+            chunk_width = measurer.measure(&expanded, style).width.max(0.0);
+        }
+        *line_width += chunk_width;
+        return;
+    }
+    let can_wrap = break_spaces
+        || *has_content
+        || (text_breaks_enabled(style) && *line_width > 0.0);
+    if can_wrap && *line_width > 0.0 && *line_width + chunk_width > width + 0.01 {
+        if word_break_fills_line(style) {
+            let budget = width - *line_width;
+            if let Some((len, prefix_width)) = fitting_prefix(chunk, budget, style, measurer) {
+                if len < chunk.len() {
+                    let _ = prefix_width;
+                    *lines += 1;
+                    *line_width = 0.0;
+                    *has_content = false;
+                    place_breakable_word_from_empty(
+                        &chunk[len..],
+                        width,
+                        style,
+                        measurer,
+                        line_width,
+                        lines,
+                    );
+                    *has_content = true;
+                    return;
+                }
+            }
+        }
+        *lines += 1;
+        *line_width = 0.0;
+        *has_content = false;
+        let expanded = expand_tabs(chunk, 0.0, space_width, style, measurer);
+        chunk_width = measurer.measure(&expanded, style).width.max(0.0);
+    }
+    if *line_width == 0.0 && chunk_width > width + 0.01 && text_breaks_enabled(style) {
+        place_breakable_word_from_empty(chunk, width, style, measurer, line_width, lines);
+        *has_content = true;
+        return;
+    }
+    *line_width += chunk_width;
+    *has_content = true;
+}
+
+fn preserved_soft_lines_breakable(
+    text: &str,
+    width: f32,
+    style: &TextStyle,
+    measurer: &dyn TextMeasurer,
+    break_spaces: bool,
+) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let mut chunks: Vec<(String, bool)> = Vec::new();
+    if break_spaces {
+        let mut current = String::new();
+        for character in text.chars() {
+            if character == ' ' || character == '\t' {
+                if !current.is_empty() {
+                    chunks.push((std::mem::take(&mut current), false));
+                }
+                chunks.push((character.to_string(), true));
+            } else {
+                current.push(character);
+            }
+        }
+        if !current.is_empty() {
+            chunks.push((current, false));
+        }
+    } else {
+        let mut current = String::new();
+        let mut current_ws = false;
+        for character in text.chars() {
+            let is_ws = character == ' ' || character == '\t';
+            if !current.is_empty() && is_ws != current_ws {
+                chunks.push((std::mem::take(&mut current), current_ws));
+            }
+            if current.is_empty() {
+                current_ws = is_ws;
+            }
+            current.push(character);
+        }
+        if !current.is_empty() {
+            chunks.push((current, current_ws));
+        }
+    }
+    let mut lines = 1usize;
+    let mut line_width = 0.0f32;
+    let mut has_content = false;
+    for (chunk, is_ws) in chunks {
+        place_preserved_chunk_breakable(
+            &chunk,
+            is_ws,
+            break_spaces,
+            width,
+            style,
+            measurer,
+            &mut line_width,
+            &mut lines,
+            &mut has_content,
+        );
+    }
+    lines
+}
+
 const TAB_STOP_COLUMNS: usize = 8;
 
 fn measure_space(measurer: &dyn TextMeasurer, style: &TextStyle) -> f32 {
@@ -529,7 +852,7 @@ fn text_max_content_width(run: &TextRun, measurer: &dyn TextMeasurer) -> f32 {
             }
             width
         }
-        WhiteSpace::Pre | WhiteSpace::PreWrap => {
+        WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces => {
             let text = transform_text(&normalize_line_endings(&run.text), style.text_transform);
             let mut width = 0.0f32;
             for line in text.split('\n') {
@@ -544,6 +867,10 @@ fn text_intrinsic_width(run: &TextRun, measurer: &dyn TextMeasurer) -> f32 {
     let style = &run.style;
     match style.white_space {
         WhiteSpace::Normal => {
+            if breaks_everywhere_for_intrinsic(style) {
+                let text = transform_text(&run.text, style.text_transform);
+                return widest_scalar_width(&text, style, measurer);
+            }
             let (words, _, _) = tokenize_words(&run.text);
             let mut width = 0.0f32;
             for word in words {
@@ -553,9 +880,13 @@ fn text_intrinsic_width(run: &TextRun, measurer: &dyn TextMeasurer) -> f32 {
         }
         WhiteSpace::NoWrap => text_max_content_width(run, measurer),
         WhiteSpace::Pre => text_max_content_width(run, measurer),
-        WhiteSpace::PreWrap | WhiteSpace::PreLine => {
+        WhiteSpace::PreWrap | WhiteSpace::PreLine | WhiteSpace::BreakSpaces => {
             let text = transform_text(&normalize_line_endings(&run.text), style.text_transform);
-            longest_word_width(&text, style, measurer)
+            if breaks_everywhere_for_intrinsic(style) {
+                widest_scalar_width(&text, style, measurer)
+            } else {
+                longest_word_width(&text, style, measurer)
+            }
         }
     }
 }
@@ -563,8 +894,14 @@ fn text_intrinsic_width(run: &TextRun, measurer: &dyn TextMeasurer) -> f32 {
 fn text_intrinsic_height(run: &TextRun, width: f32, measurer: &dyn TextMeasurer) -> f32 {
     let style = &run.style;
     let line_factor = style.line_height.max(metrics_height(style));
+    let breaking = text_breaks_enabled(style);
     match style.white_space {
         WhiteSpace::Normal => {
+            if breaking {
+                let text = transform_text(&run.text, style.text_transform);
+                let lines = collapsed_soft_lines_breakable(&text, width, style, measurer).max(1);
+                return lines as f32 * line_factor;
+            }
             let (words, _, _) = tokenize_words(&run.text);
             let space = measurer.measure(" ", style).width;
             let mut line_width = 0.0f32;
@@ -590,20 +927,28 @@ fn text_intrinsic_height(run: &TextRun, width: f32, measurer: &dyn TextMeasurer)
             let final_line = usize::from(!text.ends_with('\n'));
             (newlines + final_line).max(1) as f32 * line_factor
         }
-        WhiteSpace::PreWrap => {
+        WhiteSpace::PreWrap | WhiteSpace::BreakSpaces => {
             let text = transform_text(&normalize_line_endings(&run.text), style.text_transform);
             let segments: Vec<&str> = text.split('\n').collect();
+            let break_spaces = style.white_space == WhiteSpace::BreakSpaces;
             let mut lines = 0usize;
             for (index, segment) in segments.iter().enumerate() {
                 let is_last = index + 1 == segments.len();
+                let count = |segment: &str| {
+                    if breaking || break_spaces {
+                        preserved_soft_lines_breakable(segment, width, style, measurer, break_spaces)
+                    } else {
+                        preserved_soft_lines(segment, width, style, measurer)
+                    }
+                };
                 if is_last {
                     if !segment.is_empty() {
-                        lines += preserved_soft_lines(segment, width, style, measurer).max(1);
+                        lines += count(segment).max(1);
                     }
                 } else if segment.is_empty() {
                     lines += 1;
                 } else {
-                    lines += preserved_soft_lines(segment, width, style, measurer).max(1);
+                    lines += count(segment).max(1);
                 }
             }
             lines.max(1) as f32 * line_factor
@@ -614,7 +959,11 @@ fn text_intrinsic_height(run: &TextRun, width: f32, measurer: &dyn TextMeasurer)
             let mut lines = 0usize;
             for (index, segment) in segments.iter().enumerate() {
                 let is_last = index + 1 == segments.len();
-                let soft = collapsed_soft_lines(segment, width, style, measurer);
+                let soft = if breaking {
+                    collapsed_soft_lines_breakable(segment, width, style, measurer)
+                } else {
+                    collapsed_soft_lines(segment, width, style, measurer)
+                };
                 if !is_last {
                     lines += 1 + soft.saturating_sub(1);
                 } else if soft > 0 {
@@ -650,6 +999,11 @@ struct Piece {
     height: f32,
     metrics: TextMetrics,
     white_space: WhiteSpace,
+    overflow_wrap: OverflowWrap,
+    word_break: WordBreak,
+    /// True for intra-word fragments that must concatenate without a synthetic
+    /// word separator when they share a line.
+    join_without_space: bool,
     is_whitespace: bool,
     tab_style: Option<TextStyle>,
     atomic_origin: Option<(f32, f32)>,
@@ -1937,7 +2291,8 @@ impl<'a> Engine<'a> {
             };
             let text = transform_text(&run.text, run.style.text_transform);
             match run.style.white_space {
-                WhiteSpace::Pre | WhiteSpace::PreWrap => {
+                WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces => {
+                    let break_spaces = run.style.white_space == WhiteSpace::BreakSpaces;
                     let space_width = measure_space(self.measurer, &run.style);
                     let normalized = normalize_line_endings(&text);
                     let mut chunk = String::new();
@@ -1967,6 +2322,35 @@ impl<'a> Engine<'a> {
                             continue;
                         }
                         let is_whitespace = character == ' ' || character == '\t';
+                        if break_spaces {
+                            if is_whitespace {
+                                if !chunk.is_empty() {
+                                    let finished = std::mem::take(&mut chunk);
+                                    self.push_preserved_chunk(
+                                        id,
+                                        ancestors,
+                                        pieces,
+                                        finished,
+                                        false,
+                                        &run.style,
+                                        space_width,
+                                    );
+                                }
+                                self.push_preserved_chunk(
+                                    id,
+                                    ancestors,
+                                    pieces,
+                                    character.to_string(),
+                                    true,
+                                    &run.style,
+                                    space_width,
+                                );
+                            } else {
+                                chunk_whitespace = false;
+                                chunk.push(character);
+                            }
+                            continue;
+                        }
                         if !chunk.is_empty() && is_whitespace != chunk_whitespace {
                             let finished = std::mem::take(&mut chunk);
                             self.push_preserved_chunk(
@@ -2037,6 +2421,9 @@ impl<'a> Engine<'a> {
                                 height: metrics.height.max(run.style.line_height),
                                 metrics,
                                 white_space: run.style.white_space,
+                                overflow_wrap: run.style.overflow_wrap,
+                                word_break: run.style.word_break,
+                                join_without_space: false,
                                 is_whitespace: false,
                                 tab_style: None,
                                 atomic_origin: None,
@@ -2075,6 +2462,9 @@ impl<'a> Engine<'a> {
                             height: metrics.height.max(run.style.line_height),
                             metrics,
                             white_space: run.style.white_space,
+                            overflow_wrap: run.style.overflow_wrap,
+                            word_break: run.style.word_break,
+                            join_without_space: false,
                             is_whitespace: false,
                             tab_style: None,
                             atomic_origin: None,
@@ -2120,6 +2510,9 @@ impl<'a> Engine<'a> {
                     descent: 0.0,
                 },
                 white_space: WhiteSpace::Normal,
+                overflow_wrap: OverflowWrap::Normal,
+                word_break: WordBreak::Normal,
+                join_without_space: false,
                 is_whitespace: true,
                 tab_style: None,
                 atomic_origin: None,
@@ -2158,6 +2551,9 @@ impl<'a> Engine<'a> {
                         descent: 0.0,
                     },
                     white_space: style.white_space,
+                    overflow_wrap: style.overflow_wrap,
+                    word_break: style.word_break,
+                    join_without_space: false,
                     is_whitespace: false,
                     tab_style: None,
                     atomic_origin: None,
@@ -2195,6 +2591,9 @@ impl<'a> Engine<'a> {
                         descent: 0.0,
                     },
                     white_space: style.white_space,
+                    overflow_wrap: style.overflow_wrap,
+                    word_break: style.word_break,
+                    join_without_space: false,
                     is_whitespace: false,
                     tab_style: None,
                     atomic_origin: None,
@@ -2218,6 +2617,9 @@ impl<'a> Engine<'a> {
                         descent: 0.0,
                     },
                     white_space: style.white_space,
+                    overflow_wrap: style.overflow_wrap,
+                    word_break: style.word_break,
+                    join_without_space: false,
                     is_whitespace: false,
                     tab_style: None,
                     atomic_origin: None,
@@ -2261,6 +2663,9 @@ impl<'a> Engine<'a> {
                 descent: 0.0,
             },
             white_space: style.white_space,
+            overflow_wrap: style.overflow_wrap,
+            word_break: style.word_break,
+            join_without_space: false,
             is_whitespace: false,
             tab_style: None,
             atomic_origin: Some((outer.x, outer.y)),
@@ -2292,6 +2697,9 @@ impl<'a> Engine<'a> {
             height: metrics.height.max(style.line_height),
             metrics,
             white_space: style.white_space,
+            overflow_wrap: style.overflow_wrap,
+            word_break: style.word_break,
+            join_without_space: false,
             is_whitespace,
             tab_style: Some(style.clone()),
             atomic_origin: None,
@@ -2323,6 +2731,9 @@ impl<'a> Engine<'a> {
                 descent: 0.0,
             },
             white_space,
+            overflow_wrap: OverflowWrap::Normal,
+            word_break: WordBreak::Normal,
+            join_without_space: false,
             is_whitespace: true,
             tab_style: None,
             atomic_origin: None,
@@ -2341,6 +2752,41 @@ impl<'a> Engine<'a> {
         let metrics = self.measure(&expanded, style);
         let width = metrics.width.max(0.0);
         (expanded, metrics, width)
+    }
+
+    fn piece_text_style(&self, piece: &Piece) -> Option<TextStyle> {
+        if let Some(style) = &piece.tab_style {
+            return Some(style.clone());
+        }
+        self.boxes
+            .get(piece.owner.index())
+            .and_then(|layout_box| layout_box.text.as_ref())
+            .map(|run| run.style.clone())
+    }
+
+    fn split_text_piece(&self, piece: &Piece, cut: usize, style: &TextStyle) -> (Piece, Piece) {
+        let prefix_text = &piece.text[..cut];
+        let suffix_text = &piece.text[cut..];
+        let prefix_metrics = self.measure(prefix_text, style);
+        let suffix_metrics = self.measure(suffix_text, style);
+        let mut prefix = piece.clone();
+        prefix.text = prefix_text.to_owned();
+        prefix.metrics = prefix_metrics;
+        prefix.width = prefix_metrics.width.max(0.0)
+            + if prefix.space_before {
+                prefix.space_width
+            } else {
+                0.0
+            };
+        prefix.height = prefix.height.max(prefix_metrics.height).max(style.line_height);
+        let mut suffix = piece.clone();
+        suffix.text = suffix_text.to_owned();
+        suffix.metrics = suffix_metrics;
+        suffix.width = suffix_metrics.width.max(0.0);
+        suffix.space_before = false;
+        suffix.join_without_space = true;
+        suffix.height = suffix.height.max(suffix_metrics.height).max(style.line_height);
+        (prefix, suffix)
     }
 
     fn layout_inline_run(
@@ -2389,7 +2835,7 @@ impl<'a> Engine<'a> {
         let mut line_has_content = false;
         let mut index = 0usize;
         while index < pieces.len() {
-            let piece = &pieces[index];
+            let piece = pieces[index].clone();
             if matches!(piece.kind, PieceKind::Break) {
                 let height = line_height.max(base_line_height).max(piece.height);
                 if !line.is_empty() {
@@ -2418,7 +2864,7 @@ impl<'a> Engine<'a> {
                 advance -= piece.space_width;
             }
             let overflow = line_width + advance > available_width + 0.01;
-            let should_wrap = if line.is_empty() {
+            let mut should_wrap = if line.is_empty() {
                 false
             } else {
                 match piece.white_space {
@@ -2431,8 +2877,87 @@ impl<'a> Engine<'a> {
                             line_has_content && overflow
                         }
                     }
+                    WhiteSpace::BreakSpaces => overflow,
                 }
             };
+            // A pre-wrap line containing only preserved leading spaces can wrap
+            // before an overflowing word once active overflow-wrap/word-break
+            // rules are present; default pre-wrap behavior stays unchanged.
+            if !should_wrap
+                && !line.is_empty()
+                && overflow
+                && piece.white_space == WhiteSpace::PreWrap
+                && !piece.is_whitespace
+            {
+                if self
+                    .piece_text_style(&piece)
+                    .is_some_and(|style| text_breaks_enabled(&style))
+                {
+                    should_wrap = true;
+                }
+            }
+
+            // Intra-word line breaking for overflow-wrap/word-break. Pieces that
+            // fit unchanged never reach the splitting branches, preserving the
+            // default layout exactly when the properties have default values.
+            let can_split_piece = matches!(piece.kind, PieceKind::Text)
+                && matches!(
+                    piece.white_space,
+                    WhiteSpace::Normal
+                        | WhiteSpace::PreLine
+                        | WhiteSpace::PreWrap
+                        | WhiteSpace::BreakSpaces
+                )
+                && !piece.is_whitespace
+                && piece.text.chars().nth(1).is_some()
+                && !piece.text.contains('\t');
+            if can_split_piece {
+                if let Some(style) = self.piece_text_style(&piece) {
+                    if text_breaks_enabled(&style) {
+                        if should_wrap && word_break_fills_line(&style) {
+                            let occupied = line_width
+                                + if piece.space_before {
+                                    piece.space_width
+                                } else {
+                                    0.0
+                                };
+                            let budget = available_width - occupied;
+                            if let Some((cut, _)) =
+                                fitting_prefix(&piece.text, budget, &style, self.measurer)
+                            {
+                                if cut > 0 && cut < piece.text.len() {
+                                    let (prefix, suffix) =
+                                        self.split_text_piece(&piece, cut, &style);
+                                    pieces[index] = prefix;
+                                    pieces.insert(index + 1, suffix);
+                                    continue;
+                                }
+                            }
+                        } else if line.is_empty() && overflow && !should_wrap {
+                            let cut = match fitting_prefix(
+                                &piece.text,
+                                available_width,
+                                &style,
+                                self.measurer,
+                            ) {
+                                Some((cut, _)) if cut > 0 && cut < piece.text.len() => Some(cut),
+                                _ => {
+                                    let first = first_scalar_len(&piece.text);
+                                    (first > 0 && first < piece.text.len()).then_some(first)
+                                }
+                            };
+                            if let Some(cut) = cut {
+                                let (prefix, suffix) =
+                                    self.split_text_piece(&piece, cut, &style);
+                                pieces[index] = prefix;
+                                pieces.insert(index + 1, suffix);
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+
             if should_wrap {
                 let height = line_height.max(base_line_height);
                 self.place_inline_line(&mut line, x, line_top, available_width, align, height);
@@ -2444,7 +2969,7 @@ impl<'a> Engine<'a> {
                 line_has_content = false;
                 continue;
             }
-            let mut placed_piece = piece.clone();
+            let mut placed_piece = piece;
             if let Some((text, metrics, width)) = resolved_tab {
                 placed_piece.text = text;
                 placed_piece.metrics = metrics;
@@ -2503,14 +3028,18 @@ impl<'a> Engine<'a> {
                         piece.metrics.width,
                         piece.metrics.height,
                     );
-                    let separator = match piece.white_space {
-                        WhiteSpace::Normal | WhiteSpace::NoWrap => " ",
-                        WhiteSpace::Pre | WhiteSpace::PreWrap => "",
-                        WhiteSpace::PreLine => {
-                            if piece.space_before {
-                                " "
-                            } else {
-                                ""
+                    let separator = if piece.join_without_space {
+                        ""
+                    } else {
+                        match piece.white_space {
+                            WhiteSpace::Normal | WhiteSpace::NoWrap => " ",
+                            WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces => "",
+                            WhiteSpace::PreLine => {
+                                if piece.space_before {
+                                    " "
+                                } else {
+                                    ""
+                                }
                             }
                         }
                     };
@@ -3116,6 +3645,8 @@ mod tests {
             text_align: crate::style::TextAlign::Left,
             text_transform: crate::style::TextTransform::None,
             white_space: crate::style::WhiteSpace::Normal,
+            overflow_wrap: crate::style::OverflowWrap::Normal,
+            word_break: crate::style::WordBreak::Normal,
         };
         let metrics = measurer.measure("abcd", &style);
         assert_eq!(metrics.width, 40.0);

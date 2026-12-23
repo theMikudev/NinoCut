@@ -417,6 +417,8 @@ pub enum WhiteSpace {
     PreWrap,
     /// Collapse spaces and tabs; preserve explicit newlines; allow wrapping at soft break opportunities.
     PreLine,
+    /// Preserve spaces (including trailing spaces), tabs, and explicit newlines; wrap at preserved spaces and soft break opportunities.
+    BreakSpaces,
 }
 
 impl WhiteSpace {
@@ -429,6 +431,7 @@ impl WhiteSpace {
             Self::Pre => "pre",
             Self::PreWrap => "pre-wrap",
             Self::PreLine => "pre-line",
+            Self::BreakSpaces => "break-spaces",
         }
     }
 
@@ -441,19 +444,75 @@ impl WhiteSpace {
     /// Whether explicit newline characters are preserved as line breaks.
     #[must_use]
     pub const fn preserves_newlines(self) -> bool {
-        matches!(self, Self::Pre | Self::PreWrap | Self::PreLine)
+        matches!(
+            self,
+            Self::Pre | Self::PreWrap | Self::PreLine | Self::BreakSpaces
+        )
     }
 
     /// Whether spaces and tabs are preserved verbatim.
     #[must_use]
     pub const fn preserves_spaces(self) -> bool {
-        matches!(self, Self::Pre | Self::PreWrap)
+        matches!(self, Self::Pre | Self::PreWrap | Self::BreakSpaces)
     }
 
     /// Whether automatic soft wrapping at break opportunities is enabled.
     #[must_use]
     pub const fn wraps(self) -> bool {
-        matches!(self, Self::Normal | Self::PreWrap | Self::PreLine)
+        matches!(
+            self,
+            Self::Normal | Self::PreWrap | Self::PreLine | Self::BreakSpaces
+        )
+    }
+}
+
+/// CSS overflow-wrap (legacy alias word-wrap) long-word break mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OverflowWrap {
+    /// Long unbroken words overflow instead of soft-wrapping inside the word.
+    #[default]
+    Normal,
+    /// Break an otherwise unbreakable word only when it cannot fit on a line by itself.
+    BreakWord,
+    /// Like break-word, and also considered when calculating min-content intrinsic widths.
+    Anywhere,
+}
+
+impl OverflowWrap {
+    /// Canonical CSS keyword.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::BreakWord => "break-word",
+            Self::Anywhere => "anywhere",
+        }
+    }
+}
+
+/// CSS word-break line-breaking mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WordBreak {
+    /// Default word-boundary line breaking (whitespace and explicit breaks).
+    #[default]
+    Normal,
+    /// Allow soft breaks between any two characters, including inside words.
+    BreakAll,
+    /// Prohibit CJK intra-word breaks; non-CJK behavior matches normal (this subset has no CJK break opportunities to suppress).
+    KeepAll,
+}
+
+impl WordBreak {
+    /// Canonical CSS keyword.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::BreakAll => "break-all",
+            Self::KeepAll => "keep-all",
+        }
     }
 }
 
@@ -862,6 +921,12 @@ pub struct TextStyle {
     /// White-space processing mode.
     #[serde(default)]
     pub white_space: WhiteSpace,
+    /// Long-word overflow wrapping mode.
+    #[serde(default)]
+    pub overflow_wrap: OverflowWrap,
+    /// Word-breaking mode.
+    #[serde(default)]
+    pub word_break: WordBreak,
 }
 
 /// Fully computed style for one element.
@@ -923,6 +988,12 @@ pub struct ComputedStyle {
     /// White-space processing mode.
     #[serde(default)]
     pub white_space: WhiteSpace,
+    /// Long-word overflow wrapping mode.
+    #[serde(default)]
+    pub overflow_wrap: OverflowWrap,
+    /// Word-breaking mode.
+    #[serde(default)]
+    pub word_break: WordBreak,
     /// Opacity in `0..=1`.
     pub opacity: f32,
     /// Overflow behavior.
@@ -1023,6 +1094,8 @@ impl ComputedStyle {
             text_align: TextAlign::Left,
             text_transform: TextTransform::None,
             white_space: WhiteSpace::Normal,
+            overflow_wrap: OverflowWrap::Normal,
+            word_break: WordBreak::Normal,
             opacity: 1.0,
             overflow: Overflow::Visible,
             transform: Vec::new(),
@@ -1067,6 +1140,8 @@ impl ComputedStyle {
         style.text_align = parent.text_align;
         style.text_transform = parent.text_transform;
         style.white_space = parent.white_space;
+        style.overflow_wrap = parent.overflow_wrap;
+        style.word_break = parent.word_break;
         style.custom_properties = parent.custom_properties.clone();
         style
     }
@@ -1111,6 +1186,8 @@ impl ComputedStyle {
             text_align: self.text_align,
             text_transform: self.text_transform,
             white_space: self.white_space,
+            overflow_wrap: self.overflow_wrap,
+            word_break: self.word_break,
         }
     }
 

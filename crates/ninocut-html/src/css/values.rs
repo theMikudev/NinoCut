@@ -10,8 +10,9 @@ use crate::style::{
     AlignContent, AlignItems, AlignSelf, AnimationDirection, AnimationFillMode, BackgroundImage,
     BorderStyle, BoxShadow, BoxSizing, Dimension, Display, Easing, FlexDirection, FlexWrap,
     FontStyle, GradientStop, GridAutoFlow, GridLine, GridPlacement, IterationCount,
-    JustifyContent, LineHeight, LinearGradient, Overflow, Position, RadialGradient, RadialShape,
-    Radius, TextAlign, TextTransform, TextShadow, TrackSize, TransformOp, WhiteSpace,
+    JustifyContent, LineHeight, LinearGradient, Overflow, OverflowWrap, Position, RadialGradient,
+    RadialShape, Radius, TextAlign, TextTransform, TextShadow, TrackSize, TransformOp, WhiteSpace,
+    WordBreak,
 };
 
 use super::syntax::{
@@ -66,6 +67,8 @@ pub enum PropertyId {
     TextAlign,
     TextTransform,
     WhiteSpace,
+    OverflowWrap,
+    WordBreak,
     Opacity,
     Overflow,
     Transform,
@@ -155,6 +158,8 @@ impl PropertyId {
             Self::TextAlign => "text-align",
             Self::TextTransform => "text-transform",
             Self::WhiteSpace => "white-space",
+            Self::OverflowWrap => "overflow-wrap",
+            Self::WordBreak => "word-break",
             Self::Opacity => "opacity",
             Self::Overflow => "overflow",
             Self::Transform => "transform",
@@ -244,6 +249,8 @@ impl PropertyId {
             "text-align" => Self::TextAlign,
             "text-transform" => Self::TextTransform,
             "white-space" => Self::WhiteSpace,
+            "overflow-wrap" | "word-wrap" => Self::OverflowWrap,
+            "word-break" => Self::WordBreak,
             "opacity" => Self::Opacity,
             "overflow" => Self::Overflow,
             "transform" => Self::Transform,
@@ -368,6 +375,8 @@ pub enum PropertyValue {
     TextAlign(TextAlign),
     TextTransform(TextTransform),
     WhiteSpace(WhiteSpace),
+    OverflowWrap(OverflowWrap),
+    WordBreak(WordBreak),
     Opacity(f32),
     Overflow(Overflow),
     Transform(Vec<TransformOp>),
@@ -1612,12 +1621,7 @@ fn parse_white_space(components: &[Component], property: &str) -> Result<Propert
         "pre" => WhiteSpace::Pre,
         "pre-wrap" => WhiteSpace::PreWrap,
         "pre-line" => WhiteSpace::PreLine,
-        "break-spaces" => {
-            return Err(ValueError::unsupported(
-                property,
-                "white-space: break-spaces is not supported",
-            ))
-        }
+        "break-spaces" => WhiteSpace::BreakSpaces,
         other => {
             return Err(ValueError::unsupported(
                 property,
@@ -1626,6 +1630,50 @@ fn parse_white_space(components: &[Component], property: &str) -> Result<Propert
         }
     };
     Ok(PropertyValue::WhiteSpace(mode))
+}
+
+fn parse_overflow_wrap(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let Some(component) = single(components) else {
+        return Err(ValueError::invalid(property, "expected a single overflow-wrap keyword"));
+    };
+    let Component::Ident(value) = component else {
+        return Err(ValueError::invalid(property, "expected an overflow-wrap keyword"));
+    };
+    let value = value.to_ascii_lowercase();
+    let mode = match value.as_str() {
+        "normal" => OverflowWrap::Normal,
+        "break-word" => OverflowWrap::BreakWord,
+        "anywhere" => OverflowWrap::Anywhere,
+        other => {
+            return Err(ValueError::unsupported(
+                property,
+                format!("overflow-wrap: {other} is not supported"),
+            ))
+        }
+    };
+    Ok(PropertyValue::OverflowWrap(mode))
+}
+
+fn parse_word_break(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let Some(component) = single(components) else {
+        return Err(ValueError::invalid(property, "expected a single word-break keyword"));
+    };
+    let Component::Ident(value) = component else {
+        return Err(ValueError::invalid(property, "expected a word-break keyword"));
+    };
+    let value = value.to_ascii_lowercase();
+    let mode = match value.as_str() {
+        "normal" => WordBreak::Normal,
+        "break-all" => WordBreak::BreakAll,
+        "keep-all" => WordBreak::KeepAll,
+        other => {
+            return Err(ValueError::unsupported(
+                property,
+                format!("word-break: {other} is not supported"),
+            ))
+        }
+    };
+    Ok(PropertyValue::WordBreak(mode))
 }
 
 fn parse_overflow(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
@@ -2023,6 +2071,8 @@ pub(crate) fn parse_property(
         PropertyId::TextAlign => parse_text_align(components, name),
         PropertyId::TextTransform => parse_text_transform(components, name),
         PropertyId::WhiteSpace => parse_white_space(components, name),
+        PropertyId::OverflowWrap => parse_overflow_wrap(components, name),
+        PropertyId::WordBreak => parse_word_break(components, name),
         PropertyId::Opacity => parse_opacity(components, name),
         PropertyId::Overflow => parse_overflow(components, name),
         PropertyId::Transform => parse_transform(components, context, name),

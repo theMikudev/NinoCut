@@ -141,20 +141,34 @@ automatically; explicit `<br>` and block boundaries still break lines; long
 text overflows its box unchanged and clipping follows `overflow`), `pre`
 (preserve spaces/tabs and explicit newlines; no automatic wrapping),
 `pre-wrap` (preserve spaces/tabs and explicit newlines; wrap at preserved
-break opportunities, keeping trailing spaces on the previous line), and
+break opportunities, keeping trailing spaces on the previous line),
 `pre-line` (collapse spaces/tabs, preserve explicit newlines, allow
-wrapping). Tabs expand deterministically to the next multiple of eight space
-advances from the start of the line and are emitted as spaces. The modes apply
-to layout line boxes, height/width measurement, flex/grid max-content sizing,
-inline-block widths, appended HTML rendering, forced states, materialized text
-nodes, and HTML frame semantic export. Unsupported values such as
-`break-spaces` report `html_unsupported_value`; malformed or multi-keyword
-values report `html_invalid_value`; supported values never emit
-`html_unsupported_property`. Limits: long unbroken words do not soft-break,
-line breaking remains space/newline based (no full Unicode/bidi break rules),
-the `<pre>` element does not implicitly set `white-space: pre` (set the CSS
-property explicitly), and preserved whitespace at a pre-wrap line end may
-remain/hang rather than being trimmed as in a full browser text engine.
+wrapping), and `break-spaces` (preserve spaces including trailing spaces and
+explicit newlines; each preserved space is a wrap opportunity and space is
+never trimmed; approximated per-space wrapping rather than full browser
+break-spaces typography). Tabs expand deterministically to the next multiple
+of eight space advances from the start of the line and are emitted as spaces.
+The `<pre>` element defaults to UA `white-space: pre`; an author rule with an
+explicit `white-space` overrides it, and descendants inherit the computed
+value. `overflow-wrap` (inherited; legacy alias `word-wrap` accepted) supports
+`normal`, `break-word`, and `anywhere`; `word-break` (inherited) supports
+`normal`, `break-all`, and `keep-all`. `normal` keeps long unbroken words
+overflowing; `break-word`/`anywhere` break a word only when it cannot fit on
+a line by itself; `break-all` allows breaks between any characters and fills
+the remaining line; `keep-all` behaves like `normal` here because no CJK/UAX
+#14 intra-word opportunities exist to suppress. `anywhere` and `break-all`
+reduce min-content widths to the widest scalar, `break-word` keeps longest-word
+min-content. All breaks use UTF-8 scalar boundaries (no splitting inside a
+code point). These properties and modes apply to layout line boxes/heights,
+flex/grid/inline-block intrinsic sizing, appended HTML rendering, forced
+states, materialized text nodes, and HTML frame semantic export. Malformed or
+non-keyword values report `html_invalid_value`; unsupported keywords report
+`html_unsupported_value`; supported values never emit
+`html_unsupported_property`. Limits: line breaking remains space/newline and
+explicit word-breaking based (no full UAX #14, CJK per-character, or bidi
+rules), final shaping/kerning is an approximation of browser text layout, and
+preserved whitespace at a pre-wrap line end may remain/hang rather than being
+trimmed as in a full browser text engine.
 
 **Text stroke:** native text nodes do not render `material.stroke` or
 `material.stroke_gradient`. Setting a stroke is accepted by the editor but

@@ -1410,7 +1410,7 @@ fn white_space_parses_cascades_inherits_and_diagnoses_invalid_values() {
         <div id="pl" style="white-space: pre-line"></div>
         <div id="css"></div>
         <div id="ov" style="white-space: nowrap"><span id="ovc" style="white-space: normal">x</span></div>
-        <div id="bad-break" style="white-space: break-spaces"></div>
+        <div id="break-spaces" style="white-space: break-spaces"><span id="break-spaces-child">x</span></div>
         <div id="bad-word" style="white-space: wat"></div>
         <div id="bad-multi" style="white-space: pre nowrap"></div>
     "#;
@@ -1437,7 +1437,8 @@ fn white_space_parses_cascades_inherits_and_diagnoses_invalid_values() {
     assert_eq!(mode("css"), ninocut_html::WhiteSpace::PreWrap);
     assert_eq!(mode("ov"), ninocut_html::WhiteSpace::NoWrap);
     assert_eq!(mode("ovc"), ninocut_html::WhiteSpace::Normal);
-    assert_eq!(mode("bad-break"), ninocut_html::WhiteSpace::Normal);
+    assert_eq!(mode("break-spaces"), ninocut_html::WhiteSpace::BreakSpaces);
+    assert_eq!(mode("break-spaces-child"), ninocut_html::WhiteSpace::BreakSpaces);
     assert_eq!(mode("bad-word"), ninocut_html::WhiteSpace::Normal);
     assert_eq!(mode("bad-multi"), ninocut_html::WhiteSpace::Normal);
 
@@ -1463,8 +1464,8 @@ fn white_space_parses_cascades_inherits_and_diagnoses_invalid_values() {
     assert!(
         unsupported
             .iter()
-            .any(|message| message.contains("break-spaces")),
-        "break-spaces must be reported unsupported: {unsupported:?}"
+            .all(|message| !message.contains("break-spaces")),
+        "break-spaces must be supported: {unsupported:?}"
     );
     assert!(
         unsupported.iter().any(|message| message.contains("wat")),
@@ -1643,6 +1644,390 @@ fn white_space_intrinsic_sizing_applies_to_flex_grid_and_inline_blocks() {
     let ib_nowrap_text = text_run(&compilation, "ib-nowrap");
     assert_eq!(ib_nowrap_text.lines.len(), 1);
     assert_eq!(ib_nowrap_text.lines[0].text, "aa bb");
+}
+
+#[test]
+fn overflow_wrap_and_word_break_parse_cascade_inherit_alias_and_diagnose() {
+    assert!(ninocut_html::is_supported_property("overflow-wrap"));
+    assert!(ninocut_html::is_supported_property("word-wrap"));
+    assert!(ninocut_html::is_supported_property("word-break"));
+    assert_eq!(
+        ninocut_html::PropertyId::from_name("word-wrap"),
+        Some(ninocut_html::PropertyId::OverflowWrap)
+    );
+    let context = ninocut_html::ValueContext::default();
+    assert_eq!(
+        ninocut_html::parse_declared_value(ninocut_html::PropertyId::OverflowWrap, "break-word", context)
+            .expect("parse break-word"),
+        ninocut_html::PropertyValue::OverflowWrap(ninocut_html::OverflowWrap::BreakWord)
+    );
+    assert_eq!(
+        ninocut_html::parse_declared_value(ninocut_html::PropertyId::OverflowWrap, "anywhere", context)
+            .expect("parse anywhere"),
+        ninocut_html::PropertyValue::OverflowWrap(ninocut_html::OverflowWrap::Anywhere)
+    );
+    assert_eq!(
+        ninocut_html::parse_declared_value(ninocut_html::PropertyId::WordBreak, "break-all", context)
+            .expect("parse break-all"),
+        ninocut_html::PropertyValue::WordBreak(ninocut_html::WordBreak::BreakAll)
+    );
+    assert_eq!(
+        ninocut_html::parse_declared_value(ninocut_html::PropertyId::WordBreak, "keep-all", context)
+            .expect("parse keep-all"),
+        ninocut_html::PropertyValue::WordBreak(ninocut_html::WordBreak::KeepAll)
+    );
+    assert_eq!(
+        ninocut_html::parse_declared_value(ninocut_html::PropertyId::OverflowWrap, "normal", context)
+            .expect("parse normal"),
+        ninocut_html::PropertyValue::OverflowWrap(ninocut_html::OverflowWrap::Normal)
+    );
+    assert_eq!(
+        ninocut_html::parse_declared_value(ninocut_html::PropertyId::WordBreak, "normal", context)
+            .expect("parse normal"),
+        ninocut_html::PropertyValue::WordBreak(ninocut_html::WordBreak::Normal)
+    );
+
+    let html = r#"
+        <div id="css-wrap"><span id="css-wrap-child">x</span></div>
+        <div id="alias" style="word-wrap: break-word"><span id="alias-child">x</span></div>
+        <div id="break" style="word-break: break-all"></div>
+        <div id="keep" style="word-break: keep-all"></div>
+        <div id="swap" style="overflow-wrap: anywhere; word-break: break-all">
+            <span id="swap-child" style="overflow-wrap: normal; word-break: keep-all">x</span>
+        </div>
+        <div id="bad-ident" style="overflow-wrap: wat; word-break: wat"></div>
+        <div id="bad-shape" style="overflow-wrap: break-word anywhere; word-break: normal break-all"></div>
+        <div id="bad-type" style="overflow-wrap: 4px; word-break: 3"></div>
+    "#;
+    let css = r#"
+        #css-wrap { overflow-wrap: anywhere; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    let style = |id: &str| compilation.style(element(&compilation, id)).expect("style");
+    assert_eq!(style("css-wrap").overflow_wrap, ninocut_html::OverflowWrap::Anywhere);
+    assert_eq!(style("css-wrap-child").overflow_wrap, ninocut_html::OverflowWrap::Anywhere);
+    assert_eq!(style("alias").overflow_wrap, ninocut_html::OverflowWrap::BreakWord);
+    assert_eq!(style("alias-child").overflow_wrap, ninocut_html::OverflowWrap::BreakWord);
+    assert_eq!(style("alias").word_break, ninocut_html::WordBreak::Normal);
+    assert_eq!(style("break").word_break, ninocut_html::WordBreak::BreakAll);
+    assert_eq!(style("keep").word_break, ninocut_html::WordBreak::KeepAll);
+    assert_eq!(style("swap").overflow_wrap, ninocut_html::OverflowWrap::Anywhere);
+    assert_eq!(style("swap").word_break, ninocut_html::WordBreak::BreakAll);
+    assert_eq!(style("swap-child").overflow_wrap, ninocut_html::OverflowWrap::Normal);
+    assert_eq!(style("swap-child").word_break, ninocut_html::WordBreak::KeepAll);
+    assert_eq!(style("bad-ident").overflow_wrap, ninocut_html::OverflowWrap::Normal);
+    assert_eq!(style("bad-ident").word_break, ninocut_html::WordBreak::Normal);
+    assert_eq!(style("bad-shape").overflow_wrap, ninocut_html::OverflowWrap::Normal);
+    assert_eq!(style("bad-type").word_break, ninocut_html::WordBreak::Normal);
+
+    assert!(
+        compilation
+            .diagnostics
+            .with_code(DiagnosticCode::UnsupportedProperty)
+            .all(|diagnostic| {
+                !diagnostic.message.contains("overflow-wrap")
+                    && !diagnostic.message.contains("word-wrap")
+                    && !diagnostic.message.contains("word-break")
+            }),
+        "supported text-flow properties must not emit html_unsupported_property"
+    );
+    let invalid: Vec<&str> = compilation
+        .diagnostics
+        .with_code(DiagnosticCode::InvalidValue)
+        .filter(|diagnostic| {
+            diagnostic.message.contains("overflow-wrap") || diagnostic.message.contains("word-break")
+        })
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert!(
+        invalid.iter().any(|message| message.contains("overflow-wrap")),
+        "multi-keyword overflow-wrap should be invalid: {invalid:?}"
+    );
+    assert!(
+        invalid.iter().any(|message| message.contains("word-break")),
+        "multi-keyword word-break should be invalid: {invalid:?}"
+    );
+    let unsupported: Vec<&str> = compilation
+        .diagnostics
+        .with_code(DiagnosticCode::UnsupportedValue)
+        .filter(|diagnostic| {
+            diagnostic.message.contains("overflow-wrap") || diagnostic.message.contains("word-break")
+        })
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert!(
+        unsupported.iter().any(|message| message.contains("wat")),
+        "unknown keywords should be reported unsupported: {unsupported:?}"
+    );
+}
+
+#[test]
+fn long_word_breaking_modes_wrap_lines_and_update_metrics() {
+    let html = "<div id=\"normal\">abcdefghij</div>\
+        <div id=\"breakword\">abcdefghij</div>\
+        <div id=\"anywhere\">abcdefghij</div>\
+        <div id=\"breakall\">abcdefghij</div>\
+        <div id=\"n-space\">ab cdefghij</div>\
+        <div id=\"b-space\">ab cdefghij</div>\
+        <div id=\"a-space\">ab cdefghij</div>\
+        <div id=\"all-space\">ab cdefghij</div>\
+        <div id=\"keep\">ab cdefghij</div>";
+    let css = r#"
+        body { margin: 0; font-size: 10px; line-height: 12px; }
+        #normal, #breakword, #anywhere, #breakall,
+        #n-space, #b-space, #a-space, #all-space, #keep { width: 30px; }
+        #breakword, #b-space { overflow-wrap: break-word; }
+        #anywhere, #a-space { overflow-wrap: anywhere; }
+        #breakall, #all-space { word-break: break-all; }
+        #keep { word-break: keep-all; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    assert!(
+        compilation
+            .diagnostics
+            .with_code(DiagnosticCode::UnsupportedProperty)
+            .all(|diagnostic| {
+                !diagnostic.message.contains("overflow-wrap")
+                    && !diagnostic.message.contains("word-break")
+            })
+    );
+
+    let normal = text_run(&compilation, "normal");
+    assert_eq!(normal.lines.len(), 1);
+    assert_eq!(normal.lines[0].text, "abcdefghij");
+    approx(normal.lines[0].rect.width, 50.0);
+    approx(layout_box(&compilation, "normal").content.height, 12.0);
+
+    for id in ["breakword", "anywhere", "breakall"] {
+        let run = text_run(&compilation, id);
+        assert_eq!(run.lines.len(), 2, "{id} lines: {:?}", run.lines);
+        assert_eq!(run.lines[0].text, "abcdef");
+        assert_eq!(run.lines[1].text, "ghij");
+        approx(run.lines[0].rect.width, 30.0);
+        approx(run.lines[1].rect.width, 20.0);
+        approx(run.lines[1].rect.y - run.lines[0].rect.y, 12.0);
+        approx(layout_box(&compilation, id).content.height, 24.0);
+    }
+
+    let n_space = text_run(&compilation, "n-space");
+    assert_eq!(n_space.lines.len(), 2);
+    assert_eq!(n_space.lines[0].text, "ab");
+    assert_eq!(n_space.lines[1].text, "cdefghij");
+    approx(n_space.lines[1].rect.width, 40.0);
+
+    let keep = text_run(&compilation, "keep");
+    assert_eq!(keep.lines.len(), 2);
+    assert_eq!(keep.lines[0].text, "ab");
+    assert_eq!(keep.lines[1].text, "cdefghij");
+
+    for id in ["b-space", "a-space"] {
+        let run = text_run(&compilation, id);
+        assert_eq!(run.lines.len(), 3, "{id} lines: {:?}", run.lines);
+        assert_eq!(run.lines[0].text, "ab");
+        assert_eq!(run.lines[1].text, "cdefgh");
+        assert_eq!(run.lines[2].text, "ij");
+        approx(run.lines[1].rect.width, 30.0);
+        approx(run.lines[2].rect.width, 10.0);
+        approx(layout_box(&compilation, id).content.height, 36.0);
+    }
+
+    let all_space = text_run(&compilation, "all-space");
+    assert_eq!(all_space.lines.len(), 2, "lines: {:?}", all_space.lines);
+    assert_eq!(all_space.lines[0].text, "ab cde");
+    assert_eq!(all_space.lines[1].text, "fghij");
+    approx(all_space.lines[0].rect.width, 30.0);
+    approx(all_space.lines[1].rect.width, 25.0);
+    approx(layout_box(&compilation, "all-space").content.height, 24.0);
+}
+
+#[test]
+fn long_word_breaking_pre_wrap_and_multibyte_text_are_scalar_safe() {
+    let html = "<div id=\"prewrap\">aa superlongword</div>\
+        <div id=\"cjk\">日本語日本語</div>\
+        <div id=\"latin\">éééééé</div>\
+        <div id=\"prewrap-normal\">aa superlongword</div>";
+    let css = r#"
+        body { margin: 0; font-size: 10px; line-height: 12px; }
+        #prewrap, #prewrap-normal { width: 30px; white-space: pre-wrap; }
+        #prewrap { overflow-wrap: break-word; }
+        #cjk { width: 15px; overflow-wrap: break-word; }
+        #latin { width: 15px; word-break: break-all; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+
+    let prewrap = text_run(&compilation, "prewrap");
+    let texts: Vec<&str> = prewrap.lines.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(texts, vec!["aa ", "superl", "ongwor", "d"]);
+    approx(layout_box(&compilation, "prewrap").content.height, 48.0);
+
+    let prewrap_normal = text_run(&compilation, "prewrap-normal");
+    assert_eq!(prewrap_normal.lines.len(), 2);
+    assert_eq!(prewrap_normal.lines[0].text, "aa ");
+    assert_eq!(prewrap_normal.lines[1].text, "superlongword");
+    approx(prewrap_normal.lines[1].rect.width, 65.0);
+    approx(layout_box(&compilation, "prewrap-normal").content.height, 24.0);
+
+    let cjk = text_run(&compilation, "cjk");
+    let cjk_texts: Vec<&str> = cjk.lines.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(cjk_texts, vec!["日本語", "日本語"]);
+    assert_eq!(cjk_texts.concat(), "日本語日本語");
+    approx(layout_box(&compilation, "cjk").content.height, 24.0);
+
+    let latin = text_run(&compilation, "latin");
+    let latin_texts: Vec<&str> = latin.lines.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(latin_texts, vec!["ééé", "ééé"]);
+    assert_eq!(latin_texts.concat(), "éééééé");
+    approx(layout_box(&compilation, "latin").content.height, 24.0);
+}
+
+#[test]
+fn break_spaces_preserves_trailing_spaces_and_wraps_at_spaces() {
+    let html = "<div id=\"spaces\">aa   bb</div>\
+        <div id=\"lines\">aa  \nbb</div>";
+    let css = r#"
+        body { margin: 0; font-size: 10px; line-height: 12px; }
+        #spaces, #lines { width: 30px; white-space: break-spaces; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    assert!(
+        compilation
+            .diagnostics
+            .with_code(DiagnosticCode::UnsupportedValue)
+            .all(|diagnostic| !diagnostic.message.contains("break-spaces"))
+    );
+    assert!(
+        compilation
+            .diagnostics
+            .with_code(DiagnosticCode::UnsupportedProperty)
+            .all(|diagnostic| !diagnostic.message.contains("white-space"))
+    );
+
+    let spaces = text_run(&compilation, "spaces");
+    assert_eq!(spaces.lines.len(), 2);
+    assert_eq!(spaces.lines[0].text, "aa   ");
+    assert_eq!(spaces.lines[1].text, "bb");
+    approx(spaces.lines[0].rect.width, 25.0);
+    approx(spaces.lines[1].rect.width, 10.0);
+    approx(layout_box(&compilation, "spaces").content.height, 24.0);
+
+    let lines = text_run(&compilation, "lines");
+    assert_eq!(lines.lines.len(), 2);
+    assert_eq!(lines.lines[0].text, "aa  ");
+    assert_eq!(lines.lines[1].text, "bb");
+    approx(layout_box(&compilation, "lines").content.height, 24.0);
+}
+
+#[test]
+fn pre_elements_default_to_pre_white_space_and_author_rules_override_it() {
+    let html = r#"
+        <pre id="default">aa   bb
+cc	dd</pre>
+        <pre id="inline-normal" style="white-space: normal">aa   bb cc</pre>
+        <pre id="css-pre-line">aa   bb cc</pre>
+        <pre id="parent"><span id="child">aa   bb</span></pre>
+        <div id="plain">aa   bb</div>
+    "#;
+    let css = r#"
+        body { margin: 0; font-size: 10px; line-height: 12px; }
+        #default, #inline-normal, #css-pre-line, #parent, #plain { width: 30px; }
+        #css-pre-line { white-space: pre-line; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    let style = |id: &str| compilation.style(element(&compilation, id)).expect("style");
+
+    assert_eq!(style("default").white_space, ninocut_html::WhiteSpace::Pre);
+    assert_eq!(style("parent").white_space, ninocut_html::WhiteSpace::Pre);
+    assert_eq!(style("child").white_space, ninocut_html::WhiteSpace::Pre);
+    assert_eq!(style("inline-normal").white_space, ninocut_html::WhiteSpace::Normal);
+    assert_eq!(style("css-pre-line").white_space, ninocut_html::WhiteSpace::PreLine);
+    assert_eq!(style("plain").white_space, ninocut_html::WhiteSpace::Normal);
+
+    let default_pre = text_run(&compilation, "default");
+    assert_eq!(default_pre.lines.len(), 2);
+    assert_eq!(default_pre.lines[0].text, "aa   bb");
+    assert_eq!(default_pre.lines[1].text, "cc      dd");
+    approx(default_pre.lines[0].rect.width, 35.0);
+    approx(default_pre.lines[1].rect.width, 50.0);
+    approx(layout_box(&compilation, "default").content.height, 24.0);
+
+    let inline_normal = text_run(&compilation, "inline-normal");
+    assert_eq!(inline_normal.lines.len(), 2);
+    assert_eq!(inline_normal.lines[0].text, "aa bb");
+    assert_eq!(inline_normal.lines[1].text, "cc");
+    approx(layout_box(&compilation, "inline-normal").content.height, 24.0);
+
+    let css_pre_line = text_run(&compilation, "css-pre-line");
+    assert_eq!(css_pre_line.lines.len(), 2);
+    assert_eq!(css_pre_line.lines[0].text, "aa bb");
+    assert_eq!(css_pre_line.lines[1].text, "cc");
+
+    assert!(
+        compilation
+            .diagnostics
+            .with_code(DiagnosticCode::UnsupportedProperty)
+            .all(|diagnostic| !diagnostic.message.contains("white-space"))
+    );
+}
+
+#[test]
+fn text_flow_breaking_applies_to_flex_grid_and_inline_block_intrinsic_sizing() {
+    let html = r#"
+        <span id="ib-normal" class="ib">abcdefghij</span>
+        <span id="ib-breakword" class="ib">abcdefghij</span>
+        <span id="ib-anywhere" class="ib">abcdefghij</span>
+        <span id="ib-breakall" class="ib">abcdefghij</span>
+        <div id="flex-normal"><div id="flex-normal-item">abcdefghij</div></div>
+        <div id="flex-breakword"><div id="flex-breakword-item">abcdefghij</div></div>
+        <div id="flex-anywhere"><div id="flex-anywhere-item">abcdefghij</div></div>
+        <div id="flex-breakall"><div id="flex-breakall-item">abcdefghij</div></div>
+        <div id="flex-spaces"><div id="flex-spaces-item">aa   bb</div></div>
+        <div id="grid-breakword"><div id="grid-breakword-item">abcdefghij</div></div>
+        <div id="grid-anywhere"><div id="grid-anywhere-item">abcdefghij</div></div>
+    "#;
+    let css = r#"
+        body { margin: 0; font-size: 10px; line-height: 12px; }
+        .ib { display: inline-block; }
+        #ib-breakword { overflow-wrap: break-word; }
+        #ib-anywhere { overflow-wrap: anywhere; }
+        #ib-breakall { word-break: break-all; }
+        #flex-normal, #flex-breakword, #flex-anywhere, #flex-breakall {
+            display: flex; width: 30px;
+        }
+        #flex-spaces { display: flex; width: 200px; }
+        #flex-spaces-item { white-space: break-spaces; flex: none; }
+        #flex-breakword-item { overflow-wrap: break-word; }
+        #flex-anywhere-item { overflow-wrap: anywhere; }
+        #flex-breakall-item { word-break: break-all; }
+        #grid-breakword, #grid-anywhere { display: grid; grid-template-columns: 30px; width: 30px; }
+        #grid-breakword-item { overflow-wrap: break-word; }
+        #grid-anywhere-item { overflow-wrap: anywhere; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+
+    approx(layout_box(&compilation, "ib-normal").content.width, 50.0);
+    approx(layout_box(&compilation, "ib-breakword").content.width, 50.0);
+    approx(layout_box(&compilation, "ib-anywhere").content.width, 5.0);
+    approx(layout_box(&compilation, "ib-breakall").content.width, 5.0);
+    approx(layout_box(&compilation, "ib-normal").content.height, 12.0);
+    approx(layout_box(&compilation, "ib-anywhere").content.height, 120.0);
+    approx(layout_box(&compilation, "ib-breakall").content.height, 120.0);
+
+    approx(layout_box(&compilation, "flex-normal-item").content.width, 30.0);
+    approx(layout_box(&compilation, "flex-normal-item").content.height, 12.0);
+    approx(layout_box(&compilation, "flex-breakword-item").content.width, 30.0);
+    approx(layout_box(&compilation, "flex-breakword-item").content.height, 24.0);
+    approx(layout_box(&compilation, "flex-anywhere-item").content.height, 24.0);
+    approx(layout_box(&compilation, "flex-breakall-item").content.height, 24.0);
+    let flex_spaces = layout_box(&compilation, "flex-spaces-item");
+    approx(flex_spaces.content.width, 35.0);
+    let flex_spaces_run = text_run(&compilation, "flex-spaces-item");
+    assert_eq!(flex_spaces_run.lines.len(), 1);
+    assert_eq!(flex_spaces_run.lines[0].text, "aa   bb");
+
+    approx(layout_box(&compilation, "grid-breakword").content.height, 24.0);
+    approx(layout_box(&compilation, "grid-breakword-item").content.height, 24.0);
+    approx(layout_box(&compilation, "grid-anywhere").content.height, 24.0);
+    approx(layout_box(&compilation, "grid-anywhere-item").content.height, 24.0);
 }
 
 #[test]

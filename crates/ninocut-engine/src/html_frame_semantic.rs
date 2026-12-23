@@ -11,8 +11,8 @@ use ninocut_core::{Rect, Vec2};
 use ninocut_html::layout::{BoxId, BoxKind};
 use ninocut_html::style::{
     BackgroundImage, BorderStyle, FontStyle as HtmlFontStyle, GradientStop as HtmlGradientStop,
-    LinearGradient, RadialGradient, RadialShape as HtmlRadialShape, TextAlign as HtmlTextAlign,
-    TextStyle as HtmlTextStyle,
+    LinearGradient, OverflowWrap, RadialGradient, RadialShape as HtmlRadialShape,
+    TextAlign as HtmlTextAlign, TextStyle as HtmlTextStyle, WordBreak,
 };
 use ninocut_html::Compilation;
 use ninocut_render::display::Affine;
@@ -185,6 +185,12 @@ fn emit_element(
     css.push("transform", &matrix_at(world, border.x, border.y));
     css.push("opacity", &number(opacity));
     css.push("white-space", style.white_space.as_str());
+    if style.overflow_wrap != OverflowWrap::Normal {
+        css.push("overflow-wrap", style.overflow_wrap.as_str());
+    }
+    if style.word_break != WordBreak::Normal {
+        css.push("word-break", style.word_break.as_str());
+    }
     if opacity < 1.0 {
         add_feature(
             features,
@@ -372,6 +378,12 @@ fn emit_text_line(
     css.push("color", &css_color(style.color));
     css.push("text-align", text_align_css(style.text_align));
     css.push("white-space", "pre");
+    if style.overflow_wrap != OverflowWrap::Normal {
+        css.push("overflow-wrap", style.overflow_wrap.as_str());
+    }
+    if style.word_break != WordBreak::Normal {
+        css.push("word-break", style.word_break.as_str());
+    }
 
     let mut shadow_css = Vec::new();
     for shadow in shadows {

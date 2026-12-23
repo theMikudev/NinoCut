@@ -15,7 +15,7 @@ use crate::dom::{Dom, NodeId};
 use crate::state::ResolvedStates;
 use crate::style::{
     AnimationDirection, AnimationFillMode, AnimationSpec, BorderStyle, ComputedStyle, Dimension,
-    Display, Easing, FontStyle, IterationCount, TransitionSpec,
+    Display, Easing, FontStyle, IterationCount, TransitionSpec, WhiteSpace,
 };
 
 /// A rule flattened for matching, keeping its stylesheet for diagnostics.
@@ -255,6 +255,10 @@ fn apply_value(
             style.text_transform = value
         }
         (PropertyId::WhiteSpace, PropertyValue::WhiteSpace(value)) => style.white_space = value,
+        (PropertyId::OverflowWrap, PropertyValue::OverflowWrap(value)) => {
+            style.overflow_wrap = value
+        }
+        (PropertyId::WordBreak, PropertyValue::WordBreak(value)) => style.word_break = value,
         (PropertyId::Opacity, PropertyValue::Opacity(value)) => style.opacity = value,
         (PropertyId::Overflow, PropertyValue::Overflow(value)) => style.overflow = value,
         (PropertyId::Transform, PropertyValue::Transform(value)) => style.transform = value,
@@ -385,6 +389,9 @@ fn apply_ua_defaults(style: &mut ComputedStyle, tag: &str, parent_font_size: f32
             if tag == "pre" {
                 style.margin.top = Dimension::Px(parent_font_size);
                 style.margin.bottom = Dimension::Px(parent_font_size);
+                // The HTML UA stylesheet gives <pre> white-space: pre; author
+                // declarations applied afterwards override it as usual.
+                style.white_space = WhiteSpace::Pre;
             }
         }
         "strong" | "b" => style.font_weight = 700,

@@ -64,8 +64,11 @@
 //! * Each text node is a single box whose fragments span lines; inline element
 //!   boxes are represented by one union box plus per-line fragments.
 //! * Grid \`auto-flow: column\` falls back to row flow with a diagnostic.
-//! * No rendering, font loading, shaping, bidi, or line-breaking rules beyond
-//!   word wrap are part of this crate.
+//! * No rendering, font loading, shaping, or bidi are part of this crate.
+//!   Line breaking is simplified to whitespace/explicit breaks plus
+//!   `overflow-wrap`/`word-break` character-boundary breaking (no full
+//!   UAX #14 or CJK per-character rules; `word-break: keep-all` matches
+//!   `normal`).
 //!
 //! # Determinism
 //!
@@ -381,7 +384,7 @@ pub use style::{
     AlignContent, AlignItems, AlignSelf, AnimationDirection, AnimationFillMode, AnimationSpec,
     BackgroundImage, BorderStyle, BoxShadow, BoxSizing, ComputedStyle, Corners, Dimension, Display,
     Easing, Edges, FlexDirection, FlexWrap, FontStyle, GradientStop, GridAutoFlow, GridLine,
-    GridPlacement, IterationCount, JustifyContent, LineHeight, LinearGradient, Overflow, Position,
-    RadialGradient, RadialShape, Radius, Size, TextAlign, TextShadow, TextTransform, TextStyle,
-    TrackSize, TransformOp, TransitionSpec, WhiteSpace,
+    GridPlacement, IterationCount, JustifyContent, LineHeight, LinearGradient, Overflow,
+    OverflowWrap, Position, RadialGradient, RadialShape, Radius, Size, TextAlign, TextShadow,
+    TextTransform, TextStyle, TrackSize, TransformOp, TransitionSpec, WhiteSpace, WordBreak,
 };
