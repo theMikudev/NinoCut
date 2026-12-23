@@ -1533,10 +1533,20 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   JPEG XL (JXL), JPEG 2000 (JP2/J2K), AVIF/HEIF sequences and 10-bit/HDR
   variants, DDS/KTX2 compressed supercompression (BC4-7/Basis/Zstd),
   newly identified missing classic raster codecs (codec search 2026-12-23):
-  **PCX** (ZSoft v5 indexed/24-bit RLE; planned/started), **Sun Raster**
-  (`.ras`/`.sun`, standard/byte-encoded 1/8/24/32-bit), **SGI RGB**
-  (`.sgi`/`.rgb`/`.bw`, verbatim/RLE 8-bit channels), PICT/WMF/EMF, DPX/Cineon,
-  and PCX-adjacent legacy image formats;
+  **PCX implemented** (branch CI 51456305261; pure-Rust no deps, header
+  versions 0/2/3/4/5, encoding 0 raw/1 strict per-plane-row byte-run RLE,
+  1/2/4-bit 1-4 plane indexed with header palette, 8-bit 1-plane 256-color
+  trailing 0x0C+768 VGA palette, 8-bit 3-plane RGB, 8-bit 4-plane straight
+  RGBA; strict header/RLE/palette/padding/trailing validation typed Decode/
+  Unsupported; deterministic PCX v5 24-bit RGB encoder drops alpha opaque,
+  even-rounded bytes_per_line padding, RLE escaping; bounds 16,384 side/64M
+  pixels/256 MiB I/O; probe pcx dimensions/bits/channels/color_type/
+  compression; CLI convert/probe/frames/capabilities, `.pcx` engine asset kind
+  `image_pcx`, docs/skills/tests; unsupported 8-bit 2-plane/low-bit
+  bpp*planes>4/bpp>8/planes>4 typed unsupported, no alpha-preserving encode),
+  **Sun Raster** (`.ras`/`.sun`, standard/byte-encoded 1/8/24/32-bit planned),
+  **SGI RGB** (`.sgi`/`.rgb`/`.bw`, verbatim/RLE 8-bit channels planned),
+  PICT/WMF/EMF, DPX/Cineon, and PCX-adjacent legacy image formats;
   **CUR cursors and XBM/XPM implemented** (branch CI 50832345494; CUR ICO
   type 2 decode with validated in-bounds hotspots + deterministic single-entry
   PNG CUR encode + CLI --hotspot, XBM strict parser 1=opaque black/0=transparent

@@ -9,6 +9,15 @@ may contain breaking changes.
 
 ### Added
 
+- **PCX image codec (M35, branch CI 51456305261):** pure-Rust bounded
+  encode/decode with header versions 0/2/3/4/5, raw/RLE row encoding, indexed
+  1/2/4-bit plane layouts and 8-bit 256-color VGA palette, 8-bit RGB/RGBA
+  layouts, strict palette/RLE/trailing validation and deterministic PCX v5
+  24-bit RGB encode (alpha dropped opaque). Wired through codec probe/convert/
+  frames, capabilities/help, `.pcx` engine asset (`image_pcx`), docs/skills/
+  tests. Limits: bounds 16,384 side/64M pixels/256 MiB I/O; unsupported
+  layouts/bpp typed unsupported; no alpha-preserving encode.
+
 - **HTML text-flow enhancements (M40, branch CI 51439711629):**
   HTML/CSS now supports inherited `overflow-wrap: normal|break-word|anywhere`
   (`word-wrap` alias) and `word-break: normal|break-all|keep-all`, including
