@@ -9,6 +9,16 @@ may contain breaking changes.
 
 ### Added
 
+- **CSS inset box-shadow v1 (M40, branch CI 51645907165):** HTML/CSS now
+  paints `box-shadow ... inset` (and mixed/multiple lists) above background
+  and below borders/content clipped to the border box with offset/spread/blur
+  semantics, deterministic 3-pass blur (clamp 128 px warning), first-shadow-
+  on-top linear-light compositing, rounded outer clipping approximation and
+  forced-state support; `html_box_shadow_inset` warning now only for rounded
+  approximation. Semantic export emits inset shadows with approximate parity;
+  outer box-shadow path remains byte-identical; materialization still warns.
+  Docs/skills/tests updated.
+
 - **CSS border styles v1 (M40, branch CI 51636154931):** HTML/CSS now supports
   per-side border styles/widths/colors and border shorthands with
   solid/dashed/dotted/none/hidden, CSS initial medium width 3px and

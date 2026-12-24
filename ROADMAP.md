@@ -2256,6 +2256,27 @@ Progress:
   Tests/docs/skills/warnings tables updated. Remaining M40 scope: further HTML
   import subset gaps and special export improvements (precomp/export
   limitations).
+- **CSS inset box-shadow v1 (implemented, branch CI 51645907165):** parses
+  inset/mixed/multiple box-shadow lists with currentColor/var/negative
+  offset+spread allowed, duplicate inset and negative blur rejected typed with
+  fallback; inset shadows paint above background color/gradient and below
+  borders/content, clipped to the border box; hole = border box inset by
+  spread and shifted by offset (positive spread grows inward, negative expands
+  hole/removes); blur uses shared deterministic 3-pass box blur clamped 128 px
+  with `html_blur_clamped`; outer rounded clip applied after blur; first shadow
+  on top via reverse push per phase; linear-light alpha compositing; zero-blur
+  = one rounded layer with inverted hole mask, blurred = clip group + padded
+  blurred layer + hole mask (no per-pixel geometry); `html_box_shadow_inset`
+  warning only for rounded-corner approximation (uniform circular top-left
+  border-radius, inner radius max(0,radius-spread)), not rectangular inset;
+  forced states work; semantic export emits inset entries in source order +
+  approximate `html.box_shadow_inset` feature; outer shadows unchanged/
+  byte-identical; materialization still warns for outer/inset box-shadow.
+  Limits: clipped to border box not browser padding edge (semi-transparent
+  borders may differ), rounded corners use uniform circular top-left
+  approximation/elliptical/non-uniform curves unsupported + warning, shared
+  blur approximation/clamp, materialized HTML does not paint shadows.
+  Tests/docs/skills updated.
 
 ### Cross-milestone audit hardening (implemented 2026-12-24)
 
