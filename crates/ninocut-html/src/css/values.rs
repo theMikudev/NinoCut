@@ -1282,6 +1282,9 @@ fn parse_box_shadow(
                 ValueError::invalid(property, "unexpected box-shadow component")
             })?;
             if matches!(component, Component::Ident(value) if value.eq_ignore_ascii_case("inset")) {
+                if inset {
+                    return Err(ValueError::invalid(property, "inset must appear only once"));
+                }
                 inset = true;
                 continue;
             }
@@ -1306,10 +1309,17 @@ fn parse_box_shadow(
                 "box-shadow needs two to four lengths",
             ));
         }
+        let blur = lengths.get(2).copied().unwrap_or(0.0);
+        if blur < 0.0 {
+            return Err(ValueError::invalid(
+                property,
+                "box-shadow blur radius must not be negative",
+            ));
+        }
         shadows.push(BoxShadow {
             offset_x: lengths.first().copied().unwrap_or(0.0),
             offset_y: lengths.get(1).copied().unwrap_or(0.0),
-            blur: lengths.get(2).copied().unwrap_or(0.0),
+            blur,
             spread: lengths.get(3).copied().unwrap_or(0.0),
             color: color.unwrap_or(context.current_color),
             inset,

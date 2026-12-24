@@ -2385,3 +2385,121 @@ fn unsupported_and_invalid_border_values_emit_typed_diagnostics() {
     assert_eq!(fallback.border_color.top.to_srgba8(), [255, 0, 0, 255]);
 }
 
+
+#[test]
+fn box_shadow_parses_inset_lists_current_color_variables_and_invalid_values() {
+    let html = r#"
+        <div id="mixed"></div>
+        <div id="vars"></div>
+        <div id="current"></div>
+        <div id="trailing-inset"></div>
+        <div id="negative-blur"></div>
+        <div id="negative-spread"></div>
+        <div id="duplicate-inset"></div>
+        <div id="bad-lengths"></div>
+        <div id="percent"></div>
+        <div id="bad-component"></div>
+        <div id="fallback"></div>
+    "#;
+    let css = r#"
+        #mixed { box-shadow: inset 0 1px 2px 3px rgb(255, 0, 0), 4px 5px 6px 7px rgba(0, 0, 255, 0.5); }
+        #vars { --shadow: inset -2px 3px 4px 1px rgb(1, 2, 3); box-shadow: var(--shadow); }
+        #current { color: rgb(255, 0, 0); box-shadow: inset 0 1px 0 currentColor; }
+        #trailing-inset { box-shadow: 0 1px 0 rgb(0, 255, 0) inset; }
+        #negative-blur { box-shadow: 0 1px -2px black; }
+        #negative-spread { box-shadow: inset 0 1px 2px -3px black; }
+        #duplicate-inset { box-shadow: inset inset 0 1px 0 black; }
+        #bad-lengths { box-shadow: 0; }
+        #percent { box-shadow: inset 0 10% 0 red; }
+        #bad-component { box-shadow: inset 0 1px 0 blur(2px); }
+        #fallback { box-shadow: inset 0 0 0 4px #ff0000; box-shadow: inset 0 0 -1px #0000ff; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+
+    let mixed = compilation.style(element(&compilation, "mixed")).expect("style");
+    assert_eq!(mixed.box_shadows.len(), 2);
+    assert!(mixed.box_shadows[0].inset);
+    approx(mixed.box_shadows[0].offset_x, 0.0);
+    approx(mixed.box_shadows[0].offset_y, 1.0);
+    approx(mixed.box_shadows[0].blur, 2.0);
+    approx(mixed.box_shadows[0].spread, 3.0);
+    assert_eq!(mixed.box_shadows[0].color.to_srgba8(), [255, 0, 0, 255]);
+    assert!(!mixed.box_shadows[1].inset);
+    approx(mixed.box_shadows[1].offset_x, 4.0);
+    approx(mixed.box_shadows[1].offset_y, 5.0);
+    approx(mixed.box_shadows[1].blur, 6.0);
+    approx(mixed.box_shadows[1].spread, 7.0);
+    assert_eq!(mixed.box_shadows[1].color.to_srgba8(), [0, 0, 255, 128]);
+
+    let vars = compilation.style(element(&compilation, "vars")).expect("style");
+    assert_eq!(vars.box_shadows.len(), 1);
+    assert!(vars.box_shadows[0].inset);
+    approx(vars.box_shadows[0].offset_x, -2.0);
+    approx(vars.box_shadows[0].offset_y, 3.0);
+    approx(vars.box_shadows[0].blur, 4.0);
+    approx(vars.box_shadows[0].spread, 1.0);
+    assert_eq!(vars.box_shadows[0].color.to_srgba8(), [1, 2, 3, 255]);
+
+    let current = compilation.style(element(&compilation, "current")).expect("style");
+    assert_eq!(current.box_shadows.len(), 1);
+    assert!(current.box_shadows[0].inset);
+    assert_eq!(current.box_shadows[0].color.to_srgba8(), [255, 0, 0, 255]);
+
+    let trailing = compilation
+        .style(element(&compilation, "trailing-inset"))
+        .expect("style");
+    assert_eq!(trailing.box_shadows.len(), 1);
+    assert!(trailing.box_shadows[0].inset);
+    approx(trailing.box_shadows[0].offset_y, 1.0);
+    assert_eq!(trailing.box_shadows[0].color.to_srgba8(), [0, 255, 0, 255]);
+
+    let negative_spread = compilation
+        .style(element(&compilation, "negative-spread"))
+        .expect("style");
+    assert_eq!(negative_spread.box_shadows.len(), 1);
+    assert!(negative_spread.box_shadows[0].inset);
+    approx(negative_spread.box_shadows[0].spread, -3.0);
+    assert!(
+        !compilation
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.selector.as_deref() == Some("#negative-spread")),
+        "negative spread is valid for inset shadows: {:?}",
+        compilation.diagnostics
+    );
+
+    for selector in ["#negative-blur", "#duplicate-inset", "#bad-lengths", "#percent"] {
+        assert!(
+            compilation.diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == DiagnosticCode::InvalidValue
+                    && diagnostic.selector.as_deref() == Some(selector)
+            }),
+            "missing invalid_value diagnostic for {selector}: {:?}",
+            compilation.diagnostics
+        );
+        let style = compilation.style(element(&compilation, &selector[1..])).expect("style");
+        assert!(
+            style.box_shadows.is_empty(),
+            "invalid box-shadow for {selector} must be rejected: {:?}",
+            style.box_shadows
+        );
+    }
+    assert!(
+        compilation.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::UnsupportedValue
+                && diagnostic.selector.as_deref() == Some("#bad-component")
+        }),
+        "missing unsupported_value diagnostic for #bad-component: {:?}",
+        compilation.diagnostics
+    );
+    let bad_component = compilation
+        .style(element(&compilation, "bad-component"))
+        .expect("style");
+    assert!(bad_component.box_shadows.is_empty());
+
+    let fallback = compilation.style(element(&compilation, "fallback")).expect("style");
+    assert_eq!(fallback.box_shadows.len(), 1);
+    assert!(fallback.box_shadows[0].inset);
+    approx(fallback.box_shadows[0].spread, 4.0);
+    assert_eq!(fallback.box_shadows[0].color.to_srgba8(), [255, 0, 0, 255]);
+}

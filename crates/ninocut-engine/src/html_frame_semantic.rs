@@ -336,8 +336,7 @@ fn emit_element(
 
     let mut shadows = Vec::new();
     for shadow in &style.box_shadows {
-        if shadow.inset
-            || !(shadow.color.a > 0.0)
+        if !(shadow.color.a > 0.0)
             || !shadow.offset_x.is_finite()
             || !shadow.offset_y.is_finite()
             || !shadow.blur.is_finite()
@@ -345,12 +344,29 @@ fn emit_element(
         {
             continue;
         }
+        let blur = shadow.blur.max(0.0).min(ninocut_render::MAX_BLUR_RADIUS);
+        if shadow.inset {
+            shadows.push(format!(
+                "inset {}px {}px {}px {}px {}",
+                number(shadow.offset_x),
+                number(shadow.offset_y),
+                number(blur),
+                number(shadow.spread),
+                css_color(shadow.color)
+            ));
+            add_feature(
+                features,
+                "html.box_shadow_inset",
+                HtmlParity::Approximate,
+                "inset box shadows are emitted as CSS inset shadows; browsers clip to the padding edge while NinoCut clips to the border box, NinoCut uses three box-blur passes and clamps radius at 128px, and rounded corners use a uniform circular radius approximation",
+            );
+            continue;
+        }
         let width = border.width + shadow.spread * 2.0;
         let height = border.height + shadow.spread * 2.0;
         if !(width > 0.0) || !(height > 0.0) {
             continue;
         }
-        let blur = shadow.blur.max(0.0).min(ninocut_render::MAX_BLUR_RADIUS);
         shadows.push(format!(
             "{}px {}px {}px {}px {}",
             number(shadow.offset_x),
