@@ -1194,6 +1194,9 @@ fn decode_native_frames(
         ninocut_codec::ContainerFormat::Dpx => {
             vec![ninocut_codec::decode_dpx(&bytes).map_err(|error| error.to_string())?]
         }
+        ninocut_codec::ContainerFormat::Cineon => {
+            vec![ninocut_codec::decode_cineon(&bytes).map_err(|error| error.to_string())?]
+        }
         ninocut_codec::ContainerFormat::Tiff => {
             vec![ninocut_codec::decode_tiff(&bytes).map_err(|error| error.to_string())?]
         }
@@ -2685,6 +2688,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456, "max_working_bytes": 268435456}
             },
             {
+                "name": "cineon",
+                "container_format": "cineon",
+                "kind": "image",
+                "extensions": ["cin"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust Cineon (.cin) still-image decode/encode: strict big-endian 1024-byte generic header (magic 0x802A5FD7, image-data offset, generic >=1024, generic+industry+user header lengths bounds-checked within input, image offset >= header end and inside input; version/file size/text/reserved/channel metric and descriptor/printing-density vs Rec709 transfer hints/chromaticity/gamma/origination/industry/user payloads parsed or skipped safely without UTF-8 or float assumptions), orientation 0 only (1..=7 typed unsupported, >7 decode), exactly 3 channels (RGB; 0/>8 decode, 1/2/4..=8 unsupported), all channel descriptors agree on 10-bit pixel size (any other bit size typed unsupported) and dimensions (mismatch decode); pixel interleave 0, packing 5 (32-bit left-justified words), data sign 0 and positive image sense 0 only (others typed unsupported). Bounds 16,384 side, 64 Mi pixels, 256 MiB input/output/working image data. Each big-endian 32-bit word packs R bits 31..22, G bits 21..12, B bits 11..2 with bits 1..0 ignored padding; RGB rows are width*4 bytes, end-of-line padding (byte 684) after every row and end-of-image padding (byte 688) after the last row validated as the exact padded input span and ignored (0xFFFFFFFF means 0); truncation, overrun, offset mismatch and trailing bytes typed decode. 10-bit samples scale to opaque RGBA8 via round-to-nearest (v*255+511)/1023 with no log-to-linear transfer conversion. Deterministic encode writes big-endian V4.5 at image offset 2048 with generic 1024/industry 1024/user 0, file size, orientation 0, three 10-bit RGB channels (metric 0, descriptors 1/2/3, reference high data 1023/quantity 2.048), interleave 0, packing 5, sign/sense 0, zeroed metadata and padding, words (R<<22)|(G<<12)|(B<<2) round-to-nearest from (v*1023+127)/255 dropping alpha opaque, exact 8-bit roundtrip. Probe reports container/format/video_codec cineon, width/height, frame_count 1, image_bits_per_channel 10, image_channels 3, image_color_type rgb, image_compression raw, video_bits_per_pixel 30. No alpha, multi-image/animation, other bit depths/channels, non-pixel interleave, other packing/sign/sense, or log conversion. Supported by codec probe/convert/frames, engine still-image assets (.cin, kind image_cineon), and capabilities; not a render output extension or animated format.",
+                "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456, "max_working_bytes": 268435456}
+            },
+            {
                 "name": "tiff",
                 "container_format": "tiff",
                 "kind": "image",
@@ -3131,6 +3144,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
             "SGI RGB (.sgi/.rgb/.bw/.rgba) decodes strict 512-byte big-endian headers (magic 474, storage 0/1, bpc 1 only with bpc=2 16-bit typed unsupported, dimension 1/2/3 validated against zsize 1..=4, colormap 0 only) bounded to 16,384 side, 64 Mi pixels, 256 MiB input/output/planar working data: planar channel data stored bottom-to-top (SGI lower-left origin, no row padding) decodes to straight RGBA8 as grayscale opaque (zsize 1), grayscale+straight alpha (zsize 2 on dimension 3), RGB opaque (zsize 3), or straight RGBA (zsize 4); verbatim requires exact width*height*zsize bytes; RLE uses big-endian STARTTAB/LENGTHTAB absolute file offsets validated after the header with nonzero ranges inside the file, trailing bytes rejected, and arbitrary/shared/non-monotonic row order accepted per spec; per-row RLE packets are strict (0x00 terminator, high-bit literals 1..=127, low-bit runs 1..=127, 0x80 rejected, exact width, no truncation/overrun/trailing). Deterministic encode writes storage 0 bpc=1 dimension 3 zsize=3 8-bit RGB planar bottom-to-top with pixmin 0/pixmax 255 and zeroed dummy/imagename/colormap, dropping alpha opaque, for .sgi/.rgb targets; .bw/.rgba are decode/asset extensions. Probe reports container/format/video_codec sgi, image_bits_per_channel 8, image_channels 1/2/3/4, image_color_type grayscale/grayscale_alpha/rgb/rgba, image_compression raw/rle, video_bits_per_pixel 8/16/24/32; engine assets report image_sgi.",
             "XWD (.xwd) decodes version 7 headers parsed with fixed byte offset 28 byte_order (LSBFirst 0 little-endian, MSBFirst 1 big-endian; other patterns decode), header_size >= 100 within input (window name bytes ignored), bound to 16,384 side, 64 Mi pixels, 256 MiB input/output/working image data. Supports ZPixmap 1/8/16/24/32-bit TrueColor mask extraction (contiguous nonzero non-overlapping masks within depth scaled to 8 bits), 1/8-bit PseudoColor/StaticColor indexed XWDColor tables (12-byte entries in header byte order, high-byte RGB, unique in-range pixels, flags 0x07, pad 0, colormap_entries bounded), grayscale StaticGray/GrayScale without or with a color table, XYBitmap 1-bit single plane, and XYPixmap 1-bit MSB-first planes for depth 1..=32; bytes_per_line >= required (padding ignored), bitmap_unit/pad 8/16/32, xoffset <= window_width, bits_per_rgb 1..=16, strict exact data length no truncation/trailing. DirectColor, unsupported formats/bpp/visuals, TrueColor color tables, >8-bit gray color tables typed unsupported; malformed/truncated/trailing/mask/palette errors typed decode. Output opaque RGBA8 alpha 255 (no XWD alpha); deterministic encode writes little-endian byte_order 0 ZPixmap TrueColor 32 bpp depth 24 standard masks, bytes_per_line width*4, window name NinoCut, dropping alpha opaque. Probe reports container/format/video_codec xwd, bits/channels/color_type/compression raw/video_bits_per_pixel; engine assets report image_xwd.",
             "DPX (.dpx) decodes big-endian SDPX / little-endian XPDS headers (768-byte file header, 640-byte image header at 768; V1.0/V2.0 version, generic size >= 1408, generic+industry+user bounds and image offset >= header end within input, encryption key 0/0xFFFFFFFF only, metadata/transfer/colorimetric/data-sign/reference fields ignored) bounded to 16,384 side, 64 Mi pixels, 256 MiB input/output/image data. Single element (0 decode, >1 unsupported), orientation 0 only (1..=7 unsupported, >7 decode), descriptors 6 Luma, 50 RGB, 51 RGBA straight alpha, 52 ABGR mapped to RGBA; bit sizes 8/10/16; 8/16-bit packing 0 contiguous rows with header-endian samples; 10-bit packing 0 packed LSB-first 32-bit words per-row aligned, packing 1 filled Method A (3 samples/word bits 31..22/21..12/11..2, pad bits 1..0), packing 2 filled Method B (bits 29..20/19..10/9..0, pad bits 31..30); 10/16-bit round-to-nearest scaling to RGBA8 opaque alpha when absent; encoding 0 raw only (RLE 1 unsupported); element data_offset 0/0xFFFFFFFF or equal file offset; eol/eoa padding validated in exact span and ignored (0xFFFFFFFF = 0), no truncation/trailing. Deterministic encode writes big-endian SDPX V2.0 single-element 10-bit RGB packing 1 Filled Method A raw at offset 2048, generic 1664/industry 384/user 0, ditto key 1, encryption 0xFFFFFFFF, zeroed text/reserved/orientation/industry headers, words (R<<22)|(G<<12)|(B<<2) big-endian dropping alpha, exact 8-bit roundtrip. Probe reports container/format/video_codec dpx, bits/channels/color_type/compression raw/video_bits_per_pixel; engine assets report image_dpx.",
+            "Cineon (.cin) decodes strict big-endian 1024-byte generic headers (magic 0x802A5FD7, image offset >= header end and within input, generic >=1024, generic+industry+user header lengths bounds-checked, metadata/channel metric-descriptor/transfer hints/chromaticity/gamma/origination/industry/user ignored safely) bounded to 16,384 side, 64 Mi pixels, 256 MiB input/output/image data: orientation 0 only, 3-channel RGB, 10-bit only, interleave 0, packing 5 (32-bit left-justified words), unsigned positive sense; three 10-bit samples per big-endian 32-bit word (R bits 31..22, G bits 21..12, B bits 11..2, bits 1..0 ignored), row payload width*4 bytes plus end-of-line padding (byte 684) and end-of-image padding (byte 688) validated in the exact input span and ignored (0xFFFFFFFF=0), no truncation/trailing; round-to-nearest (v*255+511)/1023 to opaque RGBA8 without log conversion. Deterministic encode writes big-endian V4.5 at offset 2048 (generic 1024/industry 1024/user 0, zeroed metadata, orientation 0, channels 3 metric 0 descriptors 1/2/3 bit size 10, interleave 0/packing 5/sign 0/sense 0, high data 1023/quantity 2.048), words (R<<22)|(G<<12)|(B<<2) from (v*1023+127)/255 dropping alpha, exact 8-bit roundtrip. Probe reports container/format/video_codec cineon, bits 10/channels 3/color_type rgb/compression raw/video_bits_per_pixel 30; engine assets report image_cineon.",
             "QOI (.qoi) decodes strict qoif headers and INDEX/DIFF/LUMA/RUN/RGB/RGBA chunks with exact end-marker/trailing checks to straight-alpha RGBA8; deterministic standard encode writes colorspace 0 sRGB, channels 3 for opaque frames or 4 with lossless alpha, and losslessly roundtrips RGBA8. Probe reports container/format/video_codec qoi, image_channels 3|4, image_colorspace srgb|linear; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; engine assets report image_qoi.",
             "Netpbm (.pnm/.ppm/.pgm/.pbm/.pam) decodes P1/P2/P3 ASCII and P4/P5/P6 binary PBM/PGM/PPM plus P7 PAM (MAXVAL 1..=255 scaled to RGBA8; >255/16-bit typed unsupported; PAM BLACKANDWHITE/GRAYSCALE/RGB/BLACKANDWHITE_ALPHA/GRAYSCALE_ALPHA/RGB_ALPHA; straight alpha) and encodes deterministic binary PPM P6 RGB8 MAXVAL 255 dropping alpha. Probe reports container/format/video_codec netpbm, source depth in image_channels, and image_color_type; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; engine assets report image_netpbm.",
             "PSD (.psd) decodes PSD v1 composite images (8BPS signature, version 1, zeroed reserved bytes, 1..=56 channels, 8/16-bit depth, RGB/Grayscale/CMYK modes; PSB version 2, bitmap/indexed/duotone/Lab/multichannel typed unsupported) with skipped bounds-checked color mode data/image resources/layer and mask sections (flattened composite only), Raw (0) and PackBits RLE (1) channel-planar image data with strict row-length/overflow/trailing validation (ZIP/other typed unsupported), 16-bit high-byte normalization, exact-alpha channel convention (RGB 4, grayscale 2, CMYK 5; extra channels ignored opaque), naive CMYK-to-RGB conversion, and straight-alpha RGBA8 output; deterministic encode writes minimal PSD v1 RGB8/RGBA8 with empty helper sections and Raw planar channels, losslessly roundtripping RGBA8. Probe reports container/format/video_codec psd, image_bits_per_channel 8|16, source image_channels, image_color_type, image_color_mode, and image_compression raw|rle; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; engine assets report image_psd.",
@@ -4715,6 +4729,16 @@ fn dispatch_codec(
                     let frame = ninocut_codec::decode_dpx(&bytes).map_err(codec_error)?;
                     (vec![frame], None)
                 }
+                ninocut_codec::ContainerFormat::Cineon => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: Cineon image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_cineon(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
                 ninocut_codec::ContainerFormat::Dds => {
                     if audio_output.is_some() {
                         return Err(ErrorInfo::new(
@@ -4887,7 +4911,7 @@ fn dispatch_codec(
                 _ => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
-                        "codec frames accepts AVI, MP4, MPEG-TS, FLV, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), TIFF, OpenEXR, HDR, ICNS, AVIF, or HEIC/HEIF"
+                        "codec frames accepts AVI, MP4, MPEG-TS, FLV, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), TIFF, OpenEXR, HDR, ICNS, AVIF, or HEIC/HEIF"
                     ));
                 }
             };
@@ -6331,6 +6355,7 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::SgiRgb => "sgi",
         ninocut_codec::ContainerFormat::Xwd => "xwd",
         ninocut_codec::ContainerFormat::Dpx => "dpx",
+        ninocut_codec::ContainerFormat::Cineon => "cineon",
         ninocut_codec::ContainerFormat::Tiff => "tiff",
         ninocut_codec::ContainerFormat::Exr => "exr",
         ninocut_codec::ContainerFormat::Hdr => "hdr",
@@ -6941,6 +6966,7 @@ enum ConvertTarget {
     ImageSgiRgb,
     ImageXwd,
     ImageDpx,
+    ImageCineon,
     ImageTiff,
     ImageExr,
     ImageHdr,
@@ -6982,6 +7008,7 @@ impl ConvertTarget {
             | Self::ImageSgiRgb
             | Self::ImageXwd
             | Self::ImageDpx
+            | Self::ImageCineon
             | Self::ImageTiff
             | Self::ImageExr
             | Self::ImageHdr
@@ -7023,6 +7050,7 @@ impl ConvertTarget {
             Self::ImageSgiRgb => "sgi",
             Self::ImageXwd => "xwd",
             Self::ImageDpx => "dpx",
+            Self::ImageCineon => "cineon",
             Self::ImageTiff => "tiff",
             Self::ImageExr => "exr",
             Self::ImageHdr => "hdr",
@@ -7072,6 +7100,7 @@ impl ConvertTarget {
             Self::ImageSgiRgb => "sgi",
             Self::ImageXwd => "xwd",
             Self::ImageDpx => "dpx",
+            Self::ImageCineon => "cin",
             Self::ImageTiff => "tiff",
             Self::ImageExr => "exr",
             Self::ImageHdr => "hdr",
@@ -7132,6 +7161,9 @@ fn decode_convert_image(
         }
         ninocut_codec::ContainerFormat::Xwd => ninocut_codec::decode_xwd(bytes).map_err(codec_error),
         ninocut_codec::ContainerFormat::Dpx => ninocut_codec::decode_dpx(bytes).map_err(codec_error),
+        ninocut_codec::ContainerFormat::Cineon => {
+            ninocut_codec::decode_cineon(bytes).map_err(codec_error)
+        }
         ninocut_codec::ContainerFormat::Tiff => ninocut_codec::decode_tiff(bytes).map_err(codec_error),
         ninocut_codec::ContainerFormat::Exr => {
             ninocut_codec::decode_exr_rgba8(bytes).map_err(codec_error)
@@ -7244,6 +7276,7 @@ fn dispatch_codec_convert(
         "sgi" | "rgb" => ConvertTarget::ImageSgiRgb,
         "xwd" => ConvertTarget::ImageXwd,
         "dpx" => ConvertTarget::ImageDpx,
+        "cin" => ConvertTarget::ImageCineon,
         "tif" | "tiff" => ConvertTarget::ImageTiff,
         "exr" => ConvertTarget::ImageExr,
         "hdr" | "pic" => ConvertTarget::ImageHdr,
@@ -7303,7 +7336,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.pcx/.ras/.sun/.sgi/.rgb/.xwd/.dpx/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac)",
+                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.pcx/.ras/.sun/.sgi/.rgb/.xwd/.dpx/.cin/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac)",
                     destination.display()
                 ),
             ));
@@ -7494,6 +7527,7 @@ fn dispatch_codec_convert(
         ninocut_codec::ContainerFormat::SgiRgb => ("image", "sgi"),
         ninocut_codec::ContainerFormat::Xwd => ("image", "xwd"),
         ninocut_codec::ContainerFormat::Dpx => ("image", "dpx"),
+        ninocut_codec::ContainerFormat::Cineon => ("image", "cineon"),
         ninocut_codec::ContainerFormat::Tiff => ("image", "tiff"),
         ninocut_codec::ContainerFormat::Exr => ("image", "exr"),
         ninocut_codec::ContainerFormat::Hdr => ("image", "hdr"),
@@ -7601,7 +7635,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm (PBM/PGM/PPM/PAM/PNM), PSD, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, WebM/Matroska audio tracks, and ProRes MOV audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm (PBM/PGM/PPM/PAM/PNM), PSD, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, WebM/Matroska audio tracks, and ProRes MOV audio tracks",
                     input.display()
                 ),
             ));
@@ -7781,6 +7815,12 @@ fn dispatch_codec_convert(
             payload["width"] = serde_json::json!(frame.width());
             payload["height"] = serde_json::json!(frame.height());
             ninocut_codec::encode_dpx(&frame).map_err(codec_error)?
+        }
+        ConvertTarget::ImageCineon => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            ninocut_codec::encode_cineon(&frame).map_err(codec_error)?
         }
         ConvertTarget::ImageTiff => {
             let frame = decode_convert_image(container, &input_bytes)?;

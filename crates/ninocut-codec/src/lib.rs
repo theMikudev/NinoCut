@@ -54,7 +54,9 @@
 //! XYPixmap, TrueColor masks/indexed tables/grayscale, deterministic 32-bit
 //! little-endian TrueColor encode), DPX (big/little-endian header, 8/10/16-bit
 //! single-element Luma/RGB/RGBA/ABGR raw data with packed and filled 10-bit
-//! packings, deterministic 10-bit RGB filled Method A big-endian encode), QOI
+//! packings, deterministic 10-bit RGB filled Method A big-endian encode),
+//! Cineon (.cin big-endian 1024-byte header, 10-bit RGB three-samples-per-word
+//! 32-bit big-endian packing to opaque RGBA8, deterministic 10-bit RGB encode), QOI
 //! (lossless RGB/RGBA straight-alpha decode/encode), Netpbm (P1-P7
 //! PBM/PGM/PPM/PAM decode, deterministic P6 PPM encode), PSD (v1 composite
 //! RGB/Grayscale/CMYK 8/16-bit Raw/RLE decode, deterministic minimal RGB8/RGBA8
@@ -85,6 +87,7 @@ mod avif;
 mod av1_ffi;
 mod avi;
 mod bmp;
+mod cineon;
 mod dpx;
 mod caf;
 mod dds;
@@ -286,6 +289,10 @@ pub use xbm::{
 pub use xpm::{
     MAX_XPM_COLORS, MAX_XPM_DIMENSION, MAX_XPM_INPUT_BYTES, MAX_XPM_OUTPUT_BYTES, MAX_XPM_PIXELS,
     decode_xpm, encode_xpm,
+};
+pub use cineon::{
+    MAX_CINEON_DIMENSION, MAX_CINEON_INPUT_BYTES, MAX_CINEON_OUTPUT_BYTES, MAX_CINEON_PIXELS,
+    MAX_CINEON_WORKING_BYTES, decode_cineon, encode_cineon,
 };
 pub use dpx::{
     MAX_DPX_DIMENSION, MAX_DPX_INPUT_BYTES, MAX_DPX_OUTPUT_BYTES, MAX_DPX_PIXELS,
