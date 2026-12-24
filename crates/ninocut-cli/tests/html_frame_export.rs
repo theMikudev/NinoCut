@@ -343,3 +343,51 @@ fn export_html_reports_adjustment_scope_raster_fallback() {
     assert!(!html.contains("<script"));
     assert!(!html.contains("http://") && !html.contains("https://"));
 }
+
+fn create_file_symlink(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_file(target, link).is_ok()
+    }
+}
+
+#[test]
+fn export_html_does_not_follow_precreated_temp_symlinks() {
+    let session = common::TestSession::new("html-frame-symlink");
+    let root = session.root.clone();
+    let scene = write_scene(&root);
+    let output = root.join("frame-safe.html");
+    let victim = root.join("victim.txt");
+    std::fs::write(&victim, b"victim untouched").unwrap();
+    let legacy_temp = output.with_extension("html.tmp");
+    if !create_file_symlink(&victim, &legacy_temp) {
+        return;
+    }
+    let result = session.run_session_json(&[
+        "project",
+        "export-html",
+        "--project",
+        scene.to_str().expect("scene path"),
+        "--output",
+        output.to_str().expect("output path"),
+        "--frame",
+        "0",
+        "--fps",
+        "30",
+        "--backend",
+        "cpu",
+        "--json",
+    ]);
+    assert_eq!(result["ok"], true, "export failed: {result}");
+    assert_eq!(std::fs::read(&victim).unwrap(), b"victim untouched");
+    assert!(std::fs::symlink_metadata(&legacy_temp)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    let html = std::fs::read_to_string(&output).expect("export file");
+    assert!(html.contains("data-node-id=\"box\""));
+}

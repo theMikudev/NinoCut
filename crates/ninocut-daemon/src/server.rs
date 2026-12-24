@@ -2,13 +2,13 @@
 
 use std::collections::VecDeque;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Seek, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -19,6 +19,13 @@ use crate::{DaemonError, DaemonResult, JobExecutor};
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 const MAX_LOG_ENTRIES: usize = 500;
+const MAX_CONCURRENT_CONNECTIONS: usize = 32;
+const MAX_REQUEST_READ_TIME: Duration = Duration::from_secs(3);
+const READ_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const ENDPOINT_TEMP_ATTEMPTS: usize = 16;
+
+static ENDPOINT_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone)]
 pub struct DaemonConfig {
@@ -96,7 +103,8 @@ impl DaemonServer {
         }
         let shutdown = Arc::clone(&self.shutdown);
         let shutdown_for_thread = Arc::clone(&shutdown);
-        let join = thread::spawn(move || self.serve(listener, shutdown_for_thread));
+        let server = Arc::new(self);
+        let join = thread::spawn(move || server.serve(listener, shutdown_for_thread));
         Ok(DaemonHandle {
             address,
             shutdown,
@@ -110,18 +118,44 @@ impl DaemonServer {
     }
 
     fn serve(
-        self,
+        self: Arc<Self>,
         listener: TcpListener,
         shutdown: Arc<AtomicBool>,
     ) -> DaemonResult<()> {
+        let active_connections = Arc::new(AtomicUsize::new(0));
         let result = loop {
             if shutdown.load(Ordering::SeqCst) {
                 break Ok(());
             }
             match listener.accept() {
                 Ok((stream, _address)) => {
-                    if let Err(error) = self.handle_connection(stream) {
-                        self.log("warn", format!("connection error: {error}"));
+                    if active_connections.load(Ordering::SeqCst) >= MAX_CONCURRENT_CONNECTIONS {
+                        self.log(
+                            "warn",
+                            "connection rejected: concurrent connection limit reached",
+                        );
+                        drop(stream);
+                        continue;
+                    }
+                    active_connections.fetch_add(1, Ordering::SeqCst);
+                    let slot = ConnectionSlot(Arc::clone(&active_connections));
+                    let server = Arc::clone(&self);
+                    let connection_shutdown = Arc::clone(&shutdown);
+                    if let Err(error) = thread::Builder::new()
+                        .name("ninocut-daemon-conn".to_string())
+                        .spawn(move || {
+                            let _slot = slot;
+                            if let Err(error) =
+                                server.handle_connection(stream, &connection_shutdown)
+                            {
+                                server.log("warn", format!("connection error: {error}"));
+                            }
+                        })
+                    {
+                        self.log(
+                            "warn",
+                            format!("could not spawn connection worker: {error}"),
+                        );
                     }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -130,6 +164,10 @@ impl DaemonServer {
                 Err(error) => break Err(DaemonError::Io(error)),
             }
         };
+        let wait_deadline = Instant::now() + Duration::from_secs(2);
+        while active_connections.load(Ordering::SeqCst) != 0 && Instant::now() < wait_deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
         if let Some(path) = &self.config.endpoint_file {
             let _ = fs::remove_file(path);
         }
@@ -138,17 +176,15 @@ impl DaemonServer {
         result
     }
 
-    fn handle_connection(&self, mut stream: TcpStream) -> DaemonResult<()> {
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-        // Cap the reader before parsing so an oversized line cannot allocate
-        // unbounded memory ahead of the size check.
-        let mut reader =
-            BufReader::new(stream.try_clone()?).take(MAX_REQUEST_BYTES as u64 + 1);
-        let mut line = String::new();
-        reader.read_line(&mut line)?;
-        if line.len() > MAX_REQUEST_BYTES {
-            return Err(DaemonError::invalid("request is too large"));
-        }
+    fn handle_connection(
+        &self,
+        mut stream: TcpStream,
+        shutdown: &AtomicBool,
+    ) -> DaemonResult<()> {
+        let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+        let Some(line) = read_request_line(&mut stream, shutdown)? else {
+            return Ok(());
+        };
         if line.trim().is_empty() {
             return Ok(());
         }
@@ -308,9 +344,65 @@ impl Drop for DaemonHandle {
     }
 }
 
+fn read_request_line(
+    stream: &mut TcpStream,
+    shutdown: &AtomicBool,
+) -> DaemonResult<Option<String>> {
+    stream.set_read_timeout(Some(READ_POLL_INTERVAL))?;
+    let started = Instant::now();
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        if shutdown.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        if started.elapsed() >= MAX_REQUEST_READ_TIME {
+            return Err(DaemonError::invalid("request read timed out"));
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                buffer.extend_from_slice(&chunk[..read]);
+                if buffer.len() > MAX_REQUEST_BYTES {
+                    return Err(DaemonError::invalid("request is too large"));
+                }
+                if let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
+                    buffer.truncate(position);
+                    break;
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let line = String::from_utf8(buffer)
+        .map_err(|_| DaemonError::invalid("request is not valid UTF-8"))?;
+    Ok(Some(line))
+}
+
+struct ConnectionSlot(Arc<AtomicUsize>);
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn write_endpoint(path: &Path, address: SocketAddr, token: &str, started_at: u64) -> DaemonResult<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    if let Some(parent) = parent {
+        create_private_parent(parent)?;
     }
     let endpoint = Endpoint {
         schema: DAEMON_SCHEMA.to_string(),
@@ -322,8 +414,116 @@ fn write_endpoint(path: &Path, address: SocketAddr, token: &str, started_at: u64
     };
     let raw = serde_json::to_string_pretty(&endpoint)
         .map_err(|error| DaemonError::invalid(format!("cannot serialize endpoint: {error}")))?;
-    fs::write(path, raw)?;
-    Ok(())
+    let directory = parent.unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("daemon.json");
+    let mut last_error = None;
+    for _ in 0..ENDPOINT_TEMP_ATTEMPTS {
+        let counter = ENDPOINT_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temporary = directory.join(format!(
+            ".{name}.tmp-{}-{counter}",
+            std::process::id()
+        ));
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = match options.open(&temporary) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_error = Some(error);
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let written = (|| -> std::io::Result<()> {
+            file.write_all(raw.as_bytes())?;
+            file.sync_all()?;
+            file.seek(std::io::SeekFrom::Start(0))?;
+            let mut readback = Vec::with_capacity(raw.len());
+            file.read_to_end(&mut readback)?;
+            if readback.as_slice() != raw.as_bytes() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "temporary endpoint readback did not match written bytes",
+                ));
+            }
+            drop(file);
+            fs::rename(&temporary, path)
+        })();
+        if let Err(error) = written {
+            let _ = fs::remove_file(&temporary);
+            return Err(error.into());
+        }
+        return Ok(());
+    }
+    Err(last_error
+        .unwrap_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "could not allocate endpoint temporary file",
+            )
+        })
+        .into())
+}
+
+fn create_private_parent(parent: &Path) -> DaemonResult<()> {
+    if parent.as_os_str().is_empty() {
+        return Ok(());
+    }
+    match fs::symlink_metadata(parent) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(DaemonError::invalid(format!(
+                "endpoint directory {} is a symlink; symlinks are rejected",
+                parent.display()
+            )));
+        }
+        Ok(metadata) if metadata.is_dir() => return Ok(()),
+        Ok(_) => {
+            return Err(DaemonError::invalid(format!(
+                "endpoint parent {} is not a directory",
+                parent.display()
+            )));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    if let Some(grandparent) = parent.parent().filter(|path| !path.as_os_str().is_empty()) {
+        create_private_parent(grandparent)?;
+    }
+    match create_dir_with_mode(parent) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let metadata = fs::symlink_metadata(parent)?;
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(DaemonError::invalid(format!(
+                    "endpoint parent {} is not a directory",
+                    parent.display()
+                )));
+            }
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(unix)]
+fn create_dir_with_mode(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700);
+    builder.create(path)
+}
+
+#[cfg(not(unix))]
+fn create_dir_with_mode(path: &Path) -> std::io::Result<()> {
+    fs::create_dir(path)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -342,10 +542,10 @@ fn now_secs() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpStream;
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use serde_json::json;
 
@@ -437,5 +637,145 @@ mod tests {
         assert_eq!(shutdown["ok"], true);
         handle.join().unwrap();
         assert!(!endpoint.exists());
+    }
+
+    #[test]
+    fn slow_client_does_not_block_other_requests_or_shutdown() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let endpoint = std::env::temp_dir().join(format!(
+            "ninocut-daemon-slow-{}-{unique}.json",
+            std::process::id()
+        ));
+        let server = DaemonServer::new(
+            DaemonConfig {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                endpoint_file: Some(endpoint.clone()),
+                token: "test-token".to_string(),
+            },
+            Arc::new(CompletingExecutor),
+        );
+        let mut handle = server.start().unwrap();
+        let mut slow = TcpStream::connect(handle.address()).unwrap();
+        slow.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        slow.write_all(b"{\"token\":\"test-token\",\"request\":{")
+            .unwrap();
+        slow.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+
+        let started = Instant::now();
+        let ping = request(&handle, "test-token", Request::Ping);
+        assert_eq!(ping["ok"], true);
+        let status = request(&handle, "test-token", Request::Status);
+        assert_eq!(status["ok"], true);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "slow client blocked status: {:?}",
+            started.elapsed()
+        );
+        let shutdown = request(&handle, "test-token", Request::Shutdown);
+        assert_eq!(shutdown["ok"], true);
+        handle.join().unwrap();
+        assert!(!endpoint.exists());
+    }
+
+    #[test]
+    fn slow_client_is_closed_after_total_read_deadline() {
+        let server = DaemonServer::new(
+            DaemonConfig {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                endpoint_file: None,
+                token: "test-token".to_string(),
+            },
+            Arc::new(CompletingExecutor),
+        );
+        let mut handle = server.start().unwrap();
+        let mut slow = TcpStream::connect(handle.address()).unwrap();
+        slow.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        slow.write_all(b"{\"token\"").unwrap();
+        slow.flush().unwrap();
+        let started = Instant::now();
+        let mut buffer = [0u8; 64];
+        let read = loop {
+            match slow.read(&mut buffer) {
+                Ok(0) => break Ok(0),
+                Ok(read) => break Ok(read),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    if started.elapsed() > Duration::from_secs(5) {
+                        break Err(error);
+                    }
+                    continue;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => break Err(error),
+            }
+        };
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "slow client was not closed within the bounded deadline: {elapsed:?}"
+        );
+        match read {
+            Ok(0) => {}
+            Ok(read) => panic!("unexpected response bytes from slow client: {read}"),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::UnexpectedEof
+                        | std::io::ErrorKind::BrokenPipe
+                ) => {}
+            Err(error) => panic!("unexpected slow client read error: {error}"),
+        }
+        let shutdown = request(&handle, "test-token", Request::Shutdown);
+        assert_eq!(shutdown["ok"], true);
+        handle.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn endpoint_file_and_created_parent_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ninocut-daemon-perms-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let endpoint = root.join("run").join("daemon.json");
+        let server = DaemonServer::new(
+            DaemonConfig {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                endpoint_file: Some(endpoint.clone()),
+                token: "test-token".to_string(),
+            },
+            Arc::new(CompletingExecutor),
+        );
+        let mut handle = server.start().unwrap();
+        let mode = |path: &std::path::Path| {
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+        };
+        assert_eq!(mode(&endpoint), 0o600);
+        assert_eq!(mode(endpoint.parent().unwrap()), 0o700);
+        let ping = request(&handle, "test-token", Request::Ping);
+        assert_eq!(ping["ok"], true);
+        let rejected = request(&handle, "wrong", Request::Status);
+        assert_eq!(rejected["ok"], false);
+        let shutdown = request(&handle, "test-token", Request::Shutdown);
+        assert_eq!(shutdown["ok"], true);
+        handle.join().unwrap();
+        assert!(!endpoint.exists());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

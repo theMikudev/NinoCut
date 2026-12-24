@@ -748,7 +748,11 @@ pivot:
   malformed expressions, division by zero, and overflow emit contextual
   `html_invalid_value`/`html_unsupported_value` diagnostics (selector, source
   location, element) and fall back to the previous declaration or initial
-  value. Limits: no `min()`, `max()`, `clamp()`, `env()`, `attr()`,
+  value. Limits: nesting is bounded at 64 `calc()`/parenthesis levels and 64
+  leading unary signs per factor, and CSS component/block nesting at 96 levels;
+  deeper input reports a typed `html_invalid_value`/`html_malformed_css`
+  diagnostic with deterministic fallback instead of recursing without bound.
+  Also unsupported: `min()`, `max()`, `clamp()`, `env()`, `attr()`,
   trigonometry/advanced math, other units (`ch`, `ex`, `vmin`, `vmax`,
   `cm`, `mm`, `in`, `pt`), plain `vw`/`vh` outside `calc()`, `inset`
   shorthand, `calc()` in colors/shadows/gradients/opacity/`flex-grow`/
@@ -1807,8 +1811,10 @@ linear `{r,g,b,a}`):
   semantically no-op updates) validates/evaluates the patch without
   rewriting the file or notifying the watcher; `applied:true` indicates
   apply mode (`dry_run:false`), while `changed` indicates whether project
-  state changed. Project JSON reads are capped at `limits.max_project_json_bytes`
-  (64 MiB). Result schema is
+  state changed. Project JSON reads and atomic saves are capped at
+  `limits.max_project_json_bytes` (64 MiB); an oversized projection fails
+  typed `invalid_argument` before writing and preserves the existing file bytes.
+  Result schema is
   `ninocut.patch.result/v1` with `schema`, `project`, `session`,
   `patch`, `patch_schema`, `applied`, `dry_run`, `valid`, `operations`,
   `changed`, ordered `changes`, `changed_nodes`, `before`/`after`

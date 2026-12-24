@@ -57,6 +57,8 @@ pub struct FeedbackInput<'a> {
     pub image: &'a FrameImage,
     pub warnings: &'a [RenderWarning],
     pub evidence_dir: Option<&'a Path>,
+    /// Canonical session folder used to validate nested evidence directories.
+    pub session_folder: &'a Path,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -969,7 +971,10 @@ pub fn build_feedback(input: &FeedbackInput<'_>) -> Result<FeedbackPayload, Erro
             };
             let pack = EvidencePack::build(input.image, &technical, None, options)
                 .map_err(feedback_verify_error)?;
-            let feedback_directory = root.join("feedback");
+            let feedback_directory = crate::session::create_dir_all_within(
+                input.session_folder,
+                &root.join("feedback"),
+            )?;
             let manifest_path = pack
                 .write_to(&feedback_directory)
                 .map_err(feedback_verify_error)?;

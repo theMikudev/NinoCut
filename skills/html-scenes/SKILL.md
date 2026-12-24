@@ -201,7 +201,9 @@ math, other units (`ch`, `ex`, `vmin`, `vmax`, `cm`, `mm`, `in`, `pt`),
 plain `vw`/`vh` outside `calc()`, `inset` shorthand, or `calc()` in
 colors/shadows/gradients/opacity/`flex-grow`/`flex-shrink`, nor properties
 outside that list; line breaking still has no full UAX #14, CJK per-character,
-or bidi rules.
+or bidi rules. Nesting is bounded (64 calc/parenthesis levels, 64 leading unary
+signs, 96 CSS component/block levels) with typed `html_malformed_css`/
+`html_invalid_value` diagnostics and fallback for deeper input.
 
 Unsupported/unpainted: `@media`, `@import`, `@font-face`, tables,
 floats, pseudo-elements, URL images, multiple background image layers (more

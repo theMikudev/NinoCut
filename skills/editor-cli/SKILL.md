@@ -508,7 +508,7 @@ Honest limits: polling observation only (latency <= interval + read time,
 intermediate daemon transitions between polls may be missed), no persisted
 event history (`--since` only offsets numbering; no replay), bounded memory
 and caps (64 sessions, 32 inspect/evidence sources, 256 records/source, 32
-evidence manifests, 256 snapshot events; project read 64 MiB, inspect/evidence
+evidence manifests, 256 snapshot events; project read/save 64 MiB, inspect/evidence
 16 MiB, evidence scan depth <= 3/<=512 entries), transient invalid inspect/
 evidence files skipped during follow, removed warnings/sessions emit no
 removal event, stopped daemon emits no fake cancellation, no wall-clock

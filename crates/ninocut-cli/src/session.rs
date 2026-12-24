@@ -8,7 +8,7 @@
 //! "current" session.
 
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -322,18 +322,32 @@ fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Write exact bytes through a uniquely named `create_new` temporary file and rename.
+/// Write exact bytes through a uniquely named `create_new` temporary file,
+/// fsync and read back the temporary bytes, then rename atomically.
 ///
-/// Unlike [`write_atomic`], this helper does not append a newline and returns raw
-/// I/O errors so callers can report rollback failures precisely.
+/// Unlike [`write_atomic`], this helper does not append a newline and returns
+/// raw I/O errors so callers can report rollback failures precisely.
 pub(crate) fn write_atomic_exact(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_bytes(path, bytes, false)
+}
+
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), ErrorInfo> {
+    let parent = path.parent().ok_or_else(|| {
+        ErrorInfo::new(ErrorCode::Internal, "atomic write target has no parent directory")
+    })?;
+    std::fs::create_dir_all(parent).map_err(|error| ErrorInfo::io("create state directory", error))?;
+    write_atomic_bytes(path, bytes, true).map_err(|error| ErrorInfo::io("write state file", error))
+}
+
+fn write_atomic_bytes(path: &Path, bytes: &[u8], append_newline: bool) -> std::io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("file");
+    let expected_len = bytes.len().saturating_add(usize::from(append_newline));
     let mut last_error = None;
-    for _ in 0..16 {
+    for _ in 0..32 {
         let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let temp = parent.join(format!(
             ".{name}.tmp-{}-{}-{counter}",
@@ -341,6 +355,7 @@ pub(crate) fn write_atomic_exact(path: &Path, bytes: &[u8]) -> std::io::Result<(
             now_nanos() % 1_000_000_000
         ));
         let mut file = match std::fs::OpenOptions::new()
+            .read(true)
             .write(true)
             .create_new(true)
             .open(&temp)
@@ -353,8 +368,25 @@ pub(crate) fn write_atomic_exact(path: &Path, bytes: &[u8]) -> std::io::Result<(
             Err(error) => return Err(error),
         };
         let written = (|| -> std::io::Result<()> {
-            file.write_all(bytes)?;
+            if append_newline {
+                file.write_all(bytes)?;
+                file.write_all(b"\n")?;
+            } else {
+                file.write_all(bytes)?;
+            }
             file.sync_all()?;
+            file.seek(SeekFrom::Start(0))?;
+            let mut readback = Vec::with_capacity(expected_len);
+            file.read_to_end(&mut readback)?;
+            let matches = readback.len() == expected_len
+                && &readback[..bytes.len()] == bytes
+                && (!append_newline || readback.last() == Some(&b'\n'));
+            if !matches {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "temporary file readback did not match written bytes",
+                ));
+            }
             drop(file);
             std::fs::rename(&temp, path)
         })();
@@ -370,57 +402,6 @@ pub(crate) fn write_atomic_exact(path: &Path, bytes: &[u8]) -> std::io::Result<(
             "could not allocate a unique temporary file",
         )
     }))
-}
-
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), ErrorInfo> {
-    let parent = path.parent().ok_or_else(|| {
-        ErrorInfo::new(ErrorCode::Internal, "atomic write target has no parent directory")
-    })?;
-    std::fs::create_dir_all(parent).map_err(|error| ErrorInfo::io("create state directory", error))?;
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("state");
-    let mut last_error = None;
-    for _ in 0..16 {
-        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp = parent.join(format!(
-            ".{name}.tmp-{}-{counter}-{}",
-            std::process::id(),
-            now_nanos() % 1_000_000
-        ));
-        let mut file = match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                last_error = Some(error);
-                continue;
-            }
-            Err(error) => return Err(ErrorInfo::io("create temporary state file", error)),
-        };
-        let written = (|| -> std::io::Result<()> {
-            file.write_all(bytes)?;
-            file.write_all(b"\n")?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&temp, path)
-        })();
-        if let Err(error) = written {
-            let _ = std::fs::remove_file(&temp);
-            return Err(ErrorInfo::io("write state file", error));
-        }
-        return Ok(());
-    }
-    Err(ErrorInfo::new(
-        ErrorCode::Io,
-        format!(
-            "could not allocate a temporary state file: {}",
-            last_error.map_or_else(|| "name collision".to_string(), |error| error.to_string())
-        ),
-    ))
 }
 
 pub(crate) fn validate_folder(folder: &Path) -> Result<PathBuf, ErrorInfo> {
@@ -507,6 +488,127 @@ pub fn ensure_within(folder: &Path, candidate: &Path) -> Result<PathBuf, ErrorIn
     let folder = canonical_folder(folder)?;
     let resolved = resolve_contained(&folder, candidate)?;
     Ok(resolved)
+}
+
+/// Create a directory under `folder`, rejecting symlink/junction components.
+///
+/// Each existing component below the canonical session folder is inspected
+/// with `symlink_metadata`; missing components are created one at a time with
+/// `create_dir` instead of following an existing symlink or junction. Returns
+/// the resolved directory path inside `folder`, or a typed `invalid_state`
+/// error without creating or writing outside the folder.
+pub(crate) fn create_dir_all_within(
+    folder: &Path,
+    directory: &Path,
+) -> Result<PathBuf, ErrorInfo> {
+    let folder = canonical_folder(folder)?;
+    let normalized = normalize_lexically(directory)?;
+    let relative = relative_in_folder_lexical(&folder, &normalized)?;
+    let mut current = folder.clone();
+    for component in relative.components() {
+        let Component::Normal(name) = component else {
+            if matches!(component, Component::CurDir) {
+                continue;
+            }
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidState,
+                format!(
+                    "directory {} escapes the session folder {}",
+                    directory.display(),
+                    folder.display()
+                ),
+            ));
+        };
+        current.push(name);
+        loop {
+            match std::fs::symlink_metadata(&current) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidState,
+                        format!(
+                            "directory {} contains a symlink or junction at {}; symlinks are rejected",
+                            directory.display(),
+                            current.display()
+                        ),
+                    ));
+                }
+                Ok(metadata) if !metadata.is_dir() => {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidState,
+                        format!(
+                            "directory path is not a directory: {}",
+                            current.display()
+                        ),
+                    ));
+                }
+                Ok(_) => break,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    match std::fs::create_dir(&current) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                            continue;
+                        }
+                        Err(error) => {
+                            return Err(ErrorInfo::io(
+                                "create session output directory",
+                                error,
+                            ))
+                        }
+                    }
+                }
+                Err(error) => {
+                    return Err(ErrorInfo::io("inspect session output directory", error))
+                }
+            }
+        }
+    }
+    let resolved = display_path(
+        &std::fs::canonicalize(&current)
+            .map_err(|error| ErrorInfo::io("resolve session output directory", error))?,
+    );
+    if !is_within(&folder, &resolved) {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!(
+                "path {} is outside the session folder {}",
+                directory.display(),
+                folder.display()
+            ),
+        ));
+    }
+    Ok(resolved)
+}
+
+fn relative_in_folder_lexical(folder: &Path, candidate: &Path) -> Result<PathBuf, ErrorInfo> {
+    if let Ok(rest) = candidate.strip_prefix(folder) {
+        return Ok(rest.to_path_buf());
+    }
+    #[cfg(windows)]
+    {
+        let folder_components: Vec<_> = folder.components().collect();
+        let candidate_components: Vec<_> = candidate.components().collect();
+        if candidate_components.len() >= folder_components.len()
+            && folder_components.iter().zip(&candidate_components).all(|(left, right)| {
+                left.as_os_str()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&right.as_os_str().to_string_lossy())
+            })
+        {
+            let mut rest = PathBuf::new();
+            for component in &candidate_components[folder_components.len()..] {
+                rest.push(component.as_os_str());
+            }
+            return Ok(rest);
+        }
+    }
+    Err(ErrorInfo::new(
+        ErrorCode::InvalidState,
+        format!(
+            "path {} is outside the session folder {}",
+            candidate.display(),
+            folder.display()
+        ),
+    ))
 }
 
 fn resolve_contained(folder: &Path, candidate: &Path) -> Result<PathBuf, ErrorInfo> {
@@ -1673,6 +1775,27 @@ mod tests {
         let _ = ensure_within(&folder, &root.join("outside")).unwrap_err();
         let _ = ensure_within(&folder, &folder.join("..").join("outside")).unwrap_err();
         let _ = ensure_within(&folder, Path::new("C:\\Windows\\System32")).unwrap_err();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn safe_directory_creation_rejects_symlink_ancestors() {
+        use ninocut_core::ErrorCode;
+        let root = temp_root("safe-dir");
+        let folder = root.join("session");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, folder.join("feedback")).unwrap();
+        let error = super::create_dir_all_within(&folder, &folder.join("feedback"))
+            .expect_err("symlinked nested directory rejected");
+        assert_eq!(error.code, ErrorCode::InvalidState);
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+        // Normal nested creation remains available.
+        let created = super::create_dir_all_within(&folder, &folder.join("evidence/frame-000000"))
+            .expect("create normal nested directory");
+        assert!(created.is_dir());
         let _ = std::fs::remove_dir_all(root);
     }
 }

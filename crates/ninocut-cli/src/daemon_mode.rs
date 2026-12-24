@@ -12,6 +12,9 @@ use ninocut_engine::RenderOptions;
 
 use crate::{load_input, parse_frame_range, resolve_frame_rate, select_renderer, LoadedInput};
 
+/// Environment variable carrying the daemon bearer token to the hidden child process.
+pub(crate) const DAEMON_TOKEN_ENV: &str = "NINOCUT_DAEMON_TOKEN";
+
 pub fn maybe_run() -> Option<ExitCode> {
     let mut args = std::env::args_os();
     let _program = args.next();
@@ -26,16 +29,11 @@ pub fn maybe_run() -> Option<ExitCode> {
 
 fn run_daemon(args: &[String]) -> ExitCode {
     let mut endpoint = None;
-    let mut token = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
             "--endpoint" if index + 1 < args.len() => {
                 endpoint = Some(PathBuf::from(&args[index + 1]));
-                index += 2;
-            }
-            "--token" if index + 1 < args.len() => {
-                token = Some(args[index + 1].clone());
                 index += 2;
             }
             _ => {
@@ -48,8 +46,11 @@ fn run_daemon(args: &[String]) -> ExitCode {
         eprintln!("ninocut daemon: --endpoint is required");
         return ExitCode::FAILURE;
     };
-    let Some(token) = token else {
-        eprintln!("ninocut daemon: --token is required");
+    let Some(token) = std::env::var(DAEMON_TOKEN_ENV)
+        .ok()
+        .filter(|value| !value.is_empty())
+    else {
+        eprintln!("ninocut daemon: {DAEMON_TOKEN_ENV} is required");
         return ExitCode::FAILURE;
     };
     let bind = match "127.0.0.1:0".parse() {

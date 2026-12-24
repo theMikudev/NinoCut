@@ -770,6 +770,16 @@ fn daemon_start_logs_and_stop_work_over_the_local_protocol() {
     let started: serde_json::Value = serde_json::from_slice(&start.stdout).unwrap();
     assert_eq!(started["ok"], true);
     assert_eq!(started["data"]["version"], env!("CARGO_PKG_VERSION"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&endpoint)
+            .expect("endpoint metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "daemon endpoint must be owner-only");
+    }
 
     let logs = run(&["logs", "--json"]);
     assert!(logs.status.success());

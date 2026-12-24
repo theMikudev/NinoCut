@@ -183,10 +183,14 @@ Residual risks:
   is one writer per session in a single-user installation. The watcher token is
   passed as a hidden child-process argument and written to the folder-scoped
   endpoint file, similar to the daemon token.
-- The daemon startup token is passed as a hidden child-process argument and is
-  also written to the user-scoped endpoint file. A local process listing could
-  observe the argument during startup. Accepted for the documented single-user
-  loopback model; a future version can pass it through an inherited pipe.
+- The daemon startup token is passed to the hidden child process through the
+  `NINOCUT_DAEMON_TOKEN` environment variable (not process arguments) and is
+  written atomically to the user-scoped endpoint file (0600, with newly created
+  Unix parent directories 0700; Windows relies on user-profile ACLs). Same-user
+  processes can still inspect environment blocks/endpoint files; accepted for
+  the documented single-user loopback model. The per-session watcher token is
+  still passed as a hidden child-process argument and written to the
+  folder-scoped endpoint file, similar to the previous daemon behavior.
 - The `install --github` installer is executed without a code signature.
   The SHA-256 check catches corruption and tampering in transit, but a
   compromised GitHub release account or token could publish a matching

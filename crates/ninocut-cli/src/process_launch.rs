@@ -5,11 +5,20 @@ use std::path::Path;
 
 #[cfg(windows)]
 pub fn spawn_detached(executable: &Path, arguments: &[String]) -> io::Result<()> {
+    spawn_detached_with_env(executable, arguments, &[])
+}
+
+#[cfg(windows)]
+pub fn spawn_detached_with_env(
+    executable: &Path,
+    arguments: &[String],
+    environment: &[(&str, &str)],
+) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
-        CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateProcessW, PROCESS_INFORMATION,
-        STARTUPINFOW,
+        CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+        PROCESS_INFORMATION, STARTUPINFOW,
     };
 
     let mut command_line = String::new();
@@ -25,10 +34,29 @@ pub fn spawn_detached(executable: &Path, arguments: &[String]) -> io::Result<()>
         .chain(Some(0))
         .collect();
 
-    // SAFETY: The Windows startup structures are zeroed and `cb` is set to
-    // their real size. `command_line` is a valid, null-terminated UTF-16
-    // buffer. We ask Windows not to inherit handles, and we close every handle
-    // returned in PROCESS_INFORMATION before returning.
+    let environment_block = if environment.is_empty() {
+        Vec::new()
+    } else {
+        build_environment_block(environment)
+    };
+    let environment_pointer: *const std::ffi::c_void = if environment_block.is_empty() {
+        std::ptr::null()
+    } else {
+        environment_block.as_ptr().cast()
+    };
+    let flags = CREATE_NO_WINDOW
+        | CREATE_NEW_PROCESS_GROUP
+        | if environment_pointer.is_null() {
+            0
+        } else {
+            CREATE_UNICODE_ENVIRONMENT
+        };
+
+    // SAFETY: The Windows startup structures are zeroed and cb is set to
+    // their real size. command_line and environment_block (when non-null) are
+    // valid, null-terminated UTF-16 buffers that outlive the call. We ask
+    // Windows not to inherit handles, and we close every handle returned in
+    // PROCESS_INFORMATION before returning.
     let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
     startup.cb = u32::try_from(std::mem::size_of::<STARTUPINFOW>())
         .map_err(|_| io::Error::other("STARTUPINFOW is too large"))?;
@@ -41,8 +69,8 @@ pub fn spawn_detached(executable: &Path, arguments: &[String]) -> io::Result<()>
             std::ptr::null(),
             std::ptr::null(),
             0,
-            CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
-            std::ptr::null(),
+            flags,
+            environment_pointer,
             std::ptr::null(),
             &startup,
             &mut process,
@@ -59,6 +87,41 @@ pub fn spawn_detached(executable: &Path, arguments: &[String]) -> io::Result<()>
         CloseHandle(process.hThread);
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn build_environment_block(environment: &[(&str, &str)]) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let mut entries: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().collect();
+    for (key, value) in environment {
+        let lower = key.to_ascii_lowercase();
+        entries.retain(|(existing, _)| {
+            existing.to_string_lossy().to_ascii_lowercase() != lower
+        });
+        entries.push((
+            std::ffi::OsString::from(key),
+            std::ffi::OsString::from(value),
+        ));
+    }
+    entries.sort_by(|left, right| {
+        left.0
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .cmp(&right.0.to_string_lossy().to_ascii_lowercase())
+    });
+    let mut block: Vec<u16> = Vec::new();
+    for (key, value) in entries {
+        block.extend(key.encode_wide());
+        block.push(u16::from(b'='));
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    block
 }
 
 #[cfg(windows)]
@@ -94,13 +157,25 @@ fn quote_argument(argument: &str) -> String {
 
 #[cfg(not(windows))]
 pub fn spawn_detached(executable: &Path, arguments: &[String]) -> io::Result<()> {
+    spawn_detached_with_env(executable, arguments, &[])
+}
+
+#[cfg(not(windows))]
+pub fn spawn_detached_with_env(
+    executable: &Path,
+    arguments: &[String],
+    environment: &[(&str, &str)],
+) -> io::Result<()> {
     use std::process::{Command, Stdio};
 
-    Command::new(executable)
+    let mut command = Command::new(executable);
+    command
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
+        .stderr(Stdio::null());
+    for (key, value) in environment {
+        command.env(key, value);
+    }
+    command.spawn().map(|_| ())
 }

@@ -2063,12 +2063,8 @@ fn write_output_atomically(path: &Path, bytes: &[u8], kind: &str) -> Result<(), 
             )
         })?;
     }
-    let temporary = path.with_extension(format!("{kind}.tmp"));
-    std::fs::write(&temporary, bytes).map_err(|error| {
+    crate::session::write_atomic_exact(path, bytes).map_err(|error| {
         ErrorInfo::new(ErrorCode::Io, format!("write {kind} output: {error}"))
-    })?;
-    std::fs::rename(&temporary, path).map_err(|error| {
-        ErrorInfo::new(ErrorCode::Io, format!("finish {kind} output: {error}"))
     })
 }
 
@@ -8139,11 +8135,8 @@ fn dispatch_project(
                 std::fs::create_dir_all(parent)
                     .map_err(|error| ErrorInfo::io("create HTML output directory", error))?;
             }
-            let temporary = destination.with_extension("html.tmp");
-            std::fs::write(&temporary, html.as_bytes())
+            session::write_atomic_exact(&destination, html.as_bytes())
                 .map_err(|error| ErrorInfo::io("write HTML export", error))?;
-            std::fs::rename(&temporary, &destination)
-                .map_err(|error| ErrorInfo::io("finish HTML export", error))?;
             let mut payload = serde_json::json!({
                 "schema": report.schema,
                 "project": project_file.display().to_string(),
@@ -8880,18 +8873,24 @@ fn make_daemon_token() -> Result<String, ErrorInfo> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn spawn_daemon(endpoint: &Path, token: &str) -> Result<(), ErrorInfo> {
-    let executable = std::env::current_exe()
-        .map_err(|error| ErrorInfo::io("locate current executable", error))?;
-    let arguments = [
+fn daemon_spawn_arguments(endpoint: &Path) -> Vec<String> {
+    vec![
         "__daemon".to_string(),
         "--endpoint".to_string(),
         endpoint.display().to_string(),
-        "--token".to_string(),
-        token.to_string(),
-    ];
-    process_launch::spawn_detached(&executable, &arguments)
-        .map_err(|error| ErrorInfo::io("start engine daemon", error))?;
+    ]
+}
+
+fn spawn_daemon(endpoint: &Path, token: &str) -> Result<(), ErrorInfo> {
+    let executable = std::env::current_exe()
+        .map_err(|error| ErrorInfo::io("locate current executable", error))?;
+    let arguments = daemon_spawn_arguments(endpoint);
+    process_launch::spawn_detached_with_env(
+        &executable,
+        &arguments,
+        &[(daemon_mode::DAEMON_TOKEN_ENV, token)],
+    )
+    .map_err(|error| ErrorInfo::io("start engine daemon", error))?;
     Ok(())
 }
 fn dispatch_resources(
@@ -16348,9 +16347,11 @@ fn dispatch_inspect(
             }
             if let Some(directory) = evidence_dir.as_deref() {
                 let directory = evidence::frame_directory(directory, frame_index);
+                let safe_directory = session::create_dir_all_within(&record.folder, &directory)?;
                 let issues = technical.as_deref().unwrap_or(&[]);
-                let written = evidence::write_frame(&directory, &image, issues, None, frame_index)
-                    .map_err(verify_error)?;
+                let written =
+                    evidence::write_frame(&safe_directory, &image, issues, None, frame_index)
+                        .map_err(verify_error)?;
                 evidence_frames.push(evidence::report_json(&directory, &written));
             }
         }
@@ -16455,6 +16456,7 @@ fn dispatch_inspect(
                 image: &image,
                 warnings: &warnings,
                 evidence_dir: evidence_dir.as_deref(),
+                session_folder: &record.folder,
             })?;
             Some(serde_json::to_value(&payload).map_err(|error| {
                 ErrorInfo::new(
@@ -16497,12 +16499,14 @@ fn dispatch_inspect(
             reference_comparison = Some((reference_image, comparison));
         }
         if let Some(directory) = evidence_dir.as_deref() {
+            let safe_directory = session::create_dir_all_within(&record.folder, directory)?;
             let issues = technical.as_deref().unwrap_or(&[]);
             let pair = reference_comparison
                 .as_ref()
                 .map(|(reference, comparison)| (reference, comparison));
-            let written = evidence::write_frame(directory, &image, issues, pair, frame_index)
-                .map_err(verify_error)?;
+            let written =
+                evidence::write_frame(&safe_directory, &image, issues, pair, frame_index)
+                    .map_err(verify_error)?;
             report["evidence"] = evidence::report_json(directory, &written);
             human.push_str(&format!(", evidence {}", written.manifest.display()));
         }
@@ -17157,5 +17161,70 @@ fn print_plugins(plugins: &[InstalledPlugin]) {
             state,
             plugin.manifest.effect.name
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{daemon_spawn_arguments, write_output_atomically};
+    use std::path::Path;
+
+    fn temp_root(label: &str) -> std::path::PathBuf {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after 1970")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ninocut-cli-main-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("create temp root");
+        root
+    }
+
+    #[test]
+    fn daemon_spawn_arguments_do_not_include_the_token() {
+        let endpoint = Path::new("/tmp/ninocut-daemon.json");
+        let token = "secret-token-must-not-be-an-argument";
+        let arguments = daemon_spawn_arguments(endpoint);
+        assert_eq!(arguments[0], "__daemon");
+        assert!(arguments.iter().any(|argument| argument == "--endpoint"));
+        assert!(arguments.iter().all(|argument| argument != "--token"));
+        assert!(arguments.iter().all(|argument| !argument.contains(token)));
+        assert_eq!(super::daemon_mode::DAEMON_TOKEN_ENV, "NINOCUT_DAEMON_TOKEN");
+    }
+
+    #[test]
+    fn write_output_atomically_replaces_output_without_temp_residue() {
+        let root = temp_root("atomic-output");
+        let output = root.join("out.json");
+        write_output_atomically(&output, b"new bytes", "json").expect("atomic write");
+        assert_eq!(std::fs::read(&output).unwrap(), b"new bytes");
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporary output files remained");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_output_atomically_does_not_follow_precreated_temp_symlinks() {
+        let root = temp_root("atomic-symlink");
+        let output = root.join("out.json");
+        let victim = root.join("victim.txt");
+        std::fs::write(&victim, b"victim untouched").unwrap();
+        let legacy_temp = output.with_extension("json.tmp");
+        std::os::unix::fs::symlink(&victim, &legacy_temp).unwrap();
+        write_output_atomically(&output, b"new bytes", "json").expect("atomic write");
+        assert_eq!(std::fs::read(&output).unwrap(), b"new bytes");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"victim untouched");
+        assert!(std::fs::symlink_metadata(&legacy_temp)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

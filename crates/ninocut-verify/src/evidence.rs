@@ -24,8 +24,9 @@
 //!   to an ASCII slug. Directory traversal cannot be expressed through the
 //!   generated names, and [`EvidencePack::write_to`] validates every name again.
 
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ninocut_core::{FrameIndex, Rect};
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,8 @@ pub const DIFFERENCE_MAP_FILE: &str = "difference.png";
 
 /// Longest sanitized ID slug used in a crop file name.
 const MAX_SLUG_LEN: usize = 48;
+
+static EVIDENCE_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Options controlling one evidence pack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -561,9 +564,7 @@ impl EvidencePack {
     /// validated against path traversal before use. Returns the manifest path.
     pub fn write_to(&self, directory: impl AsRef<Path>) -> Result<PathBuf, VerifyError> {
         let directory = directory.as_ref();
-        std::fs::create_dir_all(directory).map_err(|error| {
-            VerifyError::io(format!("create evidence directory {}", directory.display()), error)
-        })?;
+        ensure_directory_no_symlink(directory)?;
 
         let manifest_json = self.manifest.to_json_pretty()?;
         write_atomic(
@@ -658,6 +659,55 @@ pub fn is_safe_file_name(name: &str) -> bool {
     matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
 }
 
+fn ensure_directory_no_symlink(directory: &Path) -> Result<(), VerifyError> {
+    let mut current = PathBuf::new();
+    for component in directory.components() {
+        current.push(component.as_os_str());
+        if matches!(component, Component::Prefix(_) | Component::RootDir) {
+            continue;
+        }
+        loop {
+            match std::fs::symlink_metadata(&current) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    return Err(VerifyError::invalid_argument(format!(
+                        "evidence directory {} contains symlink component {}; symlinks are rejected",
+                        directory.display(),
+                        current.display()
+                    )));
+                }
+                Ok(metadata) if !metadata.is_dir() => {
+                    return Err(VerifyError::invalid_argument(format!(
+                        "evidence path is not a directory: {}",
+                        current.display()
+                    )));
+                }
+                Ok(_) => break,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    match std::fs::create_dir(&current) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                            continue;
+                        }
+                        Err(error) => {
+                            return Err(VerifyError::io(
+                                format!("create evidence directory {}", current.display()),
+                                error,
+                            ))
+                        }
+                    }
+                }
+                Err(error) => {
+                    return Err(VerifyError::io(
+                        format!("inspect evidence directory {}", current.display()),
+                        error,
+                    ))
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn write_atomic(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), VerifyError> {
     if !is_safe_file_name(name) {
         return Err(VerifyError::invalid_argument(format!(
@@ -665,52 +715,61 @@ fn write_atomic(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), Verify
         )));
     }
     let target = directory.join(name);
-    let temporary = directory.join(format!(".{name}.tmp-{}", std::process::id()));
-
-    let mut file = std::fs::File::create(&temporary)
-        .map_err(|error| VerifyError::io(format!("create {}", temporary.display()), error))?;
-    if let Err(error) = file.write_all(bytes) {
-        drop(file);
-        let _ = std::fs::remove_file(&temporary);
-        return Err(VerifyError::io(
-            format!("write {}", temporary.display()),
-            error,
+    let mut last_error = None;
+    for _ in 0..32 {
+        let counter = EVIDENCE_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temporary = directory.join(format!(
+            ".{name}.tmp-{}-{counter}",
+            std::process::id()
         ));
-    }
-    if let Err(error) = file.sync_all() {
-        drop(file);
-        let _ = std::fs::remove_file(&temporary);
-        return Err(VerifyError::io(
-            format!("sync {}", temporary.display()),
-            error,
-        ));
-    }
-    drop(file);
-
-    match std::fs::rename(&temporary, &target) {
-        Ok(()) => Ok(()),
-        Err(first_error) => {
-            if target.exists() {
-                std::fs::remove_file(&target).map_err(|error| {
-                    let _ = std::fs::remove_file(&temporary);
-                    VerifyError::io(format!("replace {}", target.display()), error)
-                })?;
-                std::fs::rename(&temporary, &target).map_err(|error| {
-                    let _ = std::fs::remove_file(&temporary);
-                    VerifyError::io(
-                        format!("rename {} to {}", temporary.display(), target.display()),
-                        error,
-                    )
-                })
-            } else {
-                let _ = std::fs::remove_file(&temporary);
-                Err(VerifyError::io(
-                    format!("rename {} to {}", temporary.display(), target.display()),
-                    first_error,
+        let mut file = match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_error = Some(error);
+                continue;
+            }
+            Err(error) => {
+                return Err(VerifyError::io(
+                    format!("create {}", temporary.display()),
+                    error,
                 ))
             }
+        };
+        let written = (|| -> std::io::Result<()> {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            file.seek(SeekFrom::Start(0))?;
+            let mut readback = Vec::with_capacity(bytes.len());
+            file.read_to_end(&mut readback)?;
+            if readback.as_slice() != bytes {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "temporary evidence file readback did not match written bytes",
+                ));
+            }
+            drop(file);
+            std::fs::rename(&temporary, &target)
+        })();
+        if let Err(error) = written {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(VerifyError::io(
+                format!("write {}", temporary.display()),
+                error,
+            ));
         }
+        return Ok(());
     }
+    Err(VerifyError::io(
+        format!("create {}", target.display()),
+        last_error
+            .map(|error| error.to_string())
+            .unwrap_or_else(|| "temporary file name collision".to_string()),
+    ))
 }
 
 #[cfg(test)]

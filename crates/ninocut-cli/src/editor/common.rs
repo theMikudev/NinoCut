@@ -14,7 +14,8 @@ use serde::Deserialize;
 use crate::output::Output;
 
 /// Maximum size of a project JSON document read by context, doctor, and patch.
-pub(crate) const MAX_PROJECT_JSON_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_PROJECT_JSON_BYTES: u64 =
+    ninocut_engine::MAX_PROJECT_JSON_BYTES as u64;
 
 /// Common `--project` flag used by every editor subcommand.
 #[derive(Debug, Clone, Args)]

@@ -489,8 +489,7 @@ fn measure_idle(
             .arg("__daemon")
             .arg("--endpoint")
             .arg(endpoint)
-            .arg("--token")
-            .arg(DAEMON_TOKEN);
+            .env("NINOCUT_DAEMON_TOKEN", DAEMON_TOKEN);
         guard.spawn(&mut command, &format!("idle instance {}", index + 1))?;
     }
     wait_for_ready(

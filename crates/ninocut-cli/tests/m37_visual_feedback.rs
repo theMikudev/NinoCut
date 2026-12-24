@@ -819,3 +819,89 @@ fn feedback_typed_errors_and_missing_asset_issue() {
         .unwrap()
         .contains("invalid JSON document"));
 }
+
+fn create_dir_symlink(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_dir(target, link).is_ok()
+    }
+}
+
+fn assert_directory_empty(path: &Path) {
+    let entries: Vec<_> = std::fs::read_dir(path)
+        .expect("read outside directory")
+        .filter_map(Result::ok)
+        .collect();
+    assert!(entries.is_empty(), "outside directory received writes: {entries:?}");
+}
+
+#[test]
+fn feedback_rejects_symlinked_feedback_directory_without_outside_writes() {
+    let session = TestSession::new("m37-feedback-symlink");
+    let mut scene = Scene::new(200.0, 100.0, Color::BLACK).expect("scene");
+    scene
+        .add_node(rect_node("escape", (300.0, 20.0), (40.0, 40.0)))
+        .unwrap();
+    let project = scene_path(&session, "scene.json", &scene);
+    let outside = session.root.join("outside-feedback");
+    std::fs::create_dir_all(&outside).unwrap();
+    let evidence_dir = session.root.join("evidence");
+    std::fs::create_dir_all(&evidence_dir).unwrap();
+    if !create_dir_symlink(&outside, &evidence_dir.join("feedback")) {
+        let _ = std::fs::remove_dir_all(&session.root);
+        return;
+    }
+    let output = inspect_command(
+        &session,
+        &project,
+        &["--evidence", evidence_dir.to_str().expect("evidence path")],
+        true,
+    );
+    let error = error_envelope(&output);
+    assert_eq!(error["error"]["code"], "invalid_state");
+    assert_directory_empty(&outside);
+    assert!(!evidence_dir.join("evidence.json").exists());
+}
+
+#[test]
+fn frame_evidence_rejects_symlinked_frame_directory_without_outside_writes() {
+    let session = TestSession::new("m37-frame-evidence-symlink");
+    let mut scene = Scene::new(32.0, 32.0, Color::BLACK).expect("scene");
+    scene
+        .add_node(rect_node("box", (0.0, 0.0), (8.0, 8.0)))
+        .unwrap();
+    let project = scene_path(&session, "scene.json", &scene);
+    let outside = session.root.join("outside-frame");
+    std::fs::create_dir_all(&outside).unwrap();
+    let evidence_dir = session.root.join("evidence");
+    std::fs::create_dir_all(&evidence_dir).unwrap();
+    if !create_dir_symlink(&outside, &evidence_dir.join("frame-000000")) {
+        let _ = std::fs::remove_dir_all(&session.root);
+        return;
+    }
+    let output = session
+        .command()
+        .args([
+            "inspect",
+            "--project",
+            project.to_str().expect("project path"),
+            "--timeline",
+            "0:1",
+            "--evidence",
+            evidence_dir.to_str().expect("evidence path"),
+            "--backend",
+            "cpu",
+            "--json",
+            "--session-id",
+            session.id.as_str(),
+        ])
+        .output()
+        .expect("run timeline inspect");
+    let error = error_envelope(&output);
+    assert_eq!(error["error"]["code"], "invalid_state");
+    assert_directory_empty(&outside);
+}

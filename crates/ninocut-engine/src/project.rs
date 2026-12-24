@@ -1,7 +1,7 @@
 //! Portable project documents wrapping a scene, frame rate, and asset map.
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -14,6 +14,9 @@ use crate::assets::AssetMap;
 use crate::{EngineError, EngineResult};
 
 pub const PROJECT_SCHEMA: &str = "ninocut.project/v1";
+
+/// Maximum serialized project JSON document size, including the trailing newline.
+pub const MAX_PROJECT_JSON_BYTES: usize = 64 * 1024 * 1024;
 
 static SAVE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -246,7 +249,18 @@ impl Project {
 
     /// Atomically write an already-serialized pretty project document (the
     /// newline terminator is appended as in [`Project::save`]).
+    ///
+    /// The complete document including the trailing newline must stay within
+    /// [`MAX_PROJECT_JSON_BYTES`]; oversized projects fail before any file is
+    /// created or replaced. A uniquely named `create_new` sibling temporary
+    /// file is written, synced, read back, and renamed over the destination.
     pub fn save_pretty_json(path: &Path, raw: &str) -> EngineResult<()> {
+        let total_bytes = raw.len().saturating_add(1);
+        if total_bytes > MAX_PROJECT_JSON_BYTES {
+            return Err(EngineError::invalid(format!(
+                "project JSON is {total_bytes} bytes, above the {MAX_PROJECT_JSON_BYTES}-byte (64 MiB) save limit"
+            )));
+        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -254,24 +268,59 @@ impl Project {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("project.json");
-        let counter = SAVE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temporary = path.with_file_name(format!(
-            ".{name}.tmp-{}-{counter}",
-            std::process::id()
-        ));
-        let written = (|| -> std::io::Result<()> {
-            let mut file = std::fs::File::create(&temporary)?;
-            file.write_all(raw.as_bytes())?;
-            file.write_all(b"\n")?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&temporary, path)
-        })();
-        if let Err(error) = written {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(error.into());
+        let mut last_error = None;
+        for _ in 0..32 {
+            let counter = SAVE_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let temporary = path.with_file_name(format!(
+                ".{name}.tmp-{}-{counter}",
+                std::process::id()
+            ));
+            let mut file = match std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&temporary)
+            {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    last_error = Some(error);
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let written = (|| -> std::io::Result<()> {
+                file.write_all(raw.as_bytes())?;
+                file.write_all(b"\n")?;
+                file.sync_all()?;
+                file.seek(SeekFrom::Start(0))?;
+                let mut readback = Vec::with_capacity(total_bytes);
+                file.read_to_end(&mut readback)?;
+                if readback.len() != total_bytes
+                    || &readback[..raw.len()] != raw.as_bytes()
+                    || readback.last() != Some(&b'\n')
+                {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "temporary project readback did not match written bytes",
+                    ));
+                }
+                drop(file);
+                std::fs::rename(&temporary, path)
+            })();
+            if let Err(error) = written {
+                let _ = std::fs::remove_file(&temporary);
+                return Err(error.into());
+            }
+            return Ok(());
         }
-        Ok(())
+        Err(last_error
+            .unwrap_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "could not allocate a unique temporary file",
+                )
+            })
+            .into())
     }
 
     #[must_use]
@@ -468,7 +517,7 @@ mod tests {
     use ninocut_core::{AssetId, Color};
     use ninocut_render::Frame;
 
-    use super::Project;
+    use super::{Project, MAX_PROJECT_JSON_BYTES};
 
     #[test]
     fn project_round_trips_and_loads_assets() {
@@ -666,6 +715,70 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
             .collect();
         assert!(leftovers.is_empty(), "concurrent saves must not leave temp files");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rejects_saving_project_json_above_size_limit_without_mutation() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ninocut-project-cap-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("project.json");
+        std::fs::write(&path, b"original bytes").unwrap();
+        let oversized = "x".repeat(MAX_PROJECT_JSON_BYTES + 1);
+        let error = Project::save_pretty_json(&path, &oversized)
+            .expect_err("oversized project must fail typed before writing");
+        assert!(
+            matches!(error, crate::EngineError::Invalid(message) if message.contains("save limit")),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"original bytes");
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "oversized save must not create temp files");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_does_not_follow_precreated_temp_symlinks() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ninocut-project-symlink-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("project.json");
+        let victim = root.join("victim.txt");
+        std::fs::write(&victim, b"victim untouched").unwrap();
+        let legacy_temporary = root.join(format!(
+            ".project.json.tmp-{}-0",
+            std::process::id()
+        ));
+        std::os::unix::fs::symlink(&victim, &legacy_temporary).unwrap();
+        let project = Project::new("Safe", 64.0, 64.0).unwrap();
+        project.save(&path).unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"victim untouched");
+        assert_eq!(
+            std::fs::symlink_metadata(&legacy_temporary)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            true
+        );
+        assert!(Project::load(&path).unwrap().name == "Safe");
         let _ = std::fs::remove_dir_all(root);
     }
 
