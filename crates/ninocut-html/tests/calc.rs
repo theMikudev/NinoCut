@@ -230,7 +230,7 @@ fn font_size_and_line_height_calc_use_font_context_inheritance_and_line_boxes() 
     }
     let lines = &text_run(&compilation, "lhbox").lines;
     assert_eq!(lines.len(), 1);
-    approx(lines[0].rect.height, 26.0);
+    approx(layout_box(&compilation, "lhbox").content.height, 26.0);
 }
 
 #[test]
