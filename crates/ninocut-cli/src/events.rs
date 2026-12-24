@@ -1385,7 +1385,7 @@ fn build_snapshot(
             let display = canonical.display().to_string();
             if !project_inputs.contains_key(&display) {
                 let observation = observe_project(&canonical);
-                project_inputs.insert(display, observation);
+                project_inputs.insert(display, observation.observation);
             }
         }
     }
