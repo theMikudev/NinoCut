@@ -1579,7 +1579,10 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   compression; CLI convert/probe/frames/capabilities, `.sgi`/`.rgb`/`.bw`/
   `.rgba` engine asset kind `image_sgi`, docs/skills/tests; limits no 16-bit/
   colormap/grayscale-alpha-RLE encode/animation),
-  PICT/WMF/EMF, DPX/Cineon, and PCX-adjacent legacy image formats;
+  **XWD (X Window Dump `.xwd`) planned/started** (codec search 2026-12-24:
+  v7 header/endianness/ZPixmap/XYBitmap/XYPixmap, masks/colormap, deterministic
+  truecolor encoder), PICT/WMF/EMF, DPX/Cineon, and PCX-adjacent legacy image
+  formats;
   **CUR cursors and XBM/XPM implemented** (branch CI 50832345494; CUR ICO
   type 2 decode with validated in-bounds hotspots + deterministic single-entry
   PNG CUR encode + CLI --hotspot, XBM strict parser 1=opaque black/0=transparent
