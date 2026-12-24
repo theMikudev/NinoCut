@@ -243,6 +243,15 @@ fn apply_value(
         (PropertyId::BackgroundImage, PropertyValue::BackgroundImage(value)) => {
             style.background_image = value
         }
+        (PropertyId::BackgroundPosition, PropertyValue::BackgroundPosition(value)) => {
+            style.background_position = value
+        }
+        (PropertyId::BackgroundSize, PropertyValue::BackgroundSize(value)) => {
+            style.background_size = value
+        }
+        (PropertyId::BackgroundRepeat, PropertyValue::BackgroundRepeat(value)) => {
+            style.background_repeat = value
+        }
         (PropertyId::FontFamily, PropertyValue::FontFamily(value)) => style.font_family = value,
         (PropertyId::FontSize, PropertyValue::FontSize(value)) => {
             style.font_size = value.max(0.1)

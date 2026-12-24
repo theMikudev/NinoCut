@@ -607,6 +607,108 @@ pub enum BackgroundImage {
     RadialGradient(RadialGradient),
 }
 
+/// Edge keyword for four-value background-position offsets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BackgroundEdge {
+    /// Left edge.
+    Left,
+    /// Right edge.
+    Right,
+    /// Top edge.
+    Top,
+    /// Bottom edge.
+    Bottom,
+}
+
+/// One axis of a computed background-position.
+///
+/// Relative follows the CSS percentage formula
+/// (positioning_area - image_size) * percent + px. Edge is the four-value
+/// edge-offset syntax: the offset is measured inward from the named edge and
+/// its percentage resolves against the positioning area size.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BackgroundPositionComponent {
+    /// Percentage, length, or calc in the CSS position formula.
+    Relative(Dimension),
+    /// Edge keyword with an inward offset.
+    Edge {
+        /// Anchor edge.
+        edge: BackgroundEdge,
+        /// Inward offset; percentages resolve against the positioning area.
+        offset: Dimension,
+    },
+}
+
+impl Default for BackgroundPositionComponent {
+    fn default() -> Self {
+        Self::Relative(Dimension::Percent(0.0))
+    }
+}
+
+/// Computed background-position (initial 0% 0%).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct BackgroundPosition {
+    /// Horizontal axis.
+    pub x: BackgroundPositionComponent,
+    /// Vertical axis.
+    pub y: BackgroundPositionComponent,
+}
+
+/// Computed background-size.
+///
+/// Gradients have no browser intrinsic dimensions; this subset models their
+/// intrinsic size as the background positioning area so auto auto, cover,
+/// and contain resolve to the positioning area and one explicit dimension
+/// with auto preserves the positioning area aspect ratio.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BackgroundSize {
+    /// auto auto: the positioning area size.
+    #[default]
+    Auto,
+    /// Scale to cover the positioning area while preserving aspect ratio.
+    Cover,
+    /// Scale to fit inside the positioning area while preserving aspect ratio.
+    Contain,
+    /// One or two explicit dimensions or auto (None).
+    Explicit {
+        /// Horizontal size; None is auto.
+        width: Option<Dimension>,
+        /// Vertical size; None is auto.
+        height: Option<Dimension>,
+    },
+}
+
+/// Computed background-repeat (single-keyword subset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BackgroundRepeat {
+    /// Tile both axes.
+    #[default]
+    Repeat,
+    /// Tile horizontally only.
+    RepeatX,
+    /// Tile vertically only.
+    RepeatY,
+    /// Paint one image only.
+    NoRepeat,
+}
+
+impl BackgroundRepeat {
+    /// Canonical CSS keyword.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Repeat => "repeat",
+            Self::RepeatX => "repeat-x",
+            Self::RepeatY => "repeat-y",
+            Self::NoRepeat => "no-repeat",
+        }
+    }
+}
+
 /// A box shadow.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct BoxShadow {
@@ -1008,6 +1110,15 @@ pub struct ComputedStyle {
     pub background_color: Color,
     /// Background gradient.
     pub background_image: BackgroundImage,
+    /// Background image position (not inherited; initial 0% 0%).
+    #[serde(default)]
+    pub background_position: BackgroundPosition,
+    /// Background image size (not inherited; initial auto).
+    #[serde(default)]
+    pub background_size: BackgroundSize,
+    /// Background image repeat (not inherited; initial repeat).
+    #[serde(default)]
+    pub background_repeat: BackgroundRepeat,
     /// Font families.
     pub font_family: Vec<String>,
     /// Font size in pixels.
@@ -1123,6 +1234,9 @@ impl ComputedStyle {
             color: Color::BLACK,
             background_color: Color::TRANSPARENT,
             background_image: BackgroundImage::None,
+            background_position: BackgroundPosition::default(),
+            background_size: BackgroundSize::default(),
+            background_repeat: BackgroundRepeat::default(),
             font_family: vec!["sans-serif".to_owned()],
             font_size: 16.0,
             font_weight: 400,
