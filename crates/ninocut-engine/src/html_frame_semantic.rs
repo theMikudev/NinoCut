@@ -251,21 +251,79 @@ fn emit_element(
         }
     }
 
-    if let Some(width) = uniform_border_width(style) {
-        if width > 0.0 {
-            css.push(
-                "border",
-                &format!("{}px solid {}", number(width), css_color(style.border_color.top)),
-            );
+    let radius = html_bridge::html_radius(style, border);
+    let widths = style.effective_border_width();
+    let border_sides = [
+        (
+            "top",
+            widths.top,
+            style.border_style.top,
+            style.border_color.top,
+        ),
+        (
+            "right",
+            widths.right,
+            style.border_style.right,
+            style.border_color.right,
+        ),
+        (
+            "bottom",
+            widths.bottom,
+            style.border_style.bottom,
+            style.border_color.bottom,
+        ),
+        (
+            "left",
+            widths.left,
+            style.border_style.left,
+            style.border_color.left,
+        ),
+    ];
+    let mut has_border = false;
+    let mut has_pattern = false;
+    for (side_name, width, border_style, color) in border_sides {
+        if !(width > 0.0) || !width.is_finite() {
+            continue;
+        }
+        let keyword = match border_style {
+            BorderStyle::None => continue,
+            BorderStyle::Solid => "solid",
+            BorderStyle::Dashed => "dashed",
+            BorderStyle::Dotted => "dotted",
+        };
+        if matches!(border_style, BorderStyle::Dashed | BorderStyle::Dotted) {
+            has_pattern = true;
+        }
+        css.push(
+            &format!("border-{side_name}"),
+            &format!("{}px {} {}", number(width), keyword, css_color(color)),
+        );
+        has_border = true;
+    }
+    if has_border {
+        let detail = if has_pattern {
+            if radius > 0.0 {
+                "per-side CSS borders are emitted; browser dash/dot lengths differ from NinoCut's deterministic pattern (dashed dash=3w/gap=w, dotted square dots=w/gap=w), and browser curves patterns around border-radius while NinoCut clips straight side patterns to the rounded outer rect"
+            } else {
+                "per-side CSS borders are emitted; browser dash/dot lengths differ from NinoCut's deterministic pattern (dashed dash=3w/gap=w, dotted square dots=w/gap=w)"
+            }
+        } else if uniform_border_width(style).is_some() {
+            "uniform solid borders are emitted as CSS borders; inside-stroke antialiasing may differ"
+        } else if radius > 0.0 {
+            "per-side CSS solid borders are emitted; inside-stroke antialiasing and rounded inner corners may differ"
+        } else {
+            "per-side CSS solid borders are emitted; box geometry, widths, and colors match with browser antialiasing differences"
+        };
+        add_feature(features, "html.border", HtmlParity::Approximate, detail);
+        if has_pattern {
             add_feature(
                 features,
-                "html.border",
+                "html.border_pattern",
                 HtmlParity::Approximate,
-                "uniform solid borders are emitted as CSS borders; inside-stroke antialiasing may differ",
+                "browser dash/dot segment lengths differ from NinoCut's deterministic pattern; border box, side widths, styles, and colors match",
             );
         }
     }
-    let radius = html_bridge::html_radius(style, border);
     if radius > 0.0 {
         css.push("border-radius", &px(radius));
         add_feature(
@@ -483,7 +541,7 @@ fn safe_tag(source: &str) -> &'static str {
 }
 
 fn uniform_border_width(style: &ninocut_html::style::ComputedStyle) -> Option<f32> {
-    let widths = style.border_width;
+    let widths = style.effective_border_width();
     let uniform = (widths.top - widths.right).abs() < 1.0e-4
         && (widths.top - widths.bottom).abs() < 1.0e-4
         && (widths.top - widths.left).abs() < 1.0e-4;

@@ -2413,6 +2413,12 @@ fn parse_border_parts(
                 consumed = true;
                 continue;
             }
+            if matches!(lower.as_str(), "double" | "groove" | "ridge" | "inset" | "outset") {
+                return Err(ValueError::unsupported(
+                    property,
+                    format!("border style \"{lower}\" is not supported"),
+                ));
+            }
             let width = match lower.as_str() {
                 "thin" => Some(1.0),
                 "medium" => Some(3.0),
@@ -3098,9 +3104,15 @@ pub(crate) fn expand_shorthand(
                 } else {
                     let token = length_token(component).ok_or_else(|| {
                         ValueError::unsupported("border-width", "expected a width")
-
                     })?;
-                    resolve_absolute(token, context, "border-width")?
+                    let width = resolve_absolute(token, context, "border-width")?;
+                    if width < 0.0 {
+                        return Err(ValueError::invalid(
+                            "border-width",
+                            "border width must not be negative",
+                        ));
+                    }
+                    width
                 };
                 widths.push(width);
             }

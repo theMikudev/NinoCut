@@ -994,7 +994,7 @@ pub struct ComputedStyle {
     pub margin: Edges<Dimension>,
     /// Padding.
     pub padding: Edges<Dimension>,
-    /// Border widths in pixels.
+    /// Border widths in pixels (CSS initial `medium` = 3px).
     pub border_width: Edges<f32>,
     /// Border styles.
     pub border_style: Edges<BorderStyle>,
@@ -1111,7 +1111,7 @@ impl ComputedStyle {
             max_height: Dimension::None,
             margin: Edges::all(Dimension::Px(0.0)),
             padding: Edges::all(Dimension::Px(0.0)),
-            border_width: Edges::all(0.0),
+            border_width: Edges::all(3.0),
             border_style: Edges::all(BorderStyle::None),
             border_color: Edges::all(Color::BLACK),
             border_radius: Corners {

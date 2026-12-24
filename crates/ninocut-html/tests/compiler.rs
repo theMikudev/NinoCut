@@ -2173,3 +2173,215 @@ fn transform_skew_functions_map_angles_to_css_axes() {
     }
 }
 
+#[test]
+fn parses_per_side_border_longhands_shorthands_and_styles() {
+    use ninocut_html::style::BorderStyle;
+
+    let html = r#"
+        <div id="long"></div>
+        <div id="four"></div>
+        <div id="partial"></div>
+        <div id="reset"></div>
+        <div id="hidden"></div>
+        <div id="default-solid"></div>
+        <div id="inherit-parent"><div id="inherit-child"></div></div>
+    "#;
+    let css = r#"
+        html, body { margin: 0; }
+        #long {
+            border-top: 6px solid rgb(255, 0, 0);
+            border-right: 4px dashed #00ff00;
+            border-bottom: 2px dotted rgb(0, 0, 255);
+            border-left: 8px solid rgb(255, 255, 0);
+        }
+        #four {
+            border-style: solid dashed dotted none;
+            border-width: 1px 2px 3px 4px;
+            border-color: #ff0000 #00ff00 #0000ff #ffffff;
+        }
+        #partial {
+            border: 4px dashed rgb(255, 0, 0);
+            border-left-color: rgb(0, 255, 0);
+            border-top-width: 2px;
+            border-bottom-style: dotted;
+        }
+        #reset { border: 5px solid rgb(255, 0, 0); border: none; }
+        #hidden { border: 5px solid rgb(255, 0, 0); border-style: hidden; }
+        #default-solid { border-style: solid; color: rgb(12, 34, 56); }
+        #inherit-parent { border: 2px solid rgb(255, 0, 0); color: rgb(1, 2, 3); }
+        #inherit-child { width: 10px; height: 10px; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+
+    let long = compilation.style(element(&compilation, "long")).expect("style");
+    assert_eq!(long.border_width.top, 6.0);
+    assert_eq!(long.border_width.right, 4.0);
+    assert_eq!(long.border_width.bottom, 2.0);
+    assert_eq!(long.border_width.left, 8.0);
+    assert_eq!(long.border_style.top, BorderStyle::Solid);
+    assert_eq!(long.border_style.right, BorderStyle::Dashed);
+    assert_eq!(long.border_style.bottom, BorderStyle::Dotted);
+    assert_eq!(long.border_style.left, BorderStyle::Solid);
+    assert_eq!(long.border_color.top.to_srgba8(), [255, 0, 0, 255]);
+    assert_eq!(long.border_color.right.to_srgba8(), [0, 255, 0, 255]);
+    assert_eq!(long.border_color.bottom.to_srgba8(), [0, 0, 255, 255]);
+    assert_eq!(long.border_color.left.to_srgba8(), [255, 255, 0, 255]);
+    assert_eq!(long.effective_border_width().top, 6.0);
+    assert_eq!(long.effective_border_width().left, 8.0);
+
+    let four = compilation.style(element(&compilation, "four")).expect("style");
+    assert_eq!(four.border_width.top, 1.0);
+    assert_eq!(four.border_width.right, 2.0);
+    assert_eq!(four.border_width.bottom, 3.0);
+    assert_eq!(four.border_width.left, 4.0);
+    assert_eq!(four.border_style.top, BorderStyle::Solid);
+    assert_eq!(four.border_style.right, BorderStyle::Dashed);
+    assert_eq!(four.border_style.bottom, BorderStyle::Dotted);
+    assert_eq!(four.border_style.left, BorderStyle::None);
+    assert_eq!(four.effective_border_width().left, 0.0);
+    assert_eq!(four.border_color.top.to_srgba8(), [255, 0, 0, 255]);
+    assert_eq!(four.border_color.right.to_srgba8(), [0, 255, 0, 255]);
+    assert_eq!(four.border_color.bottom.to_srgba8(), [0, 0, 255, 255]);
+    assert_eq!(four.border_color.left.to_srgba8(), [255, 255, 255, 255]);
+
+    let partial = compilation.style(element(&compilation, "partial")).expect("style");
+    assert_eq!(partial.border_width.top, 2.0);
+    assert_eq!(partial.border_width.right, 4.0);
+    assert_eq!(partial.border_width.bottom, 4.0);
+    assert_eq!(partial.border_width.left, 4.0);
+    assert_eq!(partial.border_style.top, BorderStyle::Dashed);
+    assert_eq!(partial.border_style.right, BorderStyle::Dashed);
+    assert_eq!(partial.border_style.bottom, BorderStyle::Dotted);
+    assert_eq!(partial.border_style.left, BorderStyle::Dashed);
+    assert_eq!(partial.border_color.top.to_srgba8(), [255, 0, 0, 255]);
+    assert_eq!(partial.border_color.left.to_srgba8(), [0, 255, 0, 255]);
+
+    let reset = compilation.style(element(&compilation, "reset")).expect("style");
+    assert_eq!(reset.border_style.top, BorderStyle::None);
+    assert_eq!(reset.border_style.right, BorderStyle::None);
+    assert_eq!(reset.border_style.bottom, BorderStyle::None);
+    assert_eq!(reset.border_style.left, BorderStyle::None);
+    assert_eq!(reset.border_width.top, 3.0);
+    assert_eq!(reset.effective_border_width().top, 0.0);
+
+    let hidden = compilation.style(element(&compilation, "hidden")).expect("style");
+    assert_eq!(hidden.border_style.top, BorderStyle::None);
+    assert_eq!(hidden.border_style.left, BorderStyle::None);
+    assert_eq!(hidden.effective_border_width().right, 0.0);
+
+    let default_solid = compilation
+        .style(element(&compilation, "default-solid"))
+        .expect("style");
+    assert_eq!(default_solid.border_style.top, BorderStyle::Solid);
+    assert_eq!(default_solid.border_width.top, 3.0);
+    assert_eq!(default_solid.border_color.top.to_srgba8(), [12, 34, 56, 255]);
+    assert_eq!(default_solid.effective_border_width().top, 3.0);
+
+    let child = compilation
+        .style(element(&compilation, "inherit-child"))
+        .expect("style");
+    assert_eq!(child.border_style.top, BorderStyle::None);
+    assert_eq!(child.effective_border_width().top, 0.0);
+    assert_eq!(child.border_color.top.to_srgba8(), [1, 2, 3, 255]);
+}
+
+#[test]
+fn differing_border_widths_preserve_box_sizing() {
+    let html = r#"<div id="content"></div><div id="border"></div>"#;
+    let css = r#"
+        html, body { margin: 0; }
+        #content {
+            width: 100px; height: 50px; padding: 10px;
+            border-top: 6px solid; border-right: 4px solid;
+            border-bottom: 2px solid; border-left: 8px solid;
+            box-sizing: content-box;
+        }
+        #border {
+            width: 100px; height: 50px; padding: 10px;
+            border-top: 6px solid; border-right: 4px solid;
+            border-bottom: 2px solid; border-left: 8px solid;
+            box-sizing: border-box;
+        }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    let content = layout_box(&compilation, "content");
+    approx(content.content.x, 18.0);
+    approx(content.content.y, 16.0);
+    approx(content.border_box().x, 0.0);
+    approx(content.border_box().width, 132.0);
+    approx(content.border_box().height, 78.0);
+    assert_eq!(content.border.top, 6.0);
+    assert_eq!(content.border.right, 4.0);
+    assert_eq!(content.border.bottom, 2.0);
+    assert_eq!(content.border.left, 8.0);
+
+    let border = layout_box(&compilation, "border");
+    approx(border.border_box().x, 0.0);
+    approx(border.border_box().y, 78.0);
+    approx(border.border_box().width, 100.0);
+    approx(border.border_box().height, 50.0);
+    approx(border.content.width, 68.0);
+    approx(border.content.height, 22.0);
+    approx(border.content.x, 18.0);
+    approx(border.content.y, 94.0);
+}
+
+#[test]
+fn unsupported_and_invalid_border_values_emit_typed_diagnostics() {
+    let html = r#"
+        <div id="double"></div>
+        <div id="groove"></div>
+        <div id="ridge"></div>
+        <div id="inset"></div>
+        <div id="outset"></div>
+        <div id="wavy"></div>
+        <div id="negative"></div>
+        <div id="negative-long"></div>
+        <div id="fallback"></div>
+    "#;
+    let css = r#"
+        #double { border-style: double; }
+        #groove { border: 4px groove red; }
+        #ridge { border-top: 1px ridge red; }
+        #inset { border-bottom-style: inset; }
+        #outset { border-left: 2px outset; }
+        #wavy { border-style: wavy; }
+        #negative { border-width: 1px -2px; }
+        #negative-long { border-top-width: -3px; }
+        #fallback { border: 2px solid #ff0000; border-top-style: double; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    for selector in [
+        "#double", "#groove", "#ridge", "#inset", "#outset", "#wavy", "#fallback",
+    ] {
+        assert!(
+            compilation.diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == DiagnosticCode::UnsupportedValue
+                    && diagnostic.selector.as_deref() == Some(selector)
+            }),
+            "missing unsupported_value diagnostic for {selector}: {:?}",
+            compilation.diagnostics
+        );
+    }
+    for selector in ["#negative", "#negative-long"] {
+        assert!(
+            compilation.diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == DiagnosticCode::InvalidValue
+                    && diagnostic.selector.as_deref() == Some(selector)
+            }),
+            "missing invalid_value diagnostic for {selector}: {:?}",
+            compilation.diagnostics
+        );
+    }
+    use ninocut_html::style::BorderStyle;
+    let double = compilation.style(element(&compilation, "double")).expect("style");
+    assert_eq!(double.border_style.top, BorderStyle::None);
+    assert_eq!(double.effective_border_width().top, 0.0);
+    let negative = compilation.style(element(&compilation, "negative")).expect("style");
+    assert_eq!(negative.border_width.top, 3.0);
+    let fallback = compilation.style(element(&compilation, "fallback")).expect("style");
+    assert_eq!(fallback.border_style.top, BorderStyle::Solid);
+    assert_eq!(fallback.border_width.top, 2.0);
+    assert_eq!(fallback.border_color.top.to_srgba8(), [255, 0, 0, 255]);
+}
+

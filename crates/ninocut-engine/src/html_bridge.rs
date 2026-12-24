@@ -3,20 +3,20 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use ninocut_core::{NodeId, Rect, Vec2, Vec3};
+use ninocut_core::{Color, NodeId, Rect, Vec2, Vec3};
 use ninocut_html::layout::{BoxId, BoxKind, LayoutBox, TextMeasurer, TextMetrics};
 use ninocut_scene::{
     CornerRadii, FontStyle as SceneFontStyle, Node, NodeKind, Scene,
     TextAlign as SceneTextAlign, TextStyle as SceneTextStyle, TextBoxSize,
 };
 use ninocut_html::style::{
-    BackgroundImage, ComputedStyle, GradientStop as HtmlGradientStop, Overflow,
+    BackgroundImage, BorderStyle, ComputedStyle, GradientStop as HtmlGradientStop, Overflow,
     RadialShape as HtmlRadialShape, TransformOp, TextAlign as HtmlTextAlign, TextStyle as HtmlTextStyle,
 };
 use ninocut_html::{Compilation, CompileOptions, ForcedStates};
 use ninocut_render::display::{
-    Affine, DisplayList, Gradient, GradientGeometry, GradientStop, Layer, LayerEffect,
-    RadialShape, StrokeShape,
+    Affine, DisplayList, Gradient, GradientGeometry, GradientStop, Layer, LayerEffect, LayerMask,
+    MaskCombine, MaskShape as RenderMaskShape, RadialShape, StrokeShape,
 };
 use ninocut_text::{FontStyle, FontWeight, TextAlign, TextRenderer, TextStyle};
 
@@ -372,6 +372,7 @@ fn materialize_box(
             scene.reparent(&background_id, Some(&group_id), None)?;
             created.push(background_id);
         }
+        materialize_border(scene, &group_id, layout_box, style, created, warnings)?;
     }
 
     for child in &layout_box.children {
@@ -384,6 +385,68 @@ fn materialize_box(
             created,
             warnings,
         )?;
+    }
+    Ok(())
+}
+
+fn materialize_border(
+    scene: &mut Scene,
+    group_id: &NodeId,
+    layout_box: &LayoutBox,
+    style: &ComputedStyle,
+    created: &mut Vec<NodeId>,
+    warnings: &mut Vec<RenderWarning>,
+) -> crate::EngineResult<()> {
+    let border = layout_box.border_box();
+    match plan_border(style, border) {
+        BorderPlan::None => {}
+        BorderPlan::UniformSolid {
+            width,
+            color,
+            radius,
+        } => {
+            let border_id = unique_id(scene, &format!("{group_id}:border"))?;
+            let mut node = Node::rect(border_id.clone(), Vec2::new(border.width, border.height));
+            if let NodeKind::Rect { corner_radii, .. } = &mut node.kind {
+                *corner_radii = CornerRadii::uniform(radius);
+            }
+            node.material.fill = None;
+            node.material.stroke = Some(ninocut_scene::Stroke { color, width });
+            scene.add_node(node)?;
+            scene.reparent(&border_id, Some(group_id), None)?;
+            created.push(border_id);
+        }
+        BorderPlan::Pieces {
+            pieces,
+            radius,
+            pattern_scaled,
+            ..
+        } => {
+            if radius > 0.0 {
+                push_materialize_warning(
+                    warnings,
+                    "html_materialized_border_unsupported",
+                    "border-radius on dashed/dotted or per-side borders",
+                );
+                return Ok(());
+            }
+            if pattern_scaled {
+                warnings.push(RenderWarning {
+                    node: None,
+                    code: "html_border".to_string(),
+                    message: "dashed/dotted border pattern exceeds 256 segments on a side and is scaled to at most 256 segments per side in materialized nodes".to_string(),
+                });
+            }
+            for (index, piece) in pieces.iter().enumerate() {
+                let border_id = unique_id(scene, &format!("{group_id}:border-{index}"))?;
+                let mut node = Node::rect(border_id.clone(), Vec2::new(piece.width, piece.height));
+                node.transform.position = Vec3::new(piece.x, piece.y, 0.0);
+                node.material.fill = Some(piece.color);
+                scene.add_node(node)?;
+                scene.reparent(&border_id, Some(group_id), None)?;
+                created.push(border_id);
+            }
+        }
     }
     Ok(())
 }
@@ -772,6 +835,235 @@ fn paint_box(
     }
 }
 
+const MAX_BORDER_SEGMENTS_PER_SIDE: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BorderSide {
+    width: f32,
+    style: BorderStyle,
+    color: Color,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BorderPiece {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    color: Color,
+}
+
+enum BorderPlan {
+    None,
+    UniformSolid {
+        width: f32,
+        color: Color,
+        radius: f32,
+    },
+    Pieces {
+        pieces: Vec<BorderPiece>,
+        radius: f32,
+        pattern_scaled: bool,
+    },
+}
+
+fn border_sides(style: &ComputedStyle) -> [BorderSide; 4] {
+    let widths = style.effective_border_width();
+    let clamp = |width: f32| if width.is_finite() { width.max(0.0) } else { 0.0 };
+    [
+        BorderSide {
+            width: clamp(widths.top),
+            style: style.border_style.top,
+            color: style.border_color.top,
+        },
+        BorderSide {
+            width: clamp(widths.right),
+            style: style.border_style.right,
+            color: style.border_color.right,
+        },
+        BorderSide {
+            width: clamp(widths.bottom),
+            style: style.border_style.bottom,
+            color: style.border_color.bottom,
+        },
+        BorderSide {
+            width: clamp(widths.left),
+            style: style.border_style.left,
+            color: style.border_color.left,
+        },
+    ]
+}
+
+fn plan_border(style: &ComputedStyle, border: Rect) -> BorderPlan {
+    let sides = border_sides(style);
+    let painted = |side: &BorderSide| {
+        side.width > 0.0 && side.style.is_visible() && side.color.a > 0.0
+    };
+    if !sides.iter().any(painted) {
+        return BorderPlan::None;
+    }
+    let radius = html_radius(style, border);
+    let uniform = sides.iter().all(|side| {
+        (side.width - sides[0].width).abs() < 1.0e-4
+            && side.style == BorderStyle::Solid
+            && side.color == sides[0].color
+    }) && sides[0].width > 0.0
+        && sides[0].style == BorderStyle::Solid
+        && sides[0].color.a > 0.0;
+    if uniform {
+        return BorderPlan::UniformSolid {
+            width: sides[0].width,
+            color: sides[0].color,
+            radius,
+        };
+    }
+    let mut pieces = Vec::new();
+    let mut pattern_scaled = false;
+    push_border_pieces(
+        &sides,
+        border.width.max(0.0),
+        border.height.max(0.0),
+        &mut pieces,
+        &mut pattern_scaled,
+    );
+    if pieces.is_empty() {
+        BorderPlan::None
+    } else {
+        BorderPlan::Pieces {
+            pieces,
+            radius,
+            pattern_scaled,
+        }
+    }
+}
+
+fn push_border_pieces(
+    sides: &[BorderSide; 4],
+    outer_width: f32,
+    outer_height: f32,
+    pieces: &mut Vec<BorderPiece>,
+    pattern_scaled: &mut bool,
+) {
+    let [top, right, bottom, left] = sides;
+    let inner_height = (outer_height - top.width - bottom.width).max(0.0);
+    // Top and bottom bands own the corners; left and right bands span the
+    // height between them so differing sides never overlap or double alpha.
+    push_side_pieces(
+        top,
+        0.0,
+        0.0,
+        outer_width,
+        true,
+        pieces,
+        pattern_scaled,
+    );
+    push_side_pieces(
+        right,
+        (outer_width - right.width).max(0.0),
+        top.width,
+        inner_height,
+        false,
+        pieces,
+        pattern_scaled,
+    );
+    push_side_pieces(
+        bottom,
+        0.0,
+        (outer_height - bottom.width).max(0.0),
+        outer_width,
+        true,
+        pieces,
+        pattern_scaled,
+    );
+    push_side_pieces(
+        left,
+        0.0,
+        top.width,
+        inner_height,
+        false,
+        pieces,
+        pattern_scaled,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_side_pieces(
+    side: &BorderSide,
+    x: f32,
+    y: f32,
+    length: f32,
+    horizontal: bool,
+    pieces: &mut Vec<BorderPiece>,
+    pattern_scaled: &mut bool,
+) {
+    if !(side.width > 0.0)
+        || !(length > 0.0)
+        || !length.is_finite()
+        || !side.style.is_visible()
+        || !(side.color.a > 0.0)
+    {
+        return;
+    }
+    let push = |pieces: &mut Vec<BorderPiece>, offset: f32, segment: f32| {
+        if horizontal {
+            pieces.push(BorderPiece {
+                x: x + offset,
+                y,
+                width: segment,
+                height: side.width,
+                color: side.color,
+            });
+        } else {
+            pieces.push(BorderPiece {
+                x,
+                y: y + offset,
+                width: side.width,
+                height: segment,
+                color: side.color,
+            });
+        }
+    };
+    match side.style {
+        BorderStyle::None => {}
+        BorderStyle::Solid => push(pieces, 0.0, length),
+        BorderStyle::Dashed | BorderStyle::Dotted => {
+            // Dashed: dash = 3w, gap = w (period 4w).
+            // Dotted: square dots of side w, gap = w (period 2w).
+            let (nominal_period, duty) = if side.style == BorderStyle::Dashed {
+                (side.width * 4.0, 0.75)
+            } else {
+                (side.width * 2.0, 0.5)
+            };
+            if !(nominal_period > 0.0) || !nominal_period.is_finite() {
+                return;
+            }
+            let nominal_count = (length / nominal_period).ceil();
+            let period = if !nominal_count.is_finite()
+                || nominal_count > MAX_BORDER_SEGMENTS_PER_SIDE as f32
+            {
+                *pattern_scaled = true;
+                length / MAX_BORDER_SEGMENTS_PER_SIDE as f32
+            } else {
+                nominal_period
+            };
+            if !(period > 0.0) || !period.is_finite() {
+                return;
+            }
+            let count = ((length / period).ceil() as usize).min(MAX_BORDER_SEGMENTS_PER_SIDE);
+            for index in 0..count {
+                let offset = index as f32 * period;
+                if offset >= length {
+                    break;
+                }
+                let segment = (period * duty).min(length - offset);
+                if segment > 0.0 {
+                    push(pieces, offset, segment);
+                }
+            }
+        }
+    }
+}
+
 fn paint_border(
     style: &ComputedStyle,
     layout_box: &LayoutBox,
@@ -783,51 +1075,120 @@ fn paint_border(
     display: &mut DisplayList,
     warnings: &mut Vec<RenderWarning>,
 ) {
-    let widths = style.border_width;
-    if widths.top == 0.0
-        && widths.right == 0.0
-        && widths.bottom == 0.0
-        && widths.left == 0.0
-    {
-        return;
-    }
-    let uniform = (widths.top - widths.right).abs() < 1.0e-4
-        && (widths.top - widths.bottom).abs() < 1.0e-4
-        && (widths.top - widths.left).abs() < 1.0e-4;
-    let solid = style.border_style.top == ninocut_html::style::BorderStyle::Solid
-        && style.border_style.right == ninocut_html::style::BorderStyle::Solid
-        && style.border_style.bottom == ninocut_html::style::BorderStyle::Solid
-        && style.border_style.left == ninocut_html::style::BorderStyle::Solid;
-    let same_color = style.border_color.top == style.border_color.right
-        && style.border_color.top == style.border_color.bottom
-        && style.border_color.top == style.border_color.left;
-    if !uniform || !solid || !same_color {
-        push_warning(
-            warnings,
-            html_node,
-            "html_border",
-            "CSS borders are painted only when all four sides share a solid style, width, and color",
-        );
-        return;
-    }
     let border = layout_box.border_box();
-    let radius = html_radius(style, border);
-    let layer = Layer::stroke(
-        layer_id(layout_box, html_node, "border"),
-        Rect::new(
-            origin.x + border.x,
-            origin.y + border.y,
-            border.width,
-            border.height,
-        ),
-        style.border_color.top,
-        widths.top,
-        StrokeShape::RoundedRect { radius },
-    )
-    .with_affine(world)
-    .with_opacity(opacity)
-    .with_clip(clip);
-    display.push(layer);
+    match plan_border(style, border) {
+        BorderPlan::None => {}
+        BorderPlan::UniformSolid {
+            width,
+            color,
+            radius,
+        } => {
+            // Keep the original single inside-stroke layer for uniform solid
+            // borders so existing solid geometry stays pixel-identical.
+            let layer = Layer::stroke(
+                layer_id(layout_box, html_node, "border"),
+                Rect::new(
+                    origin.x + border.x,
+                    origin.y + border.y,
+                    border.width,
+                    border.height,
+                ),
+                color,
+                width,
+                StrokeShape::RoundedRect { radius },
+            )
+            .with_affine(world)
+            .with_opacity(opacity)
+            .with_clip(clip);
+            display.push(layer);
+        }
+        BorderPlan::Pieces {
+            pieces,
+            radius,
+            pattern_scaled,
+        } => {
+            let widths = style.effective_border_width();
+            let has_pattern = [
+                (style.border_style.top, widths.top),
+                (style.border_style.right, widths.right),
+                (style.border_style.bottom, widths.bottom),
+                (style.border_style.left, widths.left),
+            ]
+            .iter()
+            .any(|(border_style, width)| {
+                *width > 0.0 && matches!(border_style, BorderStyle::Dashed | BorderStyle::Dotted)
+            });
+            let mut approximations = Vec::new();
+            if radius > 0.0 {
+                if has_pattern {
+                    approximations.push(
+                        "dashed/dotted border pattern with border-radius is clipped to the rounded outer rectangle instead of following the corner curve",
+                    );
+                } else {
+                    approximations.push(
+                        "per-side solid borders with border-radius are clipped to the rounded outer rectangle; inner corner radii are not rounded",
+                    );
+                }
+            }
+            if pattern_scaled {
+                approximations.push(
+                    "dashed/dotted border pattern exceeds 256 segments on a side and is scaled to at most 256 segments per side",
+                );
+            }
+            if !approximations.is_empty() {
+                push_warning(
+                    warnings,
+                    html_node,
+                    "html_border",
+                    &approximations.join("; "),
+                );
+            }
+            let layers: Vec<Layer> = pieces
+                .iter()
+                .enumerate()
+                .map(|(index, piece)| {
+                    Layer::rounded(
+                        layer_id(layout_box, html_node, &format!("border-{index}")),
+                        Rect::new(
+                            origin.x + border.x + piece.x,
+                            origin.y + border.y + piece.y,
+                            piece.width,
+                            piece.height,
+                        ),
+                        piece.color,
+                        0.0,
+                    )
+                    .with_affine(world)
+                    .with_opacity(opacity)
+                    .with_clip(clip)
+                })
+                .collect();
+            if radius > 0.0 {
+                let mask = LayerMask {
+                    shape: RenderMaskShape::Rect {
+                        x: origin.x + border.x,
+                        y: origin.y + border.y,
+                        width: border.width,
+                        height: border.height,
+                        corner_radius: radius,
+                    },
+                    affine: world,
+                    feather: 0.0,
+                    invert: false,
+                    opacity: 1.0,
+                    mode: MaskCombine::Intersect,
+                };
+                display.push(
+                    Layer::group(layer_id(layout_box, html_node, "border"), layers)
+                        .with_masks(vec![mask]),
+                );
+            } else {
+                for layer in layers {
+                    display.push(layer);
+                }
+            }
+        }
+    }
 }
 #[allow(clippy::too_many_arguments)]
 fn paint_box_shadows(
