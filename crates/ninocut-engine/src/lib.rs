@@ -60,7 +60,8 @@ pub use project::{
 pub use render::{
     apply_animation_sample, dirty_rect_for_nodes, node_world_bounds, resolve_motion_blur,
     scene_has_enabled_plugin_effects, EvaluatedNode, MotionBlurOverride, PrecompEvaluation,
-    RenderOptions, RenderWarning, RenderedFrame, SceneRenderer, TextNodeMetrics,
+    RenderOptions, RenderWarning, RenderedFrame, SceneEvaluationCache, SceneRenderer,
+    TextNodeMetrics,
 };
 
 pub type EngineResult<T> = Result<T, EngineError>;

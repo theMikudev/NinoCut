@@ -1301,20 +1301,24 @@ pub(crate) fn extended_audio_to_buffer(
     ninocut_codec::AudioBuffer::new(audio.sample_rate, audio.channels, samples)
 }
 
+pub(crate) fn extended_audio_sample_scale(
+    bits_per_sample: u32,
+) -> Result<f32, ninocut_codec::CodecError> {
+    match bits_per_sample {
+        8 => Ok(128.0f32),
+        16 => Ok(32768.0f32),
+        24 => Ok(8_388_608.0f32),
+        32 => Ok(2_147_483_648.0f32),
+        other => Err(ninocut_codec::CodecError::Unsupported(format!(
+            "audio bit depth {other} is not 8, 16, 24, or 32"
+        ))),
+    }
+}
+
 pub(crate) fn extended_audio_to_f32(
     audio: &ninocut_codec::FlacAudio,
 ) -> Result<Vec<f32>, ninocut_codec::CodecError> {
-    let scale = match audio.bits_per_sample {
-        8 => 128.0f32,
-        16 => 32768.0f32,
-        24 => 8_388_608.0f32,
-        32 => 2_147_483_648.0f32,
-        other => {
-            return Err(ninocut_codec::CodecError::Unsupported(format!(
-                "audio bit depth {other} is not 8, 16, 24, or 32"
-            )));
-        }
-    };
+    let scale = extended_audio_sample_scale(audio.bits_per_sample)?;
     Ok(audio
         .samples_interleaved_i32
         .iter()

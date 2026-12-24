@@ -319,24 +319,24 @@ pub fn build_feedback(input: &FeedbackInput<'_>) -> Result<FeedbackPayload, Erro
     let ancestors = build_ancestor_sets(scene);
     let matte_pairs = build_matte_pairs(scene);
     let objects_total = scene.node_count();
+    let evaluated_scene = input
+        .renderer
+        .evaluate_scene_at_frame(scene, Some((input.frame_index, input.frame_rate)))
+        .map_err(feedback_engine_error)?;
 
     let mut objects = Vec::new();
     let mut pending: Vec<PendingIssue> = Vec::new();
 
     for node in scene.nodes().take(MAX_OBJECTS) {
-        let evaluated = input
-            .renderer
-            .evaluate_node_at_frame(scene, &node.id, Some((input.frame_index, input.frame_rate)))
-            .map_err(feedback_engine_error)?
-            .ok_or_else(|| {
-                ErrorInfo::new(
-                    ErrorCode::InvalidState,
-                    format!(
-                        "scene node '{}' could not be evaluated at frame {}",
-                        node.id, input.frame_index
-                    ),
-                )
-            })?;
+        let evaluated = evaluated_scene.get(&node.id).ok_or_else(|| {
+            ErrorInfo::new(
+                ErrorCode::InvalidState,
+                format!(
+                    "scene node '{}' could not be evaluated at frame {}",
+                    node.id, input.frame_index
+                ),
+            )
+        })?;
         let evaluated_node = &evaluated.node;
         let id = node.id.as_str().to_string();
         let has_children = scene
@@ -730,7 +730,7 @@ pub fn build_feedback(input: &FeedbackInput<'_>) -> Result<FeedbackPayload, Erro
             {
                 continue;
             }
-            if matte_pairs.contains(&(left.node.clone(), right.node.clone())) {
+            if is_matte_pair(&matte_pairs, &left.node, &right.node) {
                 continue;
             }
             let Some(left_bounds) = left.clipped_bounds else {
@@ -1283,21 +1283,39 @@ pub(crate) fn build_ancestor_sets(scene: &Scene) -> BTreeMap<String, BTreeSet<St
     ancestors
 }
 
-pub(crate) fn build_matte_pairs(scene: &Scene) -> BTreeSet<(String, String)> {
-    let mut pairs = BTreeSet::new();
+pub(crate) type MattePairs = BTreeMap<String, BTreeSet<String>>;
+
+pub(crate) fn build_matte_pairs(scene: &Scene) -> MattePairs {
+    let mut pairs: MattePairs = BTreeMap::new();
     for node in scene.nodes() {
         if let Some(matte) = &node.track_matte {
             let left = node.id.as_str();
             let right = matte.layer.as_str();
-            let pair = if left <= right {
-                (left.to_string(), right.to_string())
+            let (first, second) = if left <= right {
+                (left, right)
             } else {
-                (right.to_string(), left.to_string())
+                (right, left)
             };
-            pairs.insert(pair);
+            pairs
+                .entry(first.to_string())
+                .or_default()
+                .insert(second.to_string());
         }
     }
     pairs
+}
+
+/// Look up a normalized track-matte pair without allocating temporary id
+/// strings in hot overlap loops.
+pub(crate) fn is_matte_pair(pairs: &MattePairs, left: &str, right: &str) -> bool {
+    let (first, second) = if left <= right {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    pairs
+        .get(first)
+        .is_some_and(|targets| targets.contains(second))
 }
 
 fn ancestor_hidden(scene: &Scene, node: &Node) -> bool {
@@ -1524,4 +1542,28 @@ pub(crate) fn rect_json(rect: Rect) -> serde_json::Value {
         "width": clean(rect.width),
         "height": clean(rect.height),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ninocut_core::{NodeId, Vec2};
+    use ninocut_scene::{Node, Scene, TrackMatte};
+
+    #[test]
+    fn matte_pair_lookup_is_order_independent() {
+        let mut scene = Scene::new(16.0, 16.0, ninocut_core::Color::BLACK).unwrap();
+        let left = NodeId::new("left").unwrap();
+        let right = NodeId::new("right").unwrap();
+        let mut node = Node::rect(left.clone(), Vec2::new(4.0, 4.0));
+        node.track_matte = Some(TrackMatte::new(right.clone()));
+        scene.add_node(node).unwrap();
+        scene
+            .add_node(Node::rect(right.clone(), Vec2::new(4.0, 4.0)))
+            .unwrap();
+        let pairs = build_matte_pairs(&scene);
+        assert!(is_matte_pair(&pairs, "left", "right"));
+        assert!(is_matte_pair(&pairs, "right", "left"));
+        assert!(!is_matte_pair(&pairs, "left", "other"));
+    }
 }

@@ -195,6 +195,26 @@ pub struct SceneRenderer {
     gpu3d: Mutex<Option<ninocut_3d::GpuSceneRenderer>>,
 }
 
+/// Reusable cache for repeated [`SceneRenderer::evaluate_scene_at_frame_cached`]
+/// calls over the same scene at different frames.
+///
+/// Entries are keyed per node and store the last measured text content, style,
+/// box size, metrics, and intrinsic bounds. Unchanged text nodes skip shaping;
+/// animated text properties miss and are re-measured. The cache never changes
+/// the evaluated result of an uncached call.
+#[derive(Default)]
+pub struct SceneEvaluationCache {
+    text: BTreeMap<NodeId, CachedSceneText>,
+}
+
+struct CachedSceneText {
+    content: String,
+    style: ninocut_scene::TextStyle,
+    box_size: Option<TextBoxSize>,
+    metrics: TextNodeMetrics,
+    intrinsic: Rect,
+}
+
 impl SceneRenderer {
     pub fn new(backend: Backend) -> EngineResult<Self> {
         Ok(Self {
@@ -597,7 +617,9 @@ impl SceneRenderer {
         let mut parent_opacity = 1.0f32;
         let mut parent_visible = true;
         for ancestor_id in ancestor_chain.iter().rev() {
-            let Some(single) = evaluate_single_node(scene, ancestor_id, time, &mut text)? else {
+            let Some(single) =
+                evaluate_single_node(scene, ancestor_id, time, &mut text, None)?
+            else {
                 return Ok(None);
             };
             let local_affine = local_affine_for_node(&single.node, single.local_bounds);
@@ -670,6 +692,44 @@ impl SceneRenderer {
         frame: Option<(u64, FrameRate)>,
     ) -> EngineResult<BTreeMap<NodeId, EvaluatedNode>> {
         scene.validate()?;
+        self.evaluate_scene_at_frame_inner(scene, frame, None)
+    }
+
+    /// Evaluate every scene node at one frame using a reusable text-measure
+    /// cache, validating the scene first.
+    ///
+    /// The result is identical to [`Self::evaluate_scene_at_frame`]. Repeated
+    /// calls for different frames of an unchanged scene reuse measured text
+    /// metrics while the text content, style, and box size are unchanged.
+    pub fn evaluate_scene_at_frame_cached(
+        &self,
+        scene: &Scene,
+        frame: Option<(u64, FrameRate)>,
+        cache: &mut SceneEvaluationCache,
+    ) -> EngineResult<BTreeMap<NodeId, EvaluatedNode>> {
+        scene.validate()?;
+        self.evaluate_scene_at_frame_inner(scene, frame, Some(cache))
+    }
+
+    /// Like [`Self::evaluate_scene_at_frame_cached`] but skips scene
+    /// validation. The caller must have validated the same scene with
+    /// `scene.validate()` before calling, so repeated sampled-frame QA runs
+    /// validate once instead of once per sample.
+    pub fn evaluate_scene_at_frame_cached_validated(
+        &self,
+        scene: &Scene,
+        frame: Option<(u64, FrameRate)>,
+        cache: &mut SceneEvaluationCache,
+    ) -> EngineResult<BTreeMap<NodeId, EvaluatedNode>> {
+        self.evaluate_scene_at_frame_inner(scene, frame, Some(cache))
+    }
+
+    fn evaluate_scene_at_frame_inner(
+        &self,
+        scene: &Scene,
+        frame: Option<(u64, FrameRate)>,
+        mut cache: Option<&mut SceneEvaluationCache>,
+    ) -> EngineResult<BTreeMap<NodeId, EvaluatedNode>> {
         let time = match frame {
             Some((frame_index, frame_rate)) => {
                 if frame_rate.numerator == 0 || frame_rate.denominator == 0 {
@@ -683,7 +743,9 @@ impl SceneRenderer {
         let ids: Vec<NodeId> = scene.nodes().map(|node| node.id.clone()).collect();
         let mut singles: BTreeMap<NodeId, EvaluatedSingle> = BTreeMap::new();
         for id in &ids {
-            if let Some(single) = evaluate_single_node(scene, id, time, &mut text)? {
+            if let Some(single) =
+                evaluate_single_node(scene, id, time, &mut text, cache.as_deref_mut())?
+            {
                 singles.insert(id.clone(), single);
             }
         }
@@ -1057,6 +1119,7 @@ impl SceneRenderer {
             height,
             time,
             time,
+            None,
         )
     }
 
@@ -1075,6 +1138,7 @@ impl SceneRenderer {
         height: u32,
         time: Time,
         center_time: Time,
+        text_raster_cache: Option<&mut Vec<CachedTextRaster>>,
     ) -> EngineResult<(DisplayList, Vec<RenderWarning>)> {
         let samples = evaluate_scene_samples_at(scene, time, center_time)?;
         let mut display = DisplayList::new(width, height)
@@ -1111,6 +1175,7 @@ impl SceneRenderer {
                 root_scope_start,
                 &mut display,
                 &mut warnings,
+                text_raster_cache,
             )?;
         }
 
@@ -1196,6 +1261,9 @@ impl SceneRenderer {
         let mut accumulated: Option<Vec<[f32; 4]>> = None;
         let mut warnings = Vec::new();
         let mut backend = self.renderer.backend();
+        // Static text nodes keep the same shaped raster during every subframe
+        // of one output frame; reuse it instead of re-shaping/rasterizing.
+        let mut text_raster_cache: Vec<CachedTextRaster> = Vec::new();
         for time in subframe_times {
             let (display, frame_warnings) = self.build_display_at_time(
                 scene,
@@ -1207,6 +1275,7 @@ impl SceneRenderer {
                 setup.height,
                 time,
                 center_time,
+                Some(&mut text_raster_cache),
             )?;
             merge_render_warnings(&mut warnings, frame_warnings);
             let outcome = self
@@ -2002,6 +2071,16 @@ impl<'a> NodeGraph<'a> {
     }
 }
 
+struct CachedTextRaster {
+    content: String,
+    style: ninocut_scene::TextStyle,
+    box_size: Option<TextBoxSize>,
+    intrinsic: Rect,
+    paintable: bool,
+    frame: std::sync::Arc<Frame>,
+    warnings: Vec<TextWarning>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn visit(
     scene: &Scene,
@@ -2022,6 +2101,7 @@ fn visit(
     scope_start: usize,
     display: &mut DisplayList,
     warnings: &mut Vec<RenderWarning>,
+    mut text_raster_cache: Option<&mut Vec<CachedTextRaster>>,
 ) -> EngineResult<()> {
     let Some(source) = graph.node(node_id) else {
         return Ok(());
@@ -2088,6 +2168,7 @@ fn visit(
                 matte_scope_start,
                 &mut matte_display,
                 &mut matte_warnings,
+                text_raster_cache.as_deref_mut(),
             )?;
             Ok(LayerMatte::new(
                 render_matte_mode(track_matte.mode),
@@ -2098,23 +2179,40 @@ fn visit(
 
 
 
+    let cached_text_index = match (&node.kind, text_raster_cache.as_deref()) {
+        (
+            NodeKind::Text {
+                content,
+                style,
+                box_size,
+            },
+            Some(cache),
+        ) => cache.iter().position(|entry| {
+            entry.content == *content && entry.style == *style && entry.box_size == *box_size
+        }),
+        _ => None,
+    };
     let mut prepared_text: Option<MeasuredSceneText> = None;
     let local_bounds = if matches!(&node.kind, NodeKind::Text { .. }) {
-        let mut text = lock_text(text_renderer);
-        match measure_scene_text(&node, &mut text) {
-            Ok(measured) => {
-                let bounds = measured.local_bounds;
-                prepared_text = Some(measured);
-                bounds
-            }
-            Err(error) => {
-                warning(
-                    warnings,
-                    id,
-                    "text_error",
-                    &format!("text layout failed: {error}"),
-                );
-                node.local_bounds()
+        if let (Some(index), Some(cache)) = (cached_text_index, text_raster_cache.as_deref()) {
+            local_bounds_with_intrinsic(&node, cache[index].intrinsic)
+        } else {
+            let mut text = lock_text(text_renderer);
+            match measure_scene_text(&node, &mut text) {
+                Ok(measured) => {
+                    let bounds = measured.local_bounds;
+                    prepared_text = Some(measured);
+                    bounds
+                }
+                Err(error) => {
+                    warning(
+                        warnings,
+                        id,
+                        "text_error",
+                        &format!("text layout failed: {error}"),
+                    );
+                    node.local_bounds()
+                }
             }
         }
     } else {
@@ -2282,6 +2380,7 @@ fn visit(
                         precomp_root_scope_start,
                         display,
                         warnings,
+                        text_raster_cache.as_deref_mut(),
                     )?;
                 }
                 if display.layers.len() > start {
@@ -2502,19 +2601,45 @@ fn visit(
                 "image asset is not available in the asset map",
             ),
         },
-        NodeKind::Text { .. } => {
+        NodeKind::Text {
+            content,
+            style,
+            box_size,
+        } => {
             warn_unsupported_stroke_on_text(&material, id, warnings);
-            if let Some(measured) = prepared_text {
+            if let Some(index) = cached_text_index {
+                if let Some(cache) = text_raster_cache.as_deref() {
+                    let entry = &cache[index];
+                    if entry.paintable && local_bounds.width > 0.0 && local_bounds.height > 0.0 {
+                        push_text_warnings(warnings, id, &entry.warnings);
+                        let frame = std::sync::Arc::clone(&entry.frame);
+                        let layer = Layer::image(id.clone(), local_bounds, frame);
+                        let effects = layer_effects(&animated_effects, id, warnings);
+                        push_layers(
+                            display,
+                            id,
+                            world,
+                            content_opacity,
+                            content_blend,
+                            effects,
+                            plugin_effects.clone(),
+                            node_masks,
+                            direct_matte.clone(),
+                            vec![layer],
+                        );
+                    }
+                }
+            } else if let Some(measured) = prepared_text {
                 if measured.paintable
                     && local_bounds.width > 0.0
                     && local_bounds.height > 0.0
                 {
                     let MeasuredSceneText {
-                        metrics: _,
+                        metrics,
                         local_bounds: _,
                         canvas_width,
                         canvas_height,
-                        paintable: _,
+                        paintable,
                         style: text_style,
                         prepared,
                     } = measured;
@@ -2526,8 +2651,25 @@ fn visit(
                         canvas_height,
                     ) {
                         Ok(rendered) => {
-                            push_text_warnings(warnings, id, rendered.warnings());
+                            let rendered_warnings = rendered.warnings().to_vec();
+                            push_text_warnings(warnings, id, &rendered_warnings);
                             let frame = std::sync::Arc::new(rendered.frame);
+                            if let Some(cache) = text_raster_cache.as_deref_mut() {
+                                cache.push(CachedTextRaster {
+                                    content: content.clone(),
+                                    style: style.clone(),
+                                    box_size: *box_size,
+                                    intrinsic: Rect::new(
+                                        0.0,
+                                        0.0,
+                                        metrics.width,
+                                        metrics.height,
+                                    ),
+                                    paintable,
+                                    frame: std::sync::Arc::clone(&frame),
+                                    warnings: rendered_warnings,
+                                });
+                            }
                             let layer = Layer::image(id.clone(), local_bounds, frame);
                             let effects = layer_effects(&animated_effects, id, warnings);
                             push_layers(
@@ -2808,6 +2950,7 @@ fn visit(
             child_scope_start,
             display,
             warnings,
+            text_raster_cache.as_deref_mut(),
         )?;
     }
 
@@ -4043,6 +4186,7 @@ fn evaluate_single_node(
     id: &NodeId,
     time: Option<Time>,
     text: &mut TextRenderer,
+    mut cache: Option<&mut SceneEvaluationCache>,
 ) -> EngineResult<Option<EvaluatedSingle>> {
     let Some(source) = scene.node(id) else {
         return Ok(None);
@@ -4055,11 +4199,40 @@ fn evaluate_single_node(
         }
     }
     let (local_bounds, text_metrics) = match &node.kind {
-        NodeKind::Text { .. } => {
-            let measured = measure_scene_text(&node, text).map_err(|error| {
-                EngineError::invalid(format!("text layout failed: {error}"))
-            })?;
-            (measured.local_bounds, Some(measured.metrics))
+        NodeKind::Text {
+            content,
+            style,
+            box_size,
+        } => {
+            let cached = cache.as_deref().and_then(|cache| {
+                cache.text.get(id).and_then(|entry| {
+                    (entry.content == *content
+                        && entry.style == *style
+                        && entry.box_size == *box_size)
+                        .then(|| (entry.metrics.clone(), entry.intrinsic))
+                })
+            });
+            if let Some((metrics, intrinsic)) = cached {
+                (local_bounds_with_intrinsic(&node, intrinsic), Some(metrics))
+            } else {
+                let measured = measure_scene_text(&node, text).map_err(|error| {
+                    EngineError::invalid(format!("text layout failed: {error}"))
+                })?;
+                if let Some(cache) = cache.as_deref_mut() {
+                    let intrinsic = Rect::new(0.0, 0.0, measured.metrics.width, measured.metrics.height);
+                    cache.text.insert(
+                        id.clone(),
+                        CachedSceneText {
+                            content: content.clone(),
+                            style: style.clone(),
+                            box_size: *box_size,
+                            metrics: measured.metrics.clone(),
+                            intrinsic,
+                        },
+                    );
+                }
+                (measured.local_bounds, Some(measured.metrics))
+            }
         }
         _ => (scene.node_local_bounds(&node), None),
     };
@@ -4080,7 +4253,7 @@ fn evaluate_node_tree(
     parent_opacity: f32,
     parent_visible: bool,
 ) -> EngineResult<Option<EvaluatedNodeTree>> {
-    let Some(single) = evaluate_single_node(scene, id, time, text)? else {
+    let Some(single) = evaluate_single_node(scene, id, time, text, None)? else {
         return Ok(None);
     };
     let node = single.node.clone();
@@ -4240,7 +4413,7 @@ mod tests {
     use super::{
         apply_animation_sample, dirty_rect_for_nodes, node_world_bounds, parse_frame_cache_budget,
         push_backend_warnings, push_render_warning_dedup, scene_has_enabled_plugin_effects,
-        warning, RenderOptions, SceneRenderer, DEFAULT_FRAME_CACHE_BYTES,
+        warning, RenderOptions, SceneEvaluationCache, SceneRenderer, DEFAULT_FRAME_CACHE_BYTES,
     };
     use crate::assets::{AnimatedImage, AssetMap};
 
@@ -4258,6 +4431,51 @@ mod tests {
 
     fn black() -> Color {
         Color::from_srgba8(0, 0, 0, 255)
+    }
+
+    #[test]
+    fn cached_scene_evaluation_matches_uncached_across_animated_frames() {
+        let mut scene = Scene::new(64.0, 64.0, black()).unwrap();
+        let id = NodeId::new("label").unwrap();
+        let mut node = Node::new(id.clone(), NodeKind::text("cached text"));
+        node.transform.position = Vec3::new(4.0, 4.0, 0.0);
+        scene.add_node(node).unwrap();
+        let mut clip =
+            AnimationClip::new(ClipId::new("move").unwrap(), "move", Time::new(1, 1).unwrap())
+                .unwrap();
+        let channel = AnimationChannel::new(
+            PropertyPath::Position,
+            vec![
+                Keyframe::new(Time::ZERO, AnimValue::vec3(Vec3::new(4.0, 4.0, 0.0))),
+                Keyframe::new(
+                    Time::new(1, 1).unwrap(),
+                    AnimValue::vec3(Vec3::new(20.0, 12.0, 0.0)),
+                ),
+            ],
+        )
+        .unwrap();
+        clip.add_channel(channel).unwrap();
+        scene.attach_animation(&id, clip).unwrap();
+
+        let renderer = renderer();
+        let mut cache = SceneEvaluationCache::default();
+        for frame in [0_u64, 5, 10] {
+            let plain = renderer
+                .evaluate_scene_at_frame(&scene, Some((frame, rate())))
+                .unwrap();
+            let cached = renderer
+                .evaluate_scene_at_frame_cached(&scene, Some((frame, rate())), &mut cache)
+                .unwrap();
+            assert_eq!(plain, cached, "frame {frame}");
+            let validated = renderer
+                .evaluate_scene_at_frame_cached_validated(
+                    &scene,
+                    Some((frame, rate())),
+                    &mut cache,
+                )
+                .unwrap();
+            assert_eq!(plain, validated, "validated frame {frame}");
+        }
     }
 
     #[test]

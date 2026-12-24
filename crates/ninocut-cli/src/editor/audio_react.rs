@@ -591,6 +591,10 @@ struct DecodedAudio {
     sample_rate: u32,
     channels: u16,
     sample_frames: u64,
+    /// Sample-frame index of `mono[0]` in the full source. Zero unless an
+    /// explicit frame range lets the mixdown skip samples outside the analyzed
+    /// windows.
+    mono_offset: usize,
     mono: Vec<f32>,
 }
 
@@ -677,7 +681,18 @@ fn resolve_audio_source(
     })
 }
 
-fn decode_audio_source(source: &ResolvedSource) -> Result<DecodedAudio, ErrorInfo> {
+/// Decode an audio source and mix it down to mono.
+///
+/// Limit: every underlying container/codec decoder currently requires the
+/// complete encoded file and produces the complete PCM buffer in memory; no
+/// streaming or sample-range decode API exists yet. When an explicit frame
+/// range is supplied, the f32 conversion and mono mixdown only materialize
+/// the sample window covering the analyzed frames (instead of an intermediate
+/// full-length f32 buffer plus a full-length mono buffer).
+fn decode_audio_source(
+    source: &ResolvedSource,
+    range: Option<(u64, u64, FrameRate)>,
+) -> Result<DecodedAudio, ErrorInfo> {
     let metadata = std::fs::metadata(&source.path)
         .map_err(|error| ErrorInfo::io("inspect audio source", error))?;
     if metadata.len() > crate::MAX_NATIVE_MEDIA_BYTES {
@@ -699,18 +714,34 @@ fn decode_audio_source(source: &ResolvedSource) -> Result<DecodedAudio, ErrorInf
             .with_context("source", source.path.display().to_string()));
     }
     let channel_count = usize::from(audio.channels);
-    let samples = crate::extended_audio_to_f32(&audio).map_err(crate::codec_error)?;
-    let sample_frames = samples.len() / channel_count;
+    let sample_frames = audio.samples_interleaved_i32.len() / channel_count;
     if sample_frames == 0 {
         return Err(
             invalid_argument("audio source contains no sample frames")
                 .with_context("source", source.path.display().to_string()),
         );
     }
-    let mut mono = Vec::with_capacity(sample_frames);
-    for frame in samples.chunks_exact(channel_count) {
+    let (mono_offset, mono_end) = match range {
+        Some((frame_start, frame_end, fps)) => {
+            let (first_start, _) = frame_window(frame_start, audio.sample_rate, fps);
+            let (last_start, last_length) =
+                frame_window(frame_end.saturating_sub(1), audio.sample_rate, fps);
+            let window_end = last_start.saturating_add(last_length);
+            let total = sample_frames as u128;
+            let offset = first_start.min(total);
+            let end = window_end.min(total).max(offset);
+            (offset as usize, end as usize)
+        }
+        None => (0, sample_frames),
+    };
+    let scale =
+        crate::extended_audio_sample_scale(audio.bits_per_sample).map_err(crate::codec_error)?;
+    let mut mono = Vec::with_capacity(mono_end - mono_offset);
+    for sample_frame in mono_offset..mono_end {
+        let base = sample_frame * channel_count;
         let mut sum = 0.0_f64;
-        for &sample in frame {
+        for channel in 0..channel_count {
+            let sample = audio.samples_interleaved_i32[base + channel] as f32 / scale;
             sum += if sample.is_finite() {
                 f64::from(sample)
             } else {
@@ -724,6 +755,7 @@ fn decode_audio_source(source: &ResolvedSource) -> Result<DecodedAudio, ErrorInf
         sample_rate: audio.sample_rate,
         channels: audio.channels,
         sample_frames: sample_frames as u64,
+        mono_offset,
         mono,
     })
 }
@@ -832,13 +864,25 @@ fn frame_window(frame: u64, sample_rate: u32, fps: FrameRate) -> (u128, u128) {
     (start, length)
 }
 
-fn available_samples(start_sample: u128, window_len: u128, mono_len: usize) -> (usize, usize) {
-    if window_len == 0 || start_sample >= mono_len as u128 {
+fn available_samples(
+    start_sample: u128,
+    window_len: u128,
+    mono_offset: usize,
+    mono_len: usize,
+    total_samples: usize,
+) -> (usize, usize) {
+    if window_len == 0 || start_sample >= total_samples as u128 {
         return (0, 0);
     }
-    let Ok(start) = usize::try_from(start_sample) else {
+    let Ok(global_start) = usize::try_from(start_sample) else {
         return (0, 0);
     };
+    let Some(start) = global_start.checked_sub(mono_offset) else {
+        return (0, 0);
+    };
+    if start >= mono_len {
+        return (0, 0);
+    }
     let remaining = mono_len - start;
     let available = usize::try_from(window_len.min(remaining as u128)).unwrap_or(remaining);
     (start, available)
@@ -885,8 +929,32 @@ struct FeatureAnalysis {
     band_edges_hz: [f64; BAND_COUNT + 1],
 }
 
+#[cfg(test)]
 fn extract_features(
     mono: &[f32],
+    sample_rate: u32,
+    fps: FrameRate,
+    frame_start: u64,
+    frame_end: u64,
+    feature: Feature,
+) -> Result<FeatureAnalysis, ErrorInfo> {
+    extract_features_windowed(
+        mono,
+        0,
+        mono.len(),
+        sample_rate,
+        fps,
+        frame_start,
+        frame_end,
+        feature,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_features_windowed(
+    mono: &[f32],
+    mono_offset: usize,
+    total_samples: usize,
     sample_rate: u32,
     fps: FrameRate,
     frame_start: u64,
@@ -956,7 +1024,13 @@ fn extract_features(
                 invalid_argument("audio react analysis window exceeds platform limits")
                     .with_context("feature", feature.name())
             })?;
-            let (start, available) = available_samples(start_sample, window_len, mono.len());
+            let (start, available) = available_samples(
+                start_sample,
+                window_len,
+                mono_offset,
+                mono.len(),
+                total_samples,
+            );
             re.fill(0.0);
             im.fill(0.0);
             let inv_sum = {
@@ -1029,7 +1103,13 @@ fn extract_features(
         for index in 0..frame_count {
             let frame = frame_start + index;
             let (start_sample, window_len) = frame_window(frame, sample_rate, fps);
-            let (start, available) = available_samples(start_sample, window_len, mono.len());
+            let (start, available) = available_samples(
+                start_sample,
+                window_len,
+                mono_offset,
+                mono.len(),
+                total_samples,
+            );
             let value = match feature {
                 Feature::Peak => {
                     let mut peak = 0.0_f64;
@@ -1417,7 +1497,10 @@ pub fn react(
 
     let source_text = request.source.trim();
     let resolved = resolve_audio_source(source_text, &project, &project_file, &record.folder)?;
-    let decoded = decode_audio_source(&resolved)?;
+    let decoded = decode_audio_source(
+        &resolved,
+        explicit_range.map(|(start, end)| (start, end, fps)),
+    )?;
     let (frame_start, frame_end) = match explicit_range {
         Some(range) => range,
         None => {
@@ -1435,8 +1518,11 @@ pub fn react(
     };
     let frame_count_u64 = frame_end - frame_start;
 
-    let analysis = extract_features(
+    let total_samples = usize::try_from(decoded.sample_frames).unwrap_or(usize::MAX);
+    let analysis = extract_features_windowed(
         &decoded.mono,
+        decoded.mono_offset,
+        total_samples,
         decoded.sample_rate,
         fps,
         frame_start,
@@ -1472,11 +1558,10 @@ pub fn react(
     }
     let (last_start, last_length) = frame_window(frame_end - 1, decoded.sample_rate, fps);
     let last_window_end = last_start.saturating_add(last_length);
-    if last_window_end > decoded.mono.len() as u128 {
+    if last_window_end > decoded.sample_frames as u128 {
         warnings.push(format!(
             "audio source is shorter than the analyzed frame range; samples from sample {} onward are zero-padded (source has {} sample frame(s))",
-            decoded.mono.len(),
-            decoded.sample_frames
+            decoded.sample_frames, decoded.sample_frames
         ));
     }
     if threshold >= 1.0 {
@@ -1966,6 +2051,45 @@ mod tests {
             let result = analysis(&noisy, sample_rate, fps, (0, 2), feature);
             assert!(result.raw.iter().all(|value| value.is_finite() && *value >= 0.0));
         }
+    }
+
+    #[test]
+    fn windowed_feature_extraction_matches_full_buffer_for_trimmed_mono() {
+        let sample_rate = 8192;
+        let fps = FrameRate::new(16, 1).expect("fps");
+        let frames = 16u64;
+        let samples = frames as usize * 512;
+        let tone = sine_tone(sample_rate, samples, 512.0, 0.8);
+        let full = analysis(&tone, sample_rate, fps, (4, 12), Feature::Rms);
+        let (offset, _) = frame_window(4, sample_rate, fps);
+        let (last_start, last_len) = frame_window(11, sample_rate, fps);
+        let offset = usize::try_from(offset).expect("offset");
+        let end = usize::try_from(last_start + last_len).expect("end");
+        let sliced = &tone[offset..end];
+        for feature in [
+            Feature::Rms,
+            Feature::Peak,
+            Feature::Low,
+            Feature::Mid,
+            Feature::High,
+            Feature::Band(3),
+            Feature::Onset,
+        ] {
+            let expected = analysis(&tone, sample_rate, fps, (4, 12), feature);
+            let actual = extract_features_windowed(
+                sliced,
+                offset,
+                tone.len(),
+                sample_rate,
+                fps,
+                4,
+                12,
+                feature,
+            )
+            .expect("feature extraction");
+            assert_eq!(actual.raw, expected.raw, "{feature:?}");
+        }
+        assert_eq!(full.raw.len(), 8);
     }
 
     #[test]

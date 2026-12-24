@@ -10,7 +10,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use ninocut_core::{BlendMode, Color, ErrorCode, ErrorInfo, FrameRate, NodeId, Rect};
-use ninocut_engine::{EngineError, EvaluatedNode, Project};
+use ninocut_engine::{EngineError, EvaluatedNode, Project, SceneEvaluationCache};
 use ninocut_scene::{Node, NodeKind, Scene};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -18,7 +18,8 @@ use serde_json::{json, Value};
 use crate::editor::common::{engine_error, read_project_json_string, ProjectArg};
 use crate::feedback::{
     build_ancestor_sets, build_matte_pairs, clean, exceeds_frame, has_logo_tag, inside_rect,
-    intersection, rect_has_area, rect_json, round_rect, SAFE_AREA_MARGIN_FRACTION,
+    intersection, is_matte_pair, rect_has_area, rect_json, round_rect,
+    SAFE_AREA_MARGIN_FRACTION,
 };
 use crate::output::Output;
 
@@ -1172,6 +1173,10 @@ pub fn qa(
     let frames = sample_frames(range_start, range_end, range_step);
 
     let renderer = crate::select_renderer("cpu")?;
+    scene
+        .validate()
+        .map_err(|error| qa_engine_error(EngineError::from(error)))?;
+    let mut evaluation_cache = SceneEvaluationCache::default();
     let frame_rect = Rect::new(0.0, 0.0, scene.width(), scene.height());
     let margin_x = (f64::from(scene.width()) * SAFE_AREA_MARGIN_FRACTION) as f32;
     let margin_y = (f64::from(scene.height()) * SAFE_AREA_MARGIN_FRACTION) as f32;
@@ -1198,7 +1203,11 @@ pub fn qa(
     if range_start > 0 {
         let probe_frame = range_start - 1;
         let probe_evaluated = renderer
-            .evaluate_scene_at_frame(scene, Some((probe_frame, project.fps)))
+            .evaluate_scene_at_frame_cached_validated(
+                scene,
+                Some((probe_frame, project.fps)),
+                &mut evaluation_cache,
+            )
             .map_err(qa_engine_error)?;
         let probe_bounds: BTreeMap<NodeId, NodeBounds> = order
             .iter()
@@ -1231,7 +1240,11 @@ pub fn qa(
 
     for &frame in &frames {
         let evaluated = renderer
-            .evaluate_scene_at_frame(scene, Some((frame, project.fps)))
+            .evaluate_scene_at_frame_cached_validated(
+                scene,
+                Some((frame, project.fps)),
+                &mut evaluation_cache,
+            )
             .map_err(qa_engine_error)?;
         let bounds_map: BTreeMap<NodeId, NodeBounds> = order
             .iter()
@@ -1530,7 +1543,7 @@ pub fn qa(
                 {
                     continue;
                 }
-                if matte_pairs.contains(&(left.id_text.clone(), right.id_text.clone())) {
+                if is_matte_pair(&matte_pairs, &left.id_text, &right.id_text) {
                     continue;
                 }
                 let Some(overlap) = intersection(left.bounds, right.bounds) else {
