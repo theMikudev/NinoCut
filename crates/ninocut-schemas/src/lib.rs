@@ -85,6 +85,9 @@ pub const FEEDBACK_SCHEMA: &str =
 /// Raw JSON text of the ninocut.motion.qa/v1 motion QA schema.
 pub const MOTION_QA_SCHEMA: &str =
     include_str!("../../../schemas/motion-qa.schema.json");
+/// Raw JSON text of the ninocut.audio.react/v1 audio-reactive keyframe bake schema.
+pub const AUDIO_REACT_SCHEMA: &str =
+    include_str!("../../../schemas/audio-react.schema.json");
 /// Raw JSON text of the ninocut.evidence/v1 schema.
 pub const EVIDENCE_SCHEMA: &str = include_str!("../../../schemas/evidence.schema.json");
 /// Raw JSON text of the ninocut.htmlframe/v1 export payload schema.
@@ -228,6 +231,13 @@ pub const ALL_SCHEMAS: &[SchemaDocument] = &[
         id: "ninocut.motion.qa/v1",
         title: "NinoCut project motion QA payload",
         json: MOTION_QA_SCHEMA,
+    },
+    SchemaDocument {
+        name: "audio-react",
+        file: "audio-react.schema.json",
+        id: "ninocut.audio.react/v1",
+        title: "NinoCut audio-reactive keyframe bake payload",
+        json: AUDIO_REACT_SCHEMA,
     },
     SchemaDocument {
         name: "evidence",

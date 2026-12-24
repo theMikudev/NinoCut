@@ -1,0 +1,364 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ninocut.audio.react/v1",
+  "title": "NinoCut audio-reactive keyframe bake payload",
+  "description": "Deterministic audio-reactive keyframe bake produced by ninocut audio react. The command analyzes a session-contained audio source frame by frame over [frame_range.start, frame_range.end), applies response smoothing/threshold/curve/mapping, and bakes ordinary editable linear animation keyframes into a node channel. Keys are placed at start + k*key_step while < end plus a closing key at frame end holding the last analyzed value. There is no runtime audio modifier; re-run the command after audio changes.",
+  "type": "object",
+  "required": [
+    "schema",
+    "project",
+    "session",
+    "node",
+    "clip",
+    "target",
+    "path",
+    "value_kind",
+    "source",
+    "feature",
+    "feature_parameters",
+    "fps",
+    "frame_rate",
+    "frame_range",
+    "analysis_frame_count",
+    "key_step",
+    "feature_stats",
+    "response",
+    "keyframes",
+    "clip_start",
+    "clip_duration",
+    "created_clip",
+    "created_channel",
+    "replaced",
+    "dry_run",
+    "applied",
+    "changed",
+    "before",
+    "after",
+    "warnings",
+    "limits"
+  ],
+  "properties": {
+    "schema": { "const": "ninocut.audio.react/v1" },
+    "project": { "type": "string", "minLength": 1 },
+    "session": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+    "node": { "type": "string", "minLength": 1 },
+    "clip": { "type": "string", "minLength": 1 },
+    "target": { "type": "string", "minLength": 1 },
+    "path": { "type": "string", "minLength": 1 },
+    "value_kind": { "enum": ["scalar", "vec3"] },
+    "source": { "$ref": "#/$defs/source" },
+    "feature": {
+      "enum": [
+        "rms",
+        "peak",
+        "low",
+        "mid",
+        "high",
+        "band:0",
+        "band:1",
+        "band:2",
+        "band:3",
+        "band:4",
+        "band:5",
+        "band:6",
+        "band:7",
+        "onset"
+      ]
+    },
+    "feature_parameters": { "$ref": "#/$defs/feature_parameters" },
+    "fps": { "type": "string", "pattern": "^[0-9]+/[0-9]+$" },
+    "frame_rate": { "$ref": "#/$defs/frame_rate" },
+    "frame_range": { "$ref": "#/$defs/frame_range" },
+    "analysis_frame_count": { "type": "integer", "minimum": 1, "maximum": 100000 },
+    "key_step": { "type": "integer", "minimum": 1 },
+    "feature_stats": { "$ref": "#/$defs/feature_stats" },
+    "response": { "$ref": "#/$defs/response" },
+    "keyframes": { "$ref": "#/$defs/keyframes" },
+    "clip_start": { "$ref": "#/$defs/time" },
+    "clip_duration": { "$ref": "#/$defs/positive_time" },
+    "created_clip": { "type": "boolean" },
+    "created_channel": { "type": "boolean" },
+    "replaced": { "type": "boolean" },
+    "dry_run": { "type": "boolean" },
+    "applied": { "type": "boolean" },
+    "changed": { "type": "boolean" },
+    "before": { "$ref": "#/$defs/revision" },
+    "after": { "$ref": "#/$defs/revision" },
+    "warnings": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "limits": { "$ref": "#/$defs/limits" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "frame_rate": {
+      "type": "object",
+      "required": ["numerator", "denominator"],
+      "properties": {
+        "numerator": { "type": "integer", "minimum": 1 },
+        "denominator": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "frame_range": {
+      "type": "object",
+      "required": ["start", "end"],
+      "properties": {
+        "start": { "type": "integer", "minimum": 0 },
+        "end": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "time": {
+      "type": "object",
+      "required": ["numerator", "denominator"],
+      "properties": {
+        "numerator": { "type": "integer", "minimum": 0 },
+        "denominator": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "positive_time": {
+      "type": "object",
+      "required": ["numerator", "denominator"],
+      "properties": {
+        "numerator": { "type": "integer", "minimum": 1 },
+        "denominator": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "revision": {
+      "type": "object",
+      "required": ["revision", "scene_hash"],
+      "properties": {
+        "revision": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "scene_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      },
+      "additionalProperties": false
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "kind",
+        "value",
+        "asset",
+        "path",
+        "format",
+        "sample_rate",
+        "channels",
+        "sample_frames",
+        "duration_seconds"
+      ],
+      "properties": {
+        "kind": { "enum": ["asset", "file"] },
+        "value": { "type": "string", "minLength": 1 },
+        "asset": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+        "path": { "type": "string", "minLength": 1 },
+        "format": { "type": "string", "minLength": 1 },
+        "sample_rate": { "type": "integer", "minimum": 1 },
+        "channels": { "type": "integer", "minimum": 1, "maximum": 8 },
+        "sample_frames": { "type": "integer", "minimum": 1 },
+        "duration_seconds": { "type": "number", "exclusiveMinimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "feature_parameters": {
+      "type": "object",
+      "required": [
+        "mono_mixdown",
+        "frame_window",
+        "hann_window",
+        "window_samples_max",
+        "fft_len",
+        "low_cutoff_hz",
+        "mid_cutoff_hz",
+        "band_edges_hz",
+        "magnitude",
+        "band_energy",
+        "band_edges",
+        "onset"
+      ],
+      "properties": {
+        "mono_mixdown": { "type": "string" },
+        "frame_window": { "type": "string" },
+        "hann_window": { "type": "string" },
+        "window_samples_max": {
+          "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }]
+        },
+        "fft_len": {
+          "anyOf": [{ "type": "integer", "minimum": 2, "maximum": 65536 }, { "type": "null" }]
+        },
+        "low_cutoff_hz": { "type": "number" },
+        "mid_cutoff_hz": { "type": "number" },
+        "band_edges_hz": {
+          "type": "array",
+          "minItems": 9,
+          "maxItems": 9,
+          "items": { "type": "number" }
+        },
+        "magnitude": { "type": "string" },
+        "band_energy": { "type": "string" },
+        "band_edges": { "type": "string" },
+        "onset": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "feature_stats": {
+      "type": "object",
+      "required": [
+        "raw_min",
+        "raw_max",
+        "raw_mean",
+        "normalized_min",
+        "normalized_max",
+        "normalized_mean",
+        "scale",
+        "silent",
+        "normalization"
+      ],
+      "properties": {
+        "raw_min": { "type": "number", "minimum": 0 },
+        "raw_max": { "type": "number", "minimum": 0 },
+        "raw_mean": { "type": "number", "minimum": 0 },
+        "normalized_min": { "type": "number", "minimum": 0, "maximum": 1 },
+        "normalized_max": { "type": "number", "minimum": 0, "maximum": 1 },
+        "normalized_mean": { "type": "number", "minimum": 0, "maximum": 1 },
+        "scale": { "type": "number", "minimum": 0 },
+        "silent": { "type": "boolean" },
+        "normalization": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "response": {
+      "type": "object",
+      "required": [
+        "smoothing",
+        "threshold",
+        "curve",
+        "from",
+        "to",
+        "smoothing_formula",
+        "threshold_formula",
+        "curve_formula",
+        "map",
+        "processed_min",
+        "processed_max",
+        "processed_mean"
+      ],
+      "properties": {
+        "smoothing": { "type": "number", "minimum": 0, "maximum": 1 },
+        "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+        "curve": { "enum": ["linear", "ease-in", "ease-out", "exponential"] },
+        "from": { "type": "number" },
+        "to": { "type": "number" },
+        "smoothing_formula": { "type": "string" },
+        "threshold_formula": { "type": "string" },
+        "curve_formula": { "type": "string" },
+        "map": { "type": "string" },
+        "processed_min": { "type": "number", "minimum": 0, "maximum": 1 },
+        "processed_max": { "type": "number", "minimum": 0, "maximum": 1 },
+        "processed_mean": { "type": "number", "minimum": 0, "maximum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "keyframe_preview": {
+      "type": "object",
+      "required": ["frame", "local_time", "value"],
+      "properties": {
+        "frame": { "type": "integer", "minimum": 0 },
+        "local_time": { "$ref": "#/$defs/time" },
+        "value": { "$ref": "#/$defs/keyframe_value" }
+      },
+      "additionalProperties": false
+    },
+    "keyframe_value": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": ["type", "value"],
+          "properties": {
+            "type": { "const": "scalar" },
+            "value": { "type": "number" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "value"],
+          "properties": {
+            "type": { "const": "vec3" },
+            "value": {
+              "type": "object",
+              "required": ["x", "y", "z"],
+              "properties": {
+                "x": { "type": "number" },
+                "y": { "type": "number" },
+                "z": { "type": "number" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "keyframes": {
+      "type": "object",
+      "required": [
+        "count",
+        "stepped_count",
+        "first_frame",
+        "last_frame",
+        "key_step",
+        "easing",
+        "closing_frame",
+        "closing_semantics",
+        "preview_limit",
+        "preview",
+        "last_keyframe"
+      ],
+      "properties": {
+        "count": { "type": "integer", "minimum": 2, "maximum": 100001 },
+        "stepped_count": { "type": "integer", "minimum": 1, "maximum": 100000 },
+        "first_frame": { "type": "integer", "minimum": 0 },
+        "last_frame": { "type": "integer", "minimum": 1 },
+        "key_step": { "type": "integer", "minimum": 1 },
+        "easing": { "const": "linear" },
+        "closing_frame": { "type": "integer", "minimum": 1 },
+        "closing_semantics": { "type": "string" },
+        "preview_limit": { "const": 5 },
+        "preview": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": { "$ref": "#/$defs/keyframe_preview" }
+        },
+        "last_keyframe": { "$ref": "#/$defs/keyframe_preview" }
+      },
+      "additionalProperties": false
+    },
+    "limits": {
+      "type": "object",
+      "required": [
+        "max_frames",
+        "max_frame_index",
+        "max_keyframes",
+        "max_fft_size",
+        "max_spectral_work",
+        "preview_limit",
+        "silence_epsilon"
+      ],
+      "properties": {
+        "max_frames": { "type": "integer" },
+        "max_frame_index": { "type": "integer" },
+        "max_keyframes": { "type": "integer" },
+        "max_fft_size": { "type": "integer" },
+        "max_spectral_work": { "type": "integer" },
+        "preview_limit": { "type": "integer" },
+        "silence_epsilon": { "type": "number" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

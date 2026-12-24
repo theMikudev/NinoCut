@@ -353,7 +353,7 @@ deliverables.
   `capture`, `inspect`, `checkpoint.*`,
   `codec vp8|av1|hevc|prores|theora|heaac|gif|webp|mp3|flac|jpeg|ogg|convert|probe|frames|h264|webm|mkv|mp4|avi|apng`,
   `audio synth`, `audio analyze`, `audio compose`, `audio master`,
-  `audio effect`, and AI output commands (`ai tts`, `ai stt`). Pass
+  `audio effect`, `audio react`, and AI output commands (`ai tts`, `ai stt`). Pass
   `--session-id <ID>` on every
   one; only `codec capabilities` and `codec hardware` are global codec
   commands. There is no implicit/current session; unknown/inactive session IDs
@@ -429,12 +429,15 @@ M26 adds `codec.vp8`, `codec.av1`, `codec.hevc`, `codec.prores`,
 `audio.instruments`, and `audio.master`. M28 adds `audio.effect`
 (session-scoped mutating), render `--audio-effect-plugin/--audio-effect-params/
 --audio-effect-preset` flags, and `.mov`/`.ogv`/`.ivf`/`.hevc` render outputs.
+M38 adds `audio.react` (session-scoped mutating; `--dry-run` reports without
+writing), which bakes deterministic audio-reactive keyframes into a normal
+animation channel.
 `font.list`, `text.measure`, `codec.capabilities`, `codec.hardware`, and
 `audio.instruments` are global non-mutating; `codec.probe` and
 `animation.evaluate` are session-scoped non-mutating; `codec.frames` (writes
 PNG frames), `codec.jpeg|ogg|convert|gif|webp|mp3|flac|vp8|av1|hevc|prores|theora|heaac`,
-`audio.compose`, `audio.master`, and `audio.effect` are session-scoped
-mutating.
+`audio.compose`, `audio.master`, `audio.effect`, and `audio.react` are
+session-scoped mutating.
 Font user management adds `font.import` and `font.remove`: global
 (no session), mutating, writing the persistent user font directory.
 
@@ -1741,6 +1744,25 @@ ninocut audio analyze .\kick.wav --session-id <ID> --json
 
 `audio effect <input> <output> --plugin ID [--effect-params JSON] [--effect-preset NAME] [--effect-fuel-limit U64] --session-id <ID> --json` (`audio.effect`, session-required/mutating): decode supported audio/media input to interleaved f32 (1-8 channels, 8000-192000 Hz, <=16,000,000 samples), load enabled v3 audio plugin (`effect.media="audio"`, ABI `ninocut.audio-effect/v1` / `process_audio`), compile params/preset at frame 0, convert output via `round(clamp(x,-1,1)*32767)` to PCM16 WAV atomically inside the session, analyze, and report `input`, `output`, `plugin_id`, `media:"audio"`, `format`, `sample_rate`, `channels`, `frames`, `duration_seconds`, `fuel_used`, `analysis`. Image/v2 plugins and silent/no-audio inputs are typed `invalid_argument`; missing plugin `not_found`; disabled/broken plugin typed `invalid_state`. Never use raw `audio` commands without `--session-id`.
 
+### Audio-reactive baked keyframes (M38)
+
+`audio react <NODE> --source <ASSET_ID|FILE> --feature <FEATURE> --target <TARGET> --from <F> --to <F> [--smoothing 0..=1] [--threshold 0..=1] [--curve linear|ease-in|ease-out|exponential] [--frame-range START:END] [--key-step N] [--fps RATE] [--clip ID] [--replace] [--dry-run] [--project FILE] --session-id <ID> --json` (`audio.react`, session-required/mutating, schema `ninocut.audio.react/v1`, `schemas/audio-react.schema.json`):
+
+```pwsh
+ninocut audio react title --source tone --feature rms --target opacity --from 0.2 --to 1.0 --frame-range 0:90 --smoothing 0.7 --threshold 0.1 --curve ease-out --session-id <ID> --json
+ninocut audio react box --source .\whoosh.wav --feature high --target scale-uniform --from 1 --to 1.2 --frame-range 10:40 --key-step 2 --dry-run --session-id <ID> --json
+```
+
+- **Baked, not live:** analyzes audio frame by frame and writes ordinary editable linear animation keyframes into a normal node clip/channel (`--clip`, default `audio-react`). Playback, render, inspect, `animation evaluate`, cache keys, and `project validate` use the existing animation runtime; there is no runtime audio modifier. Re-run after audio/range/parameter changes (`--replace` overwrites the same property-path channel preserving modifiers; otherwise existing path fails `invalid_state`; other channels/clips preserved). Changing audio does not update already-baked keys automatically.
+- **Source:** project asset id or session-contained audio/media file path (absolute or relative to working directory); decoded with the existing native audio pipeline (WAV/RF64 PCM/float/extensible, AIFF/AIFC, CAF, MP3, FLAC, Ogg, HE-AAC, MP4/AVI/WebM/Matroska/MPEG-TS/FLV/ProRes MOV audio). Raw source only: timeline mix/automation is not applied. Missing source `not_found`; unsupported/non-audio/directory/>2 GiB `invalid_argument`; outside session `invalid_state`.
+- **Frames:** `START:END` is end-exclusive; default is `0..ceil(audio_sample_frames * fps_num / (sample_rate * fps_den))`. `--fps` must equal project fps (mismatch `invalid_argument`). Mono = arithmetic channel mean (finite-guarded). Per frame `f`, window = samples `[floor(f*sample_rate*den/num), floor((f+1)*sample_rate*den/num))` (>=1), zero-padded past audio end (short audio warns, never fails). Bounds: frames `<= 100000`, end frame `<= 100000000`, keys `<= 100001`, spectral `fft_len <= 65536`, `frames*fft_len <= 536870912`.
+- **Features (pure Rust, deterministic, normalized over the range):** `rms` = `sqrt(mean(x^2))`; `peak` = `max(|x|)`; spectral features use Hann window (`0.5-0.5*cos(2*pi*i/(w-1))`, w>2; 1 for w<=2), fixed FFT `next_power_of_two(ceil(sample_rate*den/num)) >= 2` (radix-2), magnitude `M[k]=|Y[k]|/sum(h)`; `low` <250 Hz (includes DC), `mid` 250..2000 Hz, `high` >=2000 Hz, `band:0..7` fixed log bands `[20*1000^(b/8), 20*1000^((b+1)/8))` Hz (20, 47.43, 112.47, 266.70, 632.46, 1499.94, 3556.56, 8434.33, 20000); band value = `sqrt(sum M[k]^2)` over bins `k*sample_rate/fft_len`. `onset` = half-wave rectified spectral flux `sum_{k=1..=N/2} max(0, M_t[k]-M_{t-1}[k])` with zero previous spectrum at the first analyzed frame. Heuristics only, not beat/tempo/music semantic detection.
+- **Normalization/response:** raw max `>1e-9` -> `normalized = raw/raw_max` (clamped 0..=1) else `silent:true` and zeros with warning. Smoothing: `smoothed[0]=normalized[0]; smoothed[i]=smoothing*smoothed[i-1]+(1-smoothing)*normalized[i]`. Threshold gate: `v<=threshold` or `threshold>=1` -> 0 else `(v-threshold)/(1-threshold)`. Curves: `linear: g`, `ease-in: g^2`, `ease-out: 1-(1-g)^2`, `exponential: (exp(5g)-1)/(exp(5)-1)`. Map: `value = from + curved*(to-from)`. No randomness/wall-clock; identical inputs produce identical keyframes.
+- **Targets (node-validated allowlist):** `opacity` (scalar, clamped 0..=1, warns if endpoints outside), `rotation[.x|.y|.z]` (vec3 degrees), `scale|scale-uniform[.x|.y|.z]`, `position[.x|.y|.z]` (whole-vector sets all axes; component targets vary one axis and keep the node's current static transform components), `style.font_size`/`style.letter_spacing` (text nodes; font size endpoints 0.01..=4096), `corner_radius` (rect/image), `stroke.width` (node with stroke), `effect.<index>.<field>` -> `generic.scalar:effect.<index>.<field>` (blur radius; shadow blur/offset_x/offset_y; glow radius/intensity; color_adjust brightness/contrast/saturation; index must exist and field must match effect type; non-negative fields reject negative endpoints). `transform.` prefix accepted. Invalid node/kind/effect/target -> `invalid_argument` with node/target context; missing node `not_found`.
+- **Keys/clips:** keys at `START + k*key_step` while `< END`, plus closing key at frame `END` holding last analyzed value; all easing `linear`; `key_step >= 1` (default 1). New clip starts at `Time::from_frames(START, fps)` with `duration = Time::from_frames(END-START, fps)`; existing clip span is preserved and keys outside it fail `invalid_argument` (pick another `--clip` or update clip duration). Keyframe times are exact rationals relative to clip start.
+- **Atomic/safe:** `--dry-run` validates/analyzes and returns planned keyframes/hashes without writing or notifying. Apply re-checks bytes, atomically saves, verifies readback, sends one watcher notification, and rolls back exact original bytes on verification/notification failure when the file still matches written bytes. Failures never write or notify. Payload (`ninocut.audio.react/v1`): `schema`, `project`, `session`, `node`, `clip`, `target`, `path`, `value_kind`, `source`, `feature`, `feature_parameters`, `fps`, `frame_rate`, `frame_range`, `analysis_frame_count`, `key_step`, `feature_stats` (`raw_min/max/mean`, `normalized_min/max/mean`, `scale`, `silent`), `response` (`processed_min/max/mean`), `keyframes` (`count`, `stepped_count`, `first_frame`, `last_frame`, `easing`, `closing_frame`, bounded `preview` <=5, `last_keyframe`), `clip_start`, `clip_duration`, `created_clip`, `created_channel`, `replaced`, `dry_run`, `applied`, `changed`, `before`/`after` (`revision`, `scene_hash`), `warnings`, `limits`. Human output prints one line; JSON is one `ninocut.cli/v1` envelope with empty stderr.
+- **Honest limits:** baked static keyframes (re-bake after audio edits), local session-contained audio only (no live/real-time inputs or timeline mix), normalization relative to range max (loud transients shift quiet-frame mapping), simple fixed FFT/energy/onset heuristics (no beat/music semantic detection), no particles/expressions/custom user functions.
+
 ### Codec commands (M24-M26)
 
 `codec capabilities --json` and `codec hardware --json` are global (no
@@ -2870,8 +2892,8 @@ spaces (for example `project.validate` is `ninocut project validate`).
   `timeline.transition.clear`, `timeline.marker.add`,
   `timeline.marker.update`, `timeline.marker.remove`, `timeline.marker.list`.
 - Audio: `audio.synth`, `audio.analyze`, `audio.compose`, `audio.master`,
-  `audio.effect` (session-required, mutating); `audio.instruments` (global, no
-  session, non-mutating).
+  `audio.effect`, `audio.react` (session-required, mutating);
+  `audio.instruments` (global, no session, non-mutating).
 - Render/inspect: `render.start`, `render.stop`, `render.status`, `capture`,
   `inspect`.
 - Checkpoints: `checkpoint.create`, `checkpoint.list`, `checkpoint.restore`,

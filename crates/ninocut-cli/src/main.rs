@@ -983,6 +983,7 @@ fn capabilities() -> Vec<Capability> {
         "audio.instruments",
         "audio.master",
         "audio.effect",
+        "audio.react",
     ];
 
     fn walk(

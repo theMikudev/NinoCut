@@ -11,7 +11,8 @@ use ninocut_engine::{
 };
 use serde_json::json;
 
-use crate::cli::{AudioCommand, AudioPresetArg, AudioWaveformArg};
+use crate::cli::{AudioCommand, AudioPresetArg, AudioReactCurveArg, AudioWaveformArg};
+use crate::editor::audio_react::ReactRequest;
 use crate::editor::common::{
     engine_error, load_project, project_payload, read_session_text_file, ProjectArg,
 };
@@ -637,6 +638,53 @@ pub fn dispatch(
                 );
                 Ok(())
             }
+        }
+        AudioCommand::React {
+            node,
+            source,
+            feature,
+            target,
+            from,
+            to,
+            smoothing,
+            threshold,
+            curve,
+            frame_range,
+            key_step,
+            fps,
+            clip,
+            replace,
+            dry_run,
+            project,
+        } => {
+            let curve = match curve {
+                AudioReactCurveArg::Linear => "linear",
+                AudioReactCurveArg::EaseIn => "ease-in",
+                AudioReactCurveArg::EaseOut => "ease-out",
+                AudioReactCurveArg::Exponential => "exponential",
+            };
+            crate::editor::audio_react::react(
+                ReactRequest {
+                    node,
+                    source,
+                    feature,
+                    target,
+                    from,
+                    to,
+                    smoothing,
+                    threshold,
+                    curve: curve.to_owned(),
+                    frame_range,
+                    key_step,
+                    fps,
+                    clip,
+                    replace,
+                    dry_run,
+                },
+                project,
+                session_id,
+                output,
+            )
         }
     }
 }

@@ -86,7 +86,7 @@ ninocut project create "Demo" --session-id <ID> --json
   `render.*`, `capture`, `inspect`, `checkpoint.*`,
   `codec vp8|av1|hevc|prores|theora|heaac|gif|webp|mp3|flac|jpeg|ogg|convert|probe|frames|h264|webm|mkv|mp4|avi|apng`,
   `audio synth`, `audio analyze`, `audio compose`, `audio master`,
-  `audio effect`, and AI output commands (`ai tts`, `ai stt`).
+  `audio effect`, `audio react`, and AI output commands (`ai tts`, `ai stt`).
   There is no implicit/current session and no legacy no-ID fallback.
 - `session start --folder DIR [--label L] [--id ID] [--no-limit]
   [--limit-ram SIZE] [--min-ram SIZE] [--sample-seconds N]` requires an
@@ -151,7 +151,8 @@ ninocut status --json
   `node.plugin-effect.update`, `node.plugin-effect.remove`,
   `node.plugin-effect.list`, and the render flags
   `--audio-effect-plugin`, `--audio-effect-params`, `--audio-effect-preset`,
-  `--effect-fuel-limit`, `--video-codec`.
+  `--effect-fuel-limit`, `--video-codec`. M38 adds `audio.react`
+  (session-required, mutating; `--dry-run` reports without writing).
   `font.list`, `text.measure`, `codec.capabilities`, `codec.hardware`, and
   `audio.instruments` are global non-mutating (`requires_session: false`,
   `mutating: false`); `font.import` and `font.remove` are global mutating
@@ -159,8 +160,8 @@ ninocut status --json
   `animation.evaluate` are session-scoped and non-mutating; `codec.frames`
   (writes PNG frames),
   `codec.jpeg|ogg|convert|gif|webp|mp3|flac|vp8|av1|hevc|prores|theora|heaac`,
-  `audio.compose`, `audio.master`, and `audio.effect` are session-scoped and
-  mutating.
+  `audio.compose`, `audio.master`, `audio.effect`, and `audio.react` are
+  session-scoped and mutating.
 - `status --json` includes a `fonts` report with `source`, `faces`,
   `face_count`, `families`, `family_count`, `family_names`, `ninocut_fonts`,
   `user_fonts`, `user_fonts_count`, `user_font_faces`,
@@ -2619,6 +2620,33 @@ Payload: `input`, `output`, `plugin_id`, `media: "audio"`, `format`,
 (10000..=16000000000, precedence over manifest `effect.fuel_limit` and the
 2,000,000,000 default) overrides the per-call fuel ceiling.
 
+### Audio-reactive baked keyframes (M38)
+
+`audio react <NODE> --source <ASSET_ID|FILE> --feature <FEATURE> --target <TARGET> --from <F> --to <F> [--smoothing 0..=1] [--threshold 0..=1] [--curve linear|ease-in|ease-out|exponential] [--frame-range START:END] [--key-step N] [--fps RATE] [--clip ID] [--replace] [--dry-run] [--project FILE] --session-id <ID> --json` (`audio.react`, session-required/mutating, schema `ninocut.audio.react/v1`, `schemas/audio-react.schema.json`):
+
+```pwsh
+ninocut audio react title --source tone --feature rms --target opacity --from 0.2 --to 1.0 --frame-range 0:90 --smoothing 0.7 --threshold 0.1 --curve ease-out --session-id <ID> --json
+ninocut audio react box --source .\whoosh.wav --feature high --target scale-uniform --from 1 --to 1.2 --frame-range 10:40 --key-step 2 --dry-run --session-id <ID> --json
+```
+
+- **Baked, not live:** the command analyzes a session-contained audio source frame by frame and writes ordinary editable linear animation keyframes into a normal node animation clip/channel. Playback, rendering, inspection, `animation evaluate`, cache keys, and `project validate` use the existing animation runtime; there is no runtime audio modifier. Re-run the command after audio/range/parameter changes (use `--replace` or a new `--clip ID`). Competing channels on the same property path across clips follow ordinary clip merge order.
+- **Source:** `--source` is either a project asset id (resolved relative to the project document, e.g. `tone`) or a session-contained audio/media file path (absolute, or relative to the working directory, checked with session containment). Decoding uses the existing native audio pipeline: WAV/RF64 PCM/float/extensible, AIFF/AIFC, CAF lpcm, MP3, FLAC, Ogg, HE-AAC ADTS/M4A/MP4, and audio streams from MP4/AVI/WebM/Matroska/MPEG-TS/FLV/ProRes MOV. Float WAVs pass through the 32-bit extended PCM path (clamped to `-1..=1`, 32-bit quantization). Timeline mixing/automation is not applied: the raw source asset/file is analyzed. Missing files/assets are typed `not_found`; unsupported/non-audio sources, directories, and files over 2 GiB are typed `invalid_argument`; files outside the session folder fail `invalid_state`.
+- **Frames and windows:** `--frame-range START:END` uses the repository end-exclusive convention: analyzed video frames are `START..END`; if omitted, the range is `0..ceil(audio_sample_frames * fps_numerator / (sample_rate * fps_denominator))` (at least 1). The frame rate is always the project frame rate; `--fps RATE` is optional and must equal the project frame rate (mismatch fails `invalid_argument`) so keyframe times stay in sync with playback. Channels are mixed to mono by arithmetic mean across all channels (`sum / channels`), finite-guarded. For each frame `f`, the analysis window is `[floor(f*sample_rate*den/num), floor((f+1)*sample_rate*den/num))` samples (at least 1), with samples beyond the audio end treated as zero. Short audio is zero-padded and adds a deterministic warning; audio shorter than the whole range does not fail. Bounds: frame count `<= 100000`, `END <= 100000000`, key count `<= 100001`; spectral features require FFT length `<= 65536` and `analyzed_frames * fft_len <= 536870912` (typed `invalid_argument` with limits context).
+- **Features (pure Rust, deterministic):** `rms` = `sqrt(mean(x^2))` over the window (zero-padded denominator = window length); `peak` = `max(|x|)`. Spectral features use a Hann window `h[i]=0.5-0.5*cos(2*pi*i/(w-1))` (w>2; 1 for w<=2), zero-padded to fixed `fft_len = next_power_of_two(ceil(sample_rate*den/num)) >= 2`, radix-2 FFT, normalized magnitude `M[k]=|Y[k]|/sum(h)`. Bins are `k*sample_rate/fft_len` for `k=0..=fft_len/2`. `low` = `sqrt(sum M[k]^2)` for bins < 250 Hz (includes DC); `mid` = 250..2000 Hz; `high` = >= 2000 Hz up to Nyquist; `band:b` (`b=0..7`) = `sqrt(sum M[k]^2)` for bins in `[20*1000^(b/8), 20*1000^((b+1)/8))` Hz (edges 20, 47.43, 112.47, 266.70, 632.46, 1499.94, 3556.56, 8434.33, 20000 Hz; bins above Nyquist are absent). `onset` = half-wave rectified spectral flux `sum_{k=1..=fft_len/2} max(0, M_t[k]-M_{t-1}[k])`, with the previous spectrum zero for the first analyzed frame (a sound already present at the first frame counts as an onset; not beat/music semantic detection). These are simple fixed FFT/energy heuristics, not trained tempo/beat/key detection.
+- **Normalization and response:** with `raw_max = max(raw)` over the analyzed range, `normalized = raw / raw_max` (clamped 0..=1) when `raw_max > 1e-9`; otherwise `silent: true` and all normalized values are 0 (warning emitted). Then one-pole smoothing `smoothed[0]=normalized[0]`, `smoothed[i]=smoothing*smoothed[i-1]+(1-smoothing)*normalized[i]` (`--smoothing` 0..=1; 0 none, 1 holds the first value); threshold gate `v<=threshold or threshold>=1 => 0`, else `(v-threshold)/(1-threshold)` (`--threshold` 0..=1); response curve `linear: g`, `ease-in: g^2`, `ease-out: 1-(1-g)^2`, `exponential: (exp(5g)-1)/(exp(5)-1)`; mapped scalar `value = from + curved*(to-from)`. Frames are processed in increasing order; no randomness or wall-clock data; output is deterministic.
+- **Targets:** allowlist maps to existing animatable property paths and validates node support before any write:
+  - `opacity` -> scalar channel `opacity` (mapped values clamp to `0..=1`; warning when endpoints lie outside 0..=1), all node kinds.
+  - `rotation` | `rotation.x|y|z` -> vec3 channel `transform.rotation` in degrees, all node kinds. Whole-vector targets set all three components to the mapped value; component targets vary only that axis and keep the node's current static transform components for the other two axes (they do not read other animation channels).
+  - `scale` | `scale-uniform` | `scale.x|y|z` -> vec3 channel `transform.scale` (uniform sets x=y=z; component targets keep the node's static scale on other axes), all node kinds.
+  - `position` | `position.x|y|z` -> vec3 channel `transform.position` (whole vector sets x=y=z; component targets keep the node's static position on other axes), all node kinds.
+  - `style.font_size`, `style.letter_spacing` -> scalar channels `style.font_size` / `style.letter_spacing`, text nodes only; `font_size` endpoints must be finite within `0.01..=4096`.
+  - `corner_radius` -> scalar channel `corner_radius`, rect/image nodes only; `stroke.width` -> scalar channel `stroke.width`, nodes with a stroke only.
+  - `effect.<index>.<field>` -> `generic.scalar:effect.<index>.<field>` matching the renderer scalar effect channels: blur `radius`; shadow `blur`, `offset_x`, `offset_y`; glow `radius`, `intensity`; color_adjust `brightness`, `contrast`, `saturation`. The effect index must exist on the node and the field must match that effect type. Non-negative fields reject negative `--from`/`--to`; `offset_x`/`offset_y` accept any finite values.
+  - `transform.` prefix aliases and `font_size`/`letter_spacing`/`corner-radius`/`stroke_width` spellings are accepted and reported canonically (`scale-uniform` canonicalizes to `scale`).
+- **Keyframes and clips:** the default `--clip` id is `audio-react`; `--clip ID` selects another clip id. If the clip is missing on the node it is created with `start = Time::from_frames(START, fps)` and `duration = Time::from_frames(END-START, fps)`; if it exists, its span is preserved and every baked key time (timeline time minus clip start) must fall inside `[start, start+duration]` or the command fails typed `invalid_argument` (extend with `animation clip update` or pick another `--clip`). Keys are placed at `START + k*key_step` frames while `< END`, plus a closing key at exactly frame `END` holding the last analyzed frame's value; every key uses linear easing (response shaping is baked into values, not segment easing). `key_step` must be >= 1. Default step 1. Keyframe times are exact rationals via `Time::from_frames(local_frame, fps)`.
+- **Replace/preserve:** if the target clip already has a channel on the property path, the command fails typed `invalid_state` (with node/clip/path context) unless `--replace` is passed; `--replace` overwrites that channel's keyframes while preserving its existing modifiers (loop/ping-pong), all other channels in the clip, and all other clips on the node. Unrelated nodes, assets, timelines, and clips are untouched. `changed:false` (identical re-bake with `--replace`) performs no write and no watcher notification.
+- **Atomic save and readback:** apply mode re-checks the project bytes, saves via `Project::save` (unique temp sibling + fsync + rename), reads the file back and verifies exact canonical bytes, and sends one session watcher notification; verification/notification failures roll back exact original bytes only when the file still matches the written bytes (external edits are preserved and reported). `--dry-run` performs full validation/analysis and returns planned keyframes/hashes without writing or notifying. Failures before save never write or notify. Output is `ninocut.audio.react/v1` with `schema`, `project`, `session`, `node`, `clip`, `target`, `path`, `value_kind`, `source` (`kind` asset|file, `value`, `asset`, `path`, `format`, `sample_rate`, `channels`, `sample_frames`, `duration_seconds`), `feature`, `feature_parameters` (formulas, `window_samples_max`, `fft_len`, cutoffs, `band_edges_hz`), `fps`, `frame_rate`, `frame_range`, `analysis_frame_count`, `key_step`, `feature_stats` (`raw_min/max/mean`, `normalized_min/max/mean`, `scale`, `silent`, `normalization`), `response` (parameters, formulas, `processed_min/max/mean`), `keyframes` (`count`, `stepped_count`, `first_frame`, `last_frame`, `key_step`, `easing`, `closing_frame`, `closing_semantics`, `preview_limit:5`, bounded `preview` first <=5 keyframes with `frame`/`local_time`/`value`, `last_keyframe`), `clip_start`, `clip_duration`, `created_clip`, `created_channel`, `replaced`, `dry_run`, `applied`, `changed`, `before`/`after` (`revision` = raw project SHA-256, `scene_hash`), `warnings`, and `limits`. Human output without `--json` prints one concise line; JSON mode emits exactly one `ninocut.cli/v1` envelope and empty stderr. Honest limits: baked static keyframes only (audio edits require re-bake), local session-contained audio source only (no live/real-time inputs or timeline mix), normalization is relative to the analyzed range maximum (a loud transient changes quiet-frame mapping), feature/band/onset formulas are simple deterministic heuristics not semantic music detection, and no particles/expressions/custom user functions are supported.
+
 ## Render commands
 
 `render start [PROJECT] --output PATH` (PROJECT is an optional positional
@@ -3460,9 +3488,9 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   FLAC-in-MP4 also decodes as timeline audio).
 - `codec.capabilities`, `codec.hardware`, and `audio.instruments` are global
   non-mutating; `codec.probe` is session-scoped non-mutating; all other codec
-  commands, `audio.compose`, `audio.master`, and `audio.effect` are
-  session-scoped and mutating (atomic contained writes). Use `capabilities
-  --json codec.<command>` for exact flags.
+  commands, `audio.compose`, `audio.master`, `audio.effect`, and
+  `audio.react` are session-scoped and mutating (atomic contained writes). Use
+  `capabilities --json codec.<command>` for exact flags.
 
 ## Performance, cache, and resource limiter
 

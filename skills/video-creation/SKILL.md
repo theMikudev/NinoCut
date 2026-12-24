@@ -229,6 +229,9 @@ ninocut timeline info --session-id <ID> --json
   `--end-frequency`, `--amplitude`, `--attack/--decay/--release`, `--sustain`,
   `--seed`, `--pan`, `--sample-rate` (default 48000). Presets use their own
   pitch/envelope and ignore frequency/ADSR flags.
+- Audio-reactive keyframes (M38): `audio react <NODE> --source <asset|wav>
+  --feature rms|peak|low|mid|high|band:0..7|onset --target opacity|rotation|scale|position|... --from F --to F [--frame-range START:END] [--smoothing 0..=1] [--threshold 0..=1] [--curve linear|ease-in|ease-out|exponential] [--key-step N] [--replace] [--dry-run] --session-id <ID> --json`
+  deterministically bakes ordinary editable linear keyframes into the node's `audio-react` clip (or `--clip ID`); see `audio.react` and the `editor-cli` skill for formulas and limits. Re-run after editing audio; there is no live runtime audio modifier.
 - Music sequencer (M26): `audio instruments --json` lists 13 built-in
   deterministic instruments; `audio compose --score score.json --output
   music.wav --session-id <ID> --json` renders a `ninocut.music/v1` score

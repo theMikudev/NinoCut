@@ -2241,6 +2241,15 @@ pub enum AudioPresetArg {
     Impact,
 }
 
+/// Response curve choices for `audio react`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum AudioReactCurveArg {
+    Linear,
+    EaseIn,
+    EaseOut,
+    Exponential,
+}
+
 /// Audio tool commands.
 #[derive(Debug, Subcommand)]
 pub enum AudioCommand {
@@ -2381,6 +2390,71 @@ pub enum AudioCommand {
         #[arg(long, value_name = "FUEL")]
         effect_fuel_limit: Option<u64>,
     },
+
+    /// Bake deterministic audio-reactive keyframes into a node animation channel (no runtime audio modifier).
+    React {
+        /// Target scene node id.
+        node: String,
+
+        /// Audio source: project asset id or session-contained audio/media file path.
+        #[arg(long, value_name = "ASSET_ID|FILE")]
+        source: String,
+
+        /// Feature: rms, peak, low (<250 Hz), mid (250..2000 Hz), high (>=2000 Hz), band:0..7, or onset.
+        #[arg(long, value_name = "FEATURE")]
+        feature: String,
+
+        /// Target property: opacity, rotation[.x|.y|.z], scale|scale-uniform[.x|.y|.z], position[.x|.y|.z], style.font_size, style.letter_spacing, corner_radius, stroke.width, or effect.<index>.<field>.
+        #[arg(long, value_name = "TARGET")]
+        target: String,
+
+        /// Response value when the processed feature is 0.
+        #[arg(long, value_name = "F", allow_hyphen_values = true)]
+        from: f32,
+
+        /// Response value when the processed feature is 1.
+        #[arg(long, value_name = "F", allow_hyphen_values = true)]
+        to: f32,
+
+        /// One-pole smoothing coefficient 0..=1 (0 = none, 1 = hold first value).
+        #[arg(long, default_value_t = 0.0, value_name = "0..=1")]
+        smoothing: f32,
+
+        /// Gate threshold 0..=1 applied before the response curve.
+        #[arg(long, default_value_t = 0.0, value_name = "0..=1")]
+        threshold: f32,
+
+        /// Response curve: linear, ease-in, ease-out, or exponential.
+        #[arg(long, value_enum, default_value = "linear", value_name = "CURVE")]
+        curve: AudioReactCurveArg,
+
+        /// Analyzed frame range START:END (start inclusive, end exclusive); defaults to the audio duration in frames.
+        #[arg(long, value_name = "START:END")]
+        frame_range: Option<String>,
+
+        /// Keyframe spacing in frames; a closing key is always added at frame range end.
+        #[arg(long, default_value_t = 1, value_name = "N")]
+        key_step: u64,
+
+        /// Frame rate override; must match the project frame rate (defaults to project fps).
+        #[arg(long, value_name = "RATE")]
+        fps: Option<String>,
+
+        /// Target animation clip id (default audio-react; created with the baked range if missing).
+        #[arg(long, value_name = "ID")]
+        clip: Option<String>,
+
+        /// Overwrite an existing channel on the same property path in the target clip.
+        #[arg(long)]
+        replace: bool,
+
+        /// Validate and report planned keyframes without writing the project.
+        #[arg(long)]
+        dry_run: bool,
+
+        #[command(flatten)]
+        project: ProjectArg,
+    },
 }
 
 impl AudioCommand {
@@ -2392,6 +2466,7 @@ impl AudioCommand {
             Self::Instruments => "audio.instruments",
             Self::Master { .. } => "audio.master",
             Self::Effect { .. } => "audio.effect",
+            Self::React { .. } => "audio.react",
         }
     }
 }
