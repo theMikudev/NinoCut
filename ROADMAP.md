@@ -1598,8 +1598,9 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   DirectColor/unknown visual/unsupported bpp/indexed>8-bit/TrueColor color
   tables/>8-bit grayscale tables typed unsupported, encode only 32bpp
   truecolor no alpha/animation/multi-image, XYPixmap >8-bit truecolor/
-  grayscale only), PICT/WMF/EMF, DPX/Cineon, and PCX-adjacent legacy image
-  formats;
+  grayscale only), **DPX planned/started** (`.dpx`, codec search 2026-12-24:
+  SDPX/XPDS endianness, 8/10/16-bit RGB/RGBA/luminance packed/fill, deterministic
+  raw encoder), PICT/WMF/EMF, Cineon, and PCX-adjacent legacy image formats;
   **CUR cursors and XBM/XPM implemented** (branch CI 50832345494; CUR ICO
   type 2 decode with validated in-bounds hotspots + deterministic single-entry
   PNG CUR encode + CLI --hotspot, XBM strict parser 1=opaque black/0=transparent
