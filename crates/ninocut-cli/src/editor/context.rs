@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use ninocut_anim::{AnimationClip, TrackKind};
 use ninocut_core::{AssetId, ErrorCode, ErrorInfo, NodeId, PrecompId, Rect, Time};
-use ninocut_engine::{AssetMap, Project};
+use ninocut_engine::Project;
 use ninocut_plugins::{InstalledPlugin, PluginError, PluginRegistry};
 use ninocut_scene::{Affine2, Node, NodeKind, PrecompDefinition, Scene};
 use serde_json::{json, Value};
@@ -22,7 +22,7 @@ use crate::editor::memory;
 use crate::editor::template;
 use crate::editor::project::{
     color_hex, diagnostic, focused_static_project_diagnostics, static_project_diagnostics,
-    AssetFileProblem, AssetFileState,
+    AssetFileProblem, AssetFileState, StaticAssetMetadata,
 };
 use crate::output::Output;
 
@@ -645,7 +645,7 @@ fn asset_reference_map_filtered(
 
 fn asset_entry_json(
     project_dir: &Path,
-    asset_map: &AssetMap,
+    assets: &BTreeMap<AssetId, StaticAssetMetadata>,
     asset: &AssetId,
     relative: &str,
     state: &AssetFileState,
@@ -704,20 +704,23 @@ fn asset_entry_json(
     } else {
         None
     };
-    let dimensions = asset_map.image(asset).map(|frame| {
+    let metadata = assets.get(asset);
+    let dimensions = metadata.and_then(|metadata| metadata.dimensions).map(|(width, height)| {
         json!({
-            "width": frame.width(),
-            "height": frame.height(),
+            "width": width,
+            "height": height,
         })
     });
-    let animation = asset_map.animated_image(asset).map(|animation| {
-        json!({
-            "frames": animation.frames.len(),
-            "delay_count": animation.delays_ms.len(),
-            "total_duration_ms": animation.total_duration_ms(),
-            "loop_count": animation.loop_count,
-        })
-    });
+    let animation = metadata
+        .and_then(|metadata| metadata.animation.as_ref())
+        .map(|animation| {
+            json!({
+                "frames": animation.frames,
+                "delay_count": animation.delay_count,
+                "total_duration_ms": animation.total_duration_ms,
+                "loop_count": animation.loop_count,
+            })
+        });
     let mut entry = json!({
         "id": asset.to_string(),
         "kind": asset_kind(relative),
@@ -754,7 +757,7 @@ fn push_limited(list: &mut Vec<Value>, total: &mut usize, limit: usize, value: V
 fn assets_section(
     project: &Project,
     project_file: &Path,
-    asset_map: &AssetMap,
+    asset_metadata: &BTreeMap<AssetId, StaticAssetMetadata>,
     probes: &BTreeMap<AssetId, AssetFileState>,
     hash_cache: &mut AssetHashCache,
 ) -> Value {
@@ -869,7 +872,7 @@ fn assets_section(
         if items.len() < MAX_CONTEXT_ASSETS {
             items.push(asset_entry_json(
                 project_dir,
-                asset_map,
+                asset_metadata,
                 asset,
                 relative,
                 &state,
@@ -1984,7 +1987,7 @@ fn build_payload(
     focus: Option<&NodeId>,
 ) -> Result<Value, ErrorInfo> {
     let mut hash_cache = AssetHashCache::new();
-    let (mut diagnostics, asset_map, probes) = match focus {
+    let (mut diagnostics, asset_metadata, probes) = match focus {
         Some(id) => {
             let node = project.scene.node(id).ok_or_else(|| {
                 ErrorInfo::new(
@@ -2057,7 +2060,7 @@ fn build_payload(
                     let references = asset_reference_map_filtered(project, Some(asset));
                     asset_entry_json(
                         project_dir,
-                        &asset_map,
+                        &asset_metadata,
                         asset,
                         relative,
                         &state,
@@ -2116,8 +2119,13 @@ fn build_payload(
         payload["related"] = related;
     } else {
         payload["scene"] = scene_section(project)?;
-        payload["assets"] =
-            assets_section(project, project_file, &asset_map, &probes, &mut hash_cache);
+        payload["assets"] = assets_section(
+            project,
+            project_file,
+            &asset_metadata,
+            &probes,
+            &mut hash_cache,
+        );
         payload["fonts"] = font_section(&font_report, None);
         payload["animation"] = animation_report(project)?;
         payload["timeline"] = timeline_section(project);

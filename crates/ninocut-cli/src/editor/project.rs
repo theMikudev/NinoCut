@@ -1,13 +1,13 @@
 //! Project inspection, update, validation, save, and HTML state commands.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use ninocut_anim::AnimationSample;
+use ninocut_anim::{AnimValue, AnimationSample, PropertyPath};
 use ninocut_core::{AssetId, Color, ErrorCode, ErrorInfo, NodeId};
 use ninocut_engine::{
-    apply_animation_sample, html_node_has_element, AssetMap, InteractionState, Project,
-    ProjectAssetWarning,
+    html_node_has_element, AssetMap, InteractionState, Project, ProjectAssetWarning,
 };
 use ninocut_scene::{NodeKind, Scene};
 use serde_json::{json, Map, Value};
@@ -179,6 +179,40 @@ pub(crate) fn safe_relative_asset_path(value: &str) -> bool {
 pub(crate) enum AssetFileProblem {
     NotFile,
     Missing,
+}
+
+/// Small static asset metadata retained for context reports after decoding one
+/// asset at a time; full pixel/model payloads are dropped immediately.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StaticAssetMetadata {
+    pub(crate) dimensions: Option<(u32, u32)>,
+    pub(crate) animation: Option<StaticAnimationMetadata>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StaticAnimationMetadata {
+    pub(crate) frames: usize,
+    pub(crate) delay_count: usize,
+    pub(crate) total_duration_ms: u64,
+    pub(crate) loop_count: u32,
+}
+
+impl StaticAssetMetadata {
+    fn from_asset_map(asset_map: &AssetMap, asset: &AssetId) -> Self {
+        Self {
+            dimensions: asset_map
+                .image(asset)
+                .map(|frame| (frame.width(), frame.height())),
+            animation: asset_map
+                .animated_image(asset)
+                .map(|animation| StaticAnimationMetadata {
+                    frames: animation.frames.len(),
+                    delay_count: animation.delays_ms.len(),
+                    total_duration_ms: animation.total_duration_ms(),
+                    loop_count: animation.loop_count,
+                }),
+        }
+    }
 }
 
 /// Cached filesystem metadata for one project asset probe.
@@ -377,17 +411,25 @@ fn count_effective_visible_nodes(
         let Some(source) = scene.node(id) else {
             return 0;
         };
-        let mut node = source.clone();
+        // Only these two sampled channels affect effective visibility; extract
+        // them directly instead of cloning and applying the full node per frame.
+        let mut opacity = source.opacity;
+        let mut visible = source.visible;
         if let Some(sample) = samples.get(id) {
-            apply_animation_sample(&mut node, sample);
+            if let Some(AnimValue::Scalar { value }) = sample.get(&PropertyPath::Opacity) {
+                opacity = *value;
+            }
+            if let Some(AnimValue::Bool { value }) = sample.get(&PropertyPath::Visible) {
+                visible = *value;
+            }
         }
-        let opacity = if node.opacity.is_finite() {
-            node.opacity.clamp(0.0, 1.0)
+        let opacity = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
         } else {
             0.0
         };
         let effective_opacity = (parent_opacity * opacity).clamp(0.0, 1.0);
-        let effective_visible = parent_visible && node.visible && effective_opacity > 0.0;
+        let effective_visible = parent_visible && visible && effective_opacity > 0.0;
         let mut count = usize::from(effective_visible);
         for child in scene.children(id).unwrap_or(&[]) {
             count += visit(scene, child, effective_visible, effective_opacity, samples);
@@ -408,7 +450,11 @@ fn count_effective_visible_nodes(
 pub(crate) fn static_project_diagnostics(
     project: &Project,
     project_file: &Path,
-) -> (Vec<Value>, AssetMap, BTreeMap<AssetId, AssetFileState>) {
+) -> (
+    Vec<Value>,
+    BTreeMap<AssetId, StaticAssetMetadata>,
+    BTreeMap<AssetId, AssetFileState>,
+) {
     static_project_diagnostics_filtered(project, project_file, None)
 }
 
@@ -419,7 +465,11 @@ pub(crate) fn focused_static_project_diagnostics(
     project_file: &Path,
     focus_node: &NodeId,
     focus_asset: Option<&AssetId>,
-) -> (Vec<Value>, AssetMap, BTreeMap<AssetId, AssetFileState>) {
+) -> (
+    Vec<Value>,
+    BTreeMap<AssetId, StaticAssetMetadata>,
+    BTreeMap<AssetId, AssetFileState>,
+) {
     static_project_diagnostics_filtered(project, project_file, Some((focus_node, focus_asset)))
 }
 
@@ -427,7 +477,11 @@ fn static_project_diagnostics_filtered(
     project: &Project,
     project_file: &Path,
     focus: Option<(&NodeId, Option<&AssetId>)>,
-) -> (Vec<Value>, AssetMap, BTreeMap<AssetId, AssetFileState>) {
+) -> (
+    Vec<Value>,
+    BTreeMap<AssetId, StaticAssetMetadata>,
+    BTreeMap<AssetId, AssetFileState>,
+) {
     let mut diagnostics = Vec::new();
     let project_dir = project_file.parent().unwrap_or_else(|| Path::new("."));
     let focus_node_text = focus.map(|(node, _)| node.to_string());
@@ -605,18 +659,77 @@ fn static_project_diagnostics_filtered(
             None => {}
         }
     }
-    let (assets, asset_warnings): (AssetMap, Vec<ProjectAssetWarning>) = if focus.is_none() {
-        project.load_assets(project_dir)
-    } else if let Some(asset) = focus_asset {
-        if project.assets.contains_key(asset) {
-            let (asset_map, warning) = project.load_asset(asset, project_dir);
-            (asset_map, warning.into_iter().collect())
-        } else {
-            (AssetMap::new(), Vec::new())
+    // Decode one asset at a time and retain only the tiny metadata summary.
+    // The full image/model map is dropped before moving to the next asset so
+    // large projects do not hold every decoded payload simultaneously.
+    let mut assets: BTreeMap<AssetId, StaticAssetMetadata> = BTreeMap::new();
+    let mut asset_warnings: Vec<ProjectAssetWarning> = Vec::new();
+    let mut metadata_cache: BTreeMap<PathBuf, StaticAssetMetadata> = BTreeMap::new();
+    for (asset, relative) in &project.assets {
+        if let Some(focused) = focus_asset {
+            if focused != asset {
+                continue;
+            }
+        } else if focus.is_some() {
+            continue;
         }
-    } else {
-        (AssetMap::new(), Vec::new())
-    };
+        let Some(state) = probes.get(asset) else {
+            continue;
+        };
+        if !state.safe_path || !state.contained || !state.exists {
+            continue;
+        }
+        let extension = Path::new(relative)
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if !SUPPORTED_ASSET_EXTENSIONS.contains(&extension.as_str()) {
+            continue;
+        }
+        if matches!(
+            extension.as_str(),
+            "mp4"
+                | "mkv"
+                | "webm"
+                | "avi"
+                | "mov"
+                | "ogv"
+                | "ivf"
+                | "h264"
+                | "hevc"
+                | "h265"
+                | "ts"
+                | "flv"
+                | "wav"
+                | "aiff"
+                | "aif"
+                | "aifc"
+                | "caf"
+                | "mp3"
+                | "flac"
+                | "ogg"
+                | "oga"
+                | "opus"
+        ) {
+            // Media is resolved lazily during rendering; no static decode.
+            continue;
+        }
+        let path = project_dir.join(relative);
+        let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if let Some(cached) = metadata_cache.get(&canonical) {
+            assets.insert(asset.clone(), cached.clone());
+            continue;
+        }
+        let (asset_map, warning) = project.load_asset(asset, project_dir);
+        if let Some(warning) = warning {
+            asset_warnings.push(warning);
+            continue;
+        }
+        let metadata = StaticAssetMetadata::from_asset_map(&asset_map, asset);
+        metadata_cache.insert(canonical, metadata.clone());
+        assets.insert(asset.clone(), metadata);
+    }
     for warning in asset_warnings {
         if missing_assets.contains(&warning.asset) || rejected_assets.contains(&warning.asset) {
             continue;
@@ -673,6 +786,31 @@ fn static_project_diagnostics_filtered(
     }
     (diagnostics, assets, probes)
 }
+fn read_project_text_for_validate(path: &Path) -> Result<String, ErrorInfo> {
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| ErrorInfo::io("read project file", error))?;
+    let max = ninocut_engine::MAX_PROJECT_JSON_BYTES as u64;
+    if metadata.len() > max {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("project file is larger than {max} bytes: {}", path.display()),
+        ));
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|error| ErrorInfo::io("read project file", error))?;
+    let mut text = String::new();
+    file.take(max.saturating_add(1))
+        .read_to_string(&mut text)
+        .map_err(|error| ErrorInfo::io("read project file", error))?;
+    if text.len() as u64 > max {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("project file is larger than {max} bytes: {}", path.display()),
+        ));
+    }
+    Ok(text)
+}
+
 pub fn validate(
     project_arg: ProjectArg,
     stats: bool,
@@ -680,59 +818,73 @@ pub fn validate(
     output: Output,
 ) -> Result<(), ErrorInfo> {
     let project_file = crate::resolve_project_path(project_arg.project, session_id)?;
-    let raw = std::fs::read_to_string(&project_file)
-        .map_err(|error| ErrorInfo::io("read project file", error))?;
+    let raw = read_project_text_for_validate(&project_file)?;
     let mut diagnostics = Vec::new();
-    let parsed: Result<Value, _> = serde_json::from_str(&raw);
-    let project = match parsed {
-        Err(error) => {
-            diagnostics.push(diagnostic(
-                "error",
-                "invalid_json",
-                format!("invalid project JSON: {error}"),
-                &[],
-            ));
-            None
+    // Happy path parses the project exactly once. Only failure paths re-read
+    // the raw JSON value to reproduce the detailed malformed/schema diagnostics.
+    let project = match Project::from_json(&raw) {
+        Ok(project) => {
+            for (asset, relative) in &project.assets {
+                if !safe_relative_asset_path(relative) {
+                    diagnostics.push(diagnostic(
+                        "error",
+                        "invalid_asset_path",
+                        format!("asset `{asset}` must use a relative path inside the project"),
+                        &[("asset", json!(asset)), ("path", json!(relative))],
+                    ));
+                }
+            }
+            Some(project)
         }
-        Ok(value) => {
-            let schema = value
-                .get("schema")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if schema != ninocut_engine::PROJECT_SCHEMA {
-                diagnostics.push(diagnostic(
-                    "error",
-                    "unsupported_schema",
-                    format!(
-                        "unsupported project schema `{schema}`; expected `{}`",
-                        ninocut_engine::PROJECT_SCHEMA
-                    ),
-                    &[("schema", json!(schema))],
-                ));
-                None
-            } else {
-                if let Some(assets) = value.get("assets").and_then(Value::as_object) {
-                    for (asset, relative) in assets {
-                        if let Some(relative) = relative.as_str() {
-                            if !safe_relative_asset_path(relative) {
-                                diagnostics.push(diagnostic(
-                                    "error",
-                                    "invalid_asset_path",
-                                    format!(
-                                        "asset `{asset}` must use a relative path inside the project"
-                                    ),
-                                    &[
-                                        ("asset", json!(asset)),
-                                        ("path", json!(relative)),
-                                    ],
-                                ));
+        Err(direct_error) => {
+            let parsed: Result<Value, _> = serde_json::from_str(&raw);
+            match parsed {
+                Err(error) => {
+                    diagnostics.push(diagnostic(
+                        "error",
+                        "invalid_json",
+                        format!("invalid project JSON: {error}"),
+                        &[],
+                    ));
+                    None
+                }
+                Ok(value) => {
+                    let schema = value
+                        .get("schema")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if schema != ninocut_engine::PROJECT_SCHEMA {
+                        diagnostics.push(diagnostic(
+                            "error",
+                            "unsupported_schema",
+                            format!(
+                                "unsupported project schema `{schema}`; expected `{}`",
+                                ninocut_engine::PROJECT_SCHEMA
+                            ),
+                            &[("schema", json!(schema))],
+                        ));
+                        None
+                    } else {
+                        if let Some(assets) = value.get("assets").and_then(Value::as_object) {
+                            for (asset, relative) in assets {
+                                if let Some(relative) = relative.as_str() {
+                                    if !safe_relative_asset_path(relative) {
+                                        diagnostics.push(diagnostic(
+                                            "error",
+                                            "invalid_asset_path",
+                                            format!(
+                                                "asset `{asset}` must use a relative path inside the project"
+                                            ),
+                                            &[
+                                                ("asset", json!(asset)),
+                                                ("path", json!(relative)),
+                                            ],
+                                        ));
+                                    }
+                                }
                             }
                         }
-                    }
-                }
-                match Project::from_json(&raw) {
-                    Err(error) => {
-                        let message = error.to_string();
+                        let message = direct_error.to_string();
                         let code = if message.contains("scene error") {
                             "invalid_scene"
                         } else if message.contains("timeline") {
@@ -743,7 +895,6 @@ pub fn validate(
                         diagnostics.push(diagnostic("error", code, message, &[]));
                         None
                     }
-                    Ok(project) => Some(project),
                 }
             }
         }
@@ -1099,5 +1250,74 @@ pub fn state(
             );
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ninocut_core::Vec2;
+    use ninocut_scene::Node;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let unique = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "ninocut-project-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn visibility_stats_extract_only_animated_opacity_and_visible() {
+        let mut scene = Scene::new(64.0, 64.0, Color::BLACK).unwrap();
+        let root_id = NodeId::new("root").unwrap();
+        let child_id = NodeId::new("child").unwrap();
+        scene.add_node(Node::rect(root_id.clone(), Vec2::new(10.0, 10.0))).unwrap();
+        let mut child = Node::rect(child_id.clone(), Vec2::new(4.0, 4.0));
+        child.parent = Some(root_id.clone());
+        scene.add_node(child).unwrap();
+
+        let mut samples = BTreeMap::new();
+        assert_eq!(count_effective_visible_nodes(&scene, &samples), 2);
+
+        let mut root_sample = AnimationSample::default();
+        root_sample.insert(PropertyPath::Opacity, AnimValue::scalar(0.5));
+        samples.insert(root_id.clone(), root_sample);
+        assert_eq!(count_effective_visible_nodes(&scene, &samples), 2);
+
+        let mut child_sample = AnimationSample::default();
+        child_sample.insert(PropertyPath::Opacity, AnimValue::scalar(0.0));
+        samples.insert(child_id, child_sample);
+        assert_eq!(count_effective_visible_nodes(&scene, &samples), 1);
+
+        let mut hidden_root = AnimationSample::default();
+        hidden_root.insert(PropertyPath::Visible, AnimValue::boolean(false));
+        samples.insert(root_id, hidden_root);
+        assert_eq!(count_effective_visible_nodes(&scene, &samples), 0);
+    }
+
+    #[test]
+    fn bounded_project_read_rejects_oversized_before_reading() {
+        let root = temp_dir("bounded");
+        let path = root.join("project.json");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        file.set_len(ninocut_engine::MAX_PROJECT_JSON_BYTES as u64 + 1)
+            .unwrap();
+        drop(file);
+        let error = read_project_text_for_validate(&path).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(error.message.contains("larger than"));
+        let missing = read_project_text_for_validate(&root.join("missing.json")).unwrap_err();
+        assert_eq!(missing.code, ErrorCode::Io);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

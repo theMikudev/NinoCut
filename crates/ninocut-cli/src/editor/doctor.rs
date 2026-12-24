@@ -976,7 +976,7 @@ fn parse_project_document(raw: &str) -> Result<Project, ErrorInfo> {
 fn analyze_project(project_file: &Path, session_id: Option<&str>) -> Result<Analysis, ErrorInfo> {
     let raw = read_project_json_string(project_file)?;
     let project = parse_project_document(&raw)?;
-    analyze_parsed_project(project_file, session_id, raw, project, false)
+    analyze_parsed_project(project_file, session_id, raw, project, false, None)
 }
 
 fn analyze_parsed_project(
@@ -985,6 +985,7 @@ fn analyze_parsed_project(
     raw: String,
     project: Project,
     prevalidated: bool,
+    precomputed_canonical_pretty: Option<String>,
 ) -> Result<Analysis, ErrorInfo> {
     let static_diags = shared_static_diagnostics(&project, project_file);
     let mut issues: Vec<Value> = Vec::new();
@@ -1108,8 +1109,17 @@ fn analyze_parsed_project(
             }));
         }
     }
-    let canonical_raw = project.to_json_pretty().map_err(engine_error)?;
-    let canonical_with_newline = format!("{canonical_raw}\n");
+    let canonical_with_newline = match precomputed_canonical_pretty {
+        Some(mut pretty) => {
+            pretty.push('\n');
+            pretty
+        }
+        None => {
+            let mut pretty = project.to_json_pretty().map_err(engine_error)?;
+            pretty.push('\n');
+            pretty
+        }
+    };
     let canonical_fix_available = validation_ok
         && raw != canonical_with_newline
         && semantic_json_equal_to_project(&raw, &project);
@@ -1462,6 +1472,7 @@ fn apply_safe_fixes(
         expected_written.clone(),
         updated,
         true,
+        Some(expected_pretty),
     ) {
         Ok(final_analysis) => {
             if final_analysis.project_sha256 != expected_sha {

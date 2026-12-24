@@ -1804,12 +1804,17 @@ fn apply_patch(
     } else {
         before_scene_hash.clone()
     };
-    let projected_raw = if changed {
-        let projected_json = project.to_json_pretty().map_err(engine_error)?;
-        Some(format!("{projected_json}\n"))
+    let projected_json = if changed {
+        Some(project.to_json_pretty().map_err(engine_error)?)
     } else {
         None
     };
+    let projected_raw = projected_json.as_ref().map(|json| {
+        let mut raw = String::with_capacity(json.len() + 1);
+        raw.push_str(json);
+        raw.push('\n');
+        raw
+    });
 
     let after_revision = if !changed {
         before_revision.clone()
@@ -1847,7 +1852,11 @@ fn apply_patch(
                 "project changed after patch load",
             ));
         }
-        project.save(&project_file).map_err(engine_error)?;
+        if let Some(json) = &projected_json {
+            Project::save_pretty_json(&project_file, json).map_err(engine_error)?;
+        } else {
+            project.save(&project_file).map_err(engine_error)?;
+        }
         let written: &[u8] = projected_raw
             .as_ref()
             .map(|raw| raw.as_bytes())

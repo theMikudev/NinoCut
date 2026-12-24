@@ -15201,6 +15201,15 @@ fn list_checkpoints(directory: &Path) -> Result<CheckpointListing, ErrorInfo> {
     })
 }
 
+fn scene_hash_after_validation(scene: &Scene) -> Result<String, ErrorInfo> {
+    let bytes = serde_json::to_vec(scene).map_err(|error| {
+        scene_error(ninocut_scene::SceneError::Serialization {
+            message: error.to_string(),
+        })
+    })?;
+    Ok(ninocut_scene::ContentHash::of(&bytes).to_hex())
+}
+
 pub(crate) struct CheckpointSummaryListing {
     pub(crate) count: usize,
     pub(crate) total_count: usize,
@@ -15238,7 +15247,7 @@ pub(crate) fn summarize_checkpoints(
     let mut remaining_budget = MAX_CHECKPOINT_TOTAL_BYTES;
     let mut count = 0usize;
     let mut best_key: Option<(std::cmp::Reverse<u64>, String, String)> = None;
-    let mut best_path: Option<PathBuf> = None;
+    let mut best_document: Option<CheckpointDocument> = None;
     for path in paths {
         if count >= MAX_CHECKPOINT_FILES {
             truncated = true;
@@ -15274,13 +15283,14 @@ pub(crate) fn summarize_checkpoints(
         };
         if is_better {
             best_key = Some(key);
-            best_path = Some(path);
+            best_document = Some(document);
         }
     }
-    let latest = if let Some(path) = best_path {
-        let document = read_checkpoint(&path)?;
+    // Hash the retained latest scene without re-reading or re-validating it;
+    // every checkpoint was already validated once in the pass above.
+    let latest = if let Some(document) = best_document {
         let scene = document.snapshot.scene();
-        let scene_hash = scene.content_hash_hex().map_err(scene_error)?;
+        let scene_hash = scene_hash_after_validation(scene)?;
         Some(serde_json::json!({
             "id": document.id,
             "label": document.label,
@@ -17271,8 +17281,10 @@ fn print_plugins(plugins: &[InstalledPlugin]) {
 mod tests {
     use super::{
         daemon_spawn_arguments, decode_native_audio, read_cached_native_media_bytes,
-        write_output_atomically,
+        summarize_checkpoints, write_output_atomically, CheckpointDocument, CHECKPOINT_SCHEMA,
     };
+    use ninocut_core::Color;
+    use ninocut_scene::Scene;
     use std::path::Path;
 
     fn temp_root(label: &str) -> std::path::PathBuf {
@@ -17298,6 +17310,41 @@ mod tests {
         assert!(arguments.iter().all(|argument| argument != "--token"));
         assert!(arguments.iter().all(|argument| !argument.contains(token)));
         assert_eq!(super::daemon_mode::DAEMON_TOKEN_ENV, "NINOCUT_DAEMON_TOKEN");
+    }
+
+    #[test]
+    fn checkpoint_summary_selects_latest_without_changing_sort_or_caps() {
+        let root = temp_root("checkpoint-summary");
+        let write_doc = |id: &str, label: &str, created: u64, width: f32| {
+            let scene = Scene::new(width, 36.0, Color::BLACK).expect("scene");
+            let document = CheckpointDocument {
+                schema: CHECKPOINT_SCHEMA.to_string(),
+                id: id.to_string(),
+                label: label.to_string(),
+                created,
+                snapshot: scene.snapshot().expect("snapshot"),
+            };
+            let raw = serde_json::to_string_pretty(&document).expect("serialize checkpoint");
+            std::fs::write(root.join(format!("{id}.json")), raw).expect("write checkpoint");
+            (document, scene)
+        };
+        let (_old_doc, _old_scene) = write_doc("old", "Old", 10, 64.0);
+        let (_newer_b, _newer_b_scene) = write_doc("newer-b", "Newer B", 20, 80.0);
+        let (_newer_a, newer_a_scene) = write_doc("newer-a", "Newer A", 20, 96.0);
+
+        let summary = summarize_checkpoints(&root).expect("summarize checkpoints");
+        assert_eq!(summary.count, 3);
+        assert_eq!(summary.total_count, 3);
+        assert!(!summary.truncated);
+        let latest = summary.latest.expect("latest checkpoint");
+        assert_eq!(latest["id"], "newer-a");
+        assert_eq!(latest["label"], "Newer A");
+        assert_eq!(
+            latest["scene_hash"],
+            newer_a_scene.content_hash_hex().expect("scene hash")
+        );
+        assert_eq!(latest["nodes"], 0);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
