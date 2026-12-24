@@ -119,7 +119,7 @@ pub(crate) fn evaluate(
     if !name.eq_ignore_ascii_case("calc") {
         return Err(invalid(property, "expected calc()"));
     }
-    evaluate_list(inner, context, property, 0)
+    evaluate_list(inner, context, property, 1)
 }
 
 fn invalid(property: &str, detail: impl AsRef<str>) -> ValueError {
