@@ -404,7 +404,7 @@ fn codec_probe_handles_large_header_only_unknown_and_truncated_files() {
     assert_eq!(probed["info"]["height"], 2);
 
     let mut unknown = vec![0u8; 16 * 1024];
-    unknown[..10].copy_from_slice(b"not media!");
+    unknown[..21].copy_from_slice(b"not a media container");
     let unknown_path = root.join("unknown.bin");
     std::fs::write(&unknown_path, &unknown).unwrap();
     let probed = ok(&run(&session, &[

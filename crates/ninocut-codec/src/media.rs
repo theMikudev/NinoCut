@@ -773,7 +773,7 @@ mod tests {
     fn probe_media_path_rejects_large_unknown_and_skips_prefix_only_errors() {
         let root = probe_temp_root("unknown-large");
         let mut unknown = vec![0u8; 16 * 1024];
-        unknown[..23].copy_from_slice(b"not a media container!!");
+        unknown[..21].copy_from_slice(b"not a media container");
         let path = write_probe_file(&root, "unknown.bin", &unknown);
         let error = probe_media_path(&path).unwrap_err();
         assert_eq!(error.code(), "unsupported");

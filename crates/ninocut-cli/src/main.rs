@@ -17341,29 +17341,36 @@ mod tests {
 
         let mut cache: Option<Result<Vec<u8>, String>> = None;
         let first = read_cached_native_media_bytes(&mut cache, &path)
-            .clone()
+            .as_ref()
+            .map(|bytes| bytes.to_vec())
             .expect("first read");
         assert_eq!(first, bytes);
         std::fs::write(&path, b"changed").expect("overwrite WAV");
         let second = read_cached_native_media_bytes(&mut cache, &path)
-            .clone()
+            .as_ref()
+            .map(|bytes| bytes.to_vec())
             .expect("cached read");
         assert_eq!(second, bytes);
         std::fs::remove_file(&path).expect("remove WAV");
         let third = read_cached_native_media_bytes(&mut cache, &path)
-            .clone()
+            .as_ref()
+            .map(|bytes| bytes.to_vec())
             .expect("cached read after removal");
         assert_eq!(third, bytes);
 
         let missing = root.join("missing.wav");
         let mut missing_cache: Option<Result<Vec<u8>, String>> = None;
         let first_error = read_cached_native_media_bytes(&mut missing_cache, &missing)
-            .clone()
-            .expect_err("missing file");
+            .as_ref()
+            .err()
+            .expect("missing file")
+            .to_string();
         std::fs::write(&missing, &bytes).expect("create missing file");
         let second_error = read_cached_native_media_bytes(&mut missing_cache, &missing)
-            .clone()
-            .expect_err("cached missing file error");
+            .as_ref()
+            .err()
+            .expect("cached missing file error")
+            .to_string();
         assert_eq!(first_error, second_error);
         assert!(first_error.contains("missing.wav"));
         let _ = std::fs::remove_dir_all(root);
