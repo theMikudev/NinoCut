@@ -1290,10 +1290,7 @@ impl FollowState {
         let records = match &self.scope {
             SessionScope::One(id) => match session::load(id) {
                 Ok(record) => vec![record],
-                Err(error)
-                    if error.code == ErrorCode::NotFound
-                        || error.code == ErrorCode::InvalidState =>
-                {
+                Err(error) if error.code == ErrorCode::NotFound => {
                     return Ok(PollBatch {
                         specs: Vec::new(),
                         session_gone: true,

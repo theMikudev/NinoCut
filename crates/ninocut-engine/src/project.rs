@@ -189,6 +189,49 @@ impl Project {
         changed
     }
 
+    /// Drop forced HTML-state entries that no longer target a valid HTML
+    /// scene node or contain empty element/state keys. Valid entries for
+    /// unrelated nodes are preserved. Returns whether anything changed.
+    pub fn reconcile_html_states(&mut self) -> bool {
+        let mut changed = false;
+        let node_ids: Vec<NodeId> = self.html_states.keys().cloned().collect();
+        for node_id in node_ids {
+            let valid_node = self
+                .scene
+                .node(&node_id)
+                .is_some_and(|node| matches!(node.kind, NodeKind::Html { .. }));
+            if !valid_node {
+                self.html_states.remove(&node_id);
+                changed = true;
+                continue;
+            }
+            let needs_cleanup = self.html_states.get(&node_id).is_some_and(|forced| {
+                forced.is_empty()
+                    || forced
+                        .iter()
+                        .any(|(element, states)| element.trim().is_empty() || states.is_empty())
+            });
+            if needs_cleanup {
+                let mut cleaned = ForcedStates::new();
+                if let Some(forced) = self.html_states.get(&node_id) {
+                    for (element, states) in forced.iter() {
+                        if element.trim().is_empty() || states.is_empty() {
+                            continue;
+                        }
+                        cleaned.insert(element.to_string(), states.clone());
+                    }
+                }
+                if cleaned.is_empty() {
+                    self.html_states.remove(&node_id);
+                } else {
+                    self.html_states.insert(node_id, cleaned);
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub fn to_json_pretty(&self) -> EngineResult<String> {
         serde_json::to_string_pretty(self)
             .map_err(|error| EngineError::invalid(format!("serialize project: {error}")))
@@ -501,6 +544,82 @@ mod tests {
         assert!(project
             .force_html_state(&rect_id, "card", InteractionState::Focus)
             .is_err());
+    }
+
+    #[test]
+    fn reconcile_html_states_drops_stale_and_invalid_entries_only() {
+        use ninocut_core::{NodeId, Vec2};
+        use ninocut_html::{ForcedStates, InteractionState, StateSet};
+        use ninocut_scene::{Node, NodeKind};
+
+        let mut project = Project::new("Reconcile", 320.0, 180.0).unwrap();
+        let hero = NodeId::new("hero").unwrap();
+        let child = NodeId::new("hero-child").unwrap();
+        let alive = NodeId::new("alive").unwrap();
+        let shape = NodeId::new("shape").unwrap();
+        project
+            .scene
+            .add_node(Node::new(
+                hero.clone(),
+                NodeKind::html("<div id=\"root\"></div>", Vec2::new(320.0, 180.0)),
+            ))
+            .unwrap();
+        project
+            .scene
+            .add_node(Node::new(
+                child.clone(),
+                NodeKind::html("<div id=\"inside\"></div>", Vec2::new(10.0, 10.0)),
+            ))
+            .unwrap();
+        project
+            .scene
+            .reparent(&child, Some(&hero), None)
+            .unwrap();
+        project
+            .scene
+            .add_node(Node::new(
+                alive.clone(),
+                NodeKind::html("<div id=\"ok\"></div>", Vec2::new(20.0, 20.0)),
+            ))
+            .unwrap();
+        project
+            .scene
+            .add_node(Node::rect(shape.clone(), Vec2::new(4.0, 4.0)))
+            .unwrap();
+        assert!(project
+            .force_html_state(&hero, "root", InteractionState::Hover)
+            .unwrap());
+        assert!(project
+            .force_html_state(&child, "inside", InteractionState::Focus)
+            .unwrap());
+        assert!(project
+            .force_html_state(&alive, "ok", InteractionState::Active)
+            .unwrap());
+        let mut invalid_shape = ForcedStates::new();
+        invalid_shape.insert_state("x", InteractionState::Hover);
+        project.html_states.insert(shape, invalid_shape);
+
+        project.scene.remove_subtree(&hero).unwrap();
+        assert!(project.reconcile_html_states());
+        assert!(!project.reconcile_html_states());
+        project.validate().unwrap();
+        assert!(!project.html_states.contains_key(&hero));
+        assert!(!project.html_states.contains_key(&child));
+        assert!(!project.html_states.contains_key(&NodeId::new("shape").unwrap()));
+        let alive_states = project.html_states_for(&alive).expect("unrelated states kept");
+        assert!(alive_states
+            .get("ok")
+            .is_some_and(|states| states.contains(InteractionState::Active)));
+
+        let alive_states = project.html_states.get_mut(&alive).unwrap();
+        alive_states.insert("", StateSet::default());
+        alive_states.insert("empty_states", StateSet::default());
+        assert!(project.reconcile_html_states());
+        project.validate().unwrap();
+        let alive_states = project.html_states_for(&alive).unwrap();
+        assert!(alive_states.get("ok").is_some());
+        assert!(alive_states.get("").is_none());
+        assert!(alive_states.get("empty_states").is_none());
     }
 
     #[test]

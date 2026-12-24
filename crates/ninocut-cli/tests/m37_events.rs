@@ -576,6 +576,69 @@ fn session_state_updates_follow_and_session_gone_stops_cleanly() {
 }
 
 #[test]
+fn session_follow_invalid_state_errors_and_missing_session_stops_cleanly() {
+    let session = TestSession::new("events-session-state");
+    let endpoint = session.root.join("daemon-absent.json");
+    let created = json(&session.run_session(&["project", "create", "StateProj", "--json"]));
+    assert!(ok(&created)["project"].as_str().is_some());
+    let index_file = session.sessions.join(format!("{}.json", session.id));
+    let original_index = std::fs::read(&index_file).expect("read session index");
+
+    let mut command = session_command(&session, &endpoint);
+    command.args([
+        "events",
+        "--follow",
+        "--json",
+        "--session-id",
+        &session.id,
+        "--interval-ms",
+        "25",
+    ]);
+    let stream = FollowStream::spawn(command);
+    assert!(
+        stream.recv_line(Duration::from_millis(300)).is_none(),
+        "invalid-state follow baseline must be silent"
+    );
+    std::fs::write(&index_file, b"{broken").expect("corrupt session index");
+    let (status, events, stderr) = stream.finish(Duration::from_secs(10));
+    assert!(
+        !status.success(),
+        "invalid session state must exit nonzero: {status:?}"
+    );
+    assert!(events.is_empty(), "unexpected events: {events:?}");
+    assert!(
+        stderr.contains("invalid_state"),
+        "expected typed invalid_state stream error, got: {stderr}"
+    );
+    std::fs::write(&index_file, &original_index).expect("restore session index");
+
+    let mut command = session_command(&session, &endpoint);
+    command.args([
+        "events",
+        "--follow",
+        "--json",
+        "--session-id",
+        &session.id,
+        "--interval-ms",
+        "25",
+    ]);
+    let stream = FollowStream::spawn(command);
+    assert!(
+        stream.recv_line(Duration::from_millis(300)).is_none(),
+        "missing-session follow baseline must be silent"
+    );
+    std::fs::remove_file(&index_file).expect("remove session index");
+    let (status, events, stderr) = stream.finish(Duration::from_secs(10));
+    assert!(
+        status.success(),
+        "missing session follow must stop cleanly: {status:?} stderr={stderr}"
+    );
+    assert!(stderr.is_empty(), "unexpected stderr: {stderr}");
+    assert!(events.is_empty(), "unexpected events: {events:?}");
+    std::fs::write(&index_file, &original_index).expect("restore session index before cleanup");
+}
+
+#[test]
 fn inspect_warnings_from_saved_evidence_snapshot_bounded_and_deduped_follow() {
     let harness = Harness::new("events-evidence");
     let directory = harness.root.join("evidence");
