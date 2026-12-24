@@ -9,6 +9,15 @@ may contain breaking changes.
 
 ### Added
 
+- **DDS BC4 and KTX2 BC1/BC3/BC4/BC5 decode (M35, branch CI 51484550755):**
+  DDS decodes legacy `ATI1`/`BC4U` and DX10 `BC4_UNORM` single-channel blocks;
+  KTX2 decodes 2D single-face level-0 BC1_RGB/BC1_RGBA/BC3/BC4/BC5 UNORM/SRGB
+  blocks with spec DFD/block-size/alignment/level-index/payload validation and
+  partial-block cropping, reusing shared DDS block decoders. Probe reports
+  `video_pixel_format`/`image_compression`; signed/SNORM, BC6H/BC7/ETC/ASTC,
+  Basis/Zstd/ZLIB supercompression, cubemaps/arrays/3D/premultiplied and
+  block-compressed encoding remain typed unsupported. Docs/skills/tests updated.
+
 - **SGI RGB image codec (M35, branch CI 51474856492):** pure-Rust bounded
   `.sgi`/`.rgb`/`.bw`/`.rgba` decode for 512-byte BE header magic `0x01DA`,
   verbatim planar and RLE STARTTAB/LENGTHTAB rows, 8-bit bpc, 1–4 channels

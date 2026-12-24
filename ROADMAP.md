@@ -1531,7 +1531,17 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   capabilities, `.psd` assets; PSB/layers/ZIP compression/bitmap/indexed/
   Lab/duotone/multichannel unsupported, bounds 256 MiB/16,384 side/64 Mi px),
   JPEG XL (JXL), JPEG 2000 (JP2/J2K), AVIF/HEIF sequences and 10-bit/HDR
-  variants, DDS/KTX2 compressed supercompression (BC4-7/Basis/Zstd),
+  variants, **DDS BC4 + KTX2 compressed BC1/BC3/BC4/BC5 decode implemented**
+  (branch CI 51484550755; DDS legacy `ATI1`/`BC4U` + DX10 BC4_UNORM 8-byte
+  blocks -> `[r,0,0,255]`, signed BC4S/BC4_SNORM/BC5_SNORM typed unsupported;
+  KTX2 BC1_RGB/BC1_RGBA/BC3/BC4/BC5 UNORM/SRGB 2D single-face level-0 with
+  spec DFD models, 4x4x1 blocks, bytesPlane/typeSize/alignment/exact block
+  byte count/trailing validation, partial-block cropping, shared DDS block
+  decoder, SRGB raw bytes/straight alpha, probe video_pixel_format+
+  image_compression; encoder stays uncompressed RGBA8; BC6H/BC7/ETC/ASTC/
+  signed/SNORM/Basis/Zstd/ZLIB/other supercompression/cubemaps/arrays/3D/
+  premultiplied/mipmaps remain unsupported), remaining DDS/KTX2 compressed
+  formats (BC6H/BC7/Basis/Zstd),
   newly identified missing classic raster codecs (codec search 2026-12-23):
   **PCX implemented** (branch CI 51456305261; pure-Rust no deps, header
   versions 0/2/3/4/5, encoding 0 raw/1 strict per-plane-row byte-run RLE,
