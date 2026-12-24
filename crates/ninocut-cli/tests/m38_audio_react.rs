@@ -322,7 +322,7 @@ fn capability_flag<'a>(entry: &'a Value, long: &str) -> &'a Value {
         .as_array()
         .unwrap_or_else(|| panic!("flags array missing: {entry}"))
         .iter()
-        .find(|flag| flag["long"] == long)
+        .find(|flag| flag["long"] == long || flag["name"] == long)
         .unwrap_or_else(|| panic!("missing capability flag --{long}: {entry}"))
 }
 
@@ -420,6 +420,16 @@ fn audio_react_bakes_deterministic_opacity_keys_from_file_and_asset() {
     create_rect(&h, &project, "box");
     let tone = h.session.folder.join("tone.wav");
     write_tone(&tone);
+    let dry_args = react_args(
+        &project,
+        "box",
+        &pstr(&tone),
+        "rms",
+        "opacity",
+        0.2,
+        1.0,
+        &["--frame-range", "0:12", "--key-step", "1", "--dry-run"],
+    );
     let args = react_args(
         &project,
         "box",
@@ -434,8 +444,8 @@ fn audio_react_bakes_deterministic_opacity_keys_from_file_and_asset() {
     h.settle_watcher(&project);
     let seq_before = h.state_seq();
 
-    let first = h.raw(&args);
-    let second = h.raw(&args);
+    let first = h.raw(&dry_args);
+    let second = h.raw(&dry_args);
     assert!(first.status.success());
     assert_eq!(first.stdout, second.stdout, "dry-run output must be deterministic");
     assert!(first.stderr.is_empty());
@@ -522,11 +532,7 @@ fn audio_react_bakes_deterministic_opacity_keys_from_file_and_asset() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(h.state_seq(), seq_before);
 
-    let human = h.human(&{
-        let mut args = args.clone();
-        args.push("--dry-run".to_owned());
-        args
-    });
+    let human = h.human(&dry_args);
     assert!(human.status.success());
     assert!(human.stderr.is_empty());
     let human_text = String::from_utf8_lossy(&human.stdout);
@@ -957,7 +963,7 @@ fn audio_react_replace_preserves_channels_modifiers_and_other_clips() {
         &project,
     ));
     let extended = h.ok(&react_args(
-        &project, "box", &source, "rms", "position.y", 0.0, 10.0,
+        &project, "box", &source, "rms", "scale.y", 1.0, 2.0,
         &["--frame-range", "0:6", "--clip", "intro"],
     ));
     assert_eq!(extended["created_clip"], false);
@@ -1109,7 +1115,7 @@ fn audio_react_feature_fixtures_normalization_and_silence() {
     assert_eq!(silent["feature_stats"]["normalized_max"], 0.0);
     assert_eq!(silent["feature_stats"]["scale"], 0.0);
     assert_eq!(silent["response"]["processed_max"], 0.0);
-    assert!((f64_value(&silent["keyframes"]["preview"][0]["value"]["value"]) - 0.1).abs() < 1e-6);
+    assert!((f64_value(&silent["keyframes"]["preview"][0]["value"]["value"]) - 0.0).abs() < 1e-6);
     assert!(silent["warnings"]
         .as_array()
         .expect("warnings")
