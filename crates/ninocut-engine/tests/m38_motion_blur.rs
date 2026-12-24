@@ -6,7 +6,8 @@
 use ninocut_anim::{AnimValue, AnimationChannel, AnimationClip, ClipId, Keyframe, PropertyPath};
 use ninocut_core::{Color, FrameRate, NodeId, PrecompId, Rect, Time, Vec2, Vec3};
 use ninocut_engine::{
-    resolve_motion_blur, AssetMap, HtmlStates, MotionBlurOverride, RenderOptions, SceneRenderer,
+    resolve_motion_blur, AssetMap, HtmlFrameExportOptions, HtmlParity, HtmlStates,
+    MotionBlurOverride, RenderOptions, SceneRenderer,
 };
 use ninocut_render::{Backend, Frame};
 use ninocut_scene::{MotionBlurSettings, Node, NodeKind, PrecompDefinition, Scene};
@@ -490,6 +491,73 @@ fn static_scene_with_motion_blur_is_unaffected_on_cpu() {
         .expect("motion blur");
     let blurred = frame(&scene, 3, options(None));
     assert_eq!(blurred.pixels(), sharp.pixels());
+}
+
+#[test]
+fn html_frame_export_reports_motion_blur_warning_and_unsupported_parity() {
+    let renderer = SceneRenderer::new(Backend::Cpu).expect("cpu renderer");
+    let scene = moving_scene(Some(settings(true, 180.0, 4)));
+    let export = renderer
+        .export_html_frame(
+            &scene,
+            &AssetMap::new(),
+            &HtmlStates::new(),
+            &[],
+            HtmlFrameExportOptions::new(1, rate()),
+        )
+        .expect("export with motion blur");
+    assert!(
+        export.report.warnings.iter().any(|warning| {
+            warning.code == "motion_blur_html_export_unsupported"
+                && warning.message.contains("motion blur")
+        }),
+        "active scene motion blur must emit an honest warning: {:?}",
+        export.report.warnings
+    );
+    let mover = export
+        .report
+        .node_parity
+        .iter()
+        .find(|entry| entry.node == "mover")
+        .expect("mover parity");
+    assert_eq!(mover.parity, HtmlParity::Unsupported);
+    assert!(mover
+        .features
+        .iter()
+        .any(|feature| feature.feature == "motion_blur"
+            && feature.parity == HtmlParity::Unsupported));
+    assert!(export.html.contains("motion_blur_html_export_unsupported"));
+    assert!(export.html.contains("\"feature\":\"motion_blur\""));
+    assert_eq!(export.report.parity.unsupported, 1);
+
+    // Without active motion blur the same scene keeps its exact semantic rect
+    // parity and emits no motion blur warning.
+    let sharp_scene = moving_scene(None);
+    let sharp = renderer
+        .export_html_frame(
+            &sharp_scene,
+            &AssetMap::new(),
+            &HtmlStates::new(),
+            &[],
+            HtmlFrameExportOptions::new(1, rate()),
+        )
+        .expect("export without motion blur");
+    assert!(!sharp
+        .report
+        .warnings
+        .iter()
+        .any(|warning| warning.code == "motion_blur_html_export_unsupported"));
+    let sharp_mover = sharp
+        .report
+        .node_parity
+        .iter()
+        .find(|entry| entry.node == "mover")
+        .expect("sharp mover parity");
+    assert_eq!(sharp_mover.parity, HtmlParity::Exact);
+    assert!(sharp_mover
+        .features
+        .iter()
+        .all(|feature| feature.feature != "motion_blur"));
 }
 
 #[test]

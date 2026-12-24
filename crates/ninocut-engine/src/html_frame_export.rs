@@ -38,7 +38,8 @@ use crate::html_export::{css_color, escape_html, number, px};
 use crate::html_frame_timeline::{transition_kind_name, HtmlTimelineMetadata};
 use crate::render::{
     apply_animation_sample, fitted_bounds, local_affine_for_node, local_affine_for_parts,
-    lock_text, measure_scene_text, RenderOptions, RenderWarning, SceneRenderer, TextNodeMetrics,
+    lock_text, measure_scene_text, resolve_motion_blur, RenderOptions, RenderWarning, SceneRenderer,
+    TextNodeMetrics,
 };
 use crate::timeline::{TimelineOverlay, TimelineOverlayTransition};
 use crate::{EngineError, EngineResult};
@@ -206,6 +207,7 @@ struct BakedScope<'a> {
     carrier: &'a NodeId,
     block_ids: &'a [String],
     tile: &'a Tile,
+    backdrop_baked: bool,
 }
 
 struct FrameExporter<'a> {
@@ -227,6 +229,8 @@ struct FrameExporter<'a> {
     counts: HtmlParityCounts,
     timeline: Option<&'a HtmlTimelineMetadata>,
     plugins: Option<&'a dyn PluginEffectHost>,
+    motion_blur_active: bool,
+    root_backdrop_baked: bool,
 }
 
 pub(crate) fn export_html_frame_with_timeline(
@@ -255,6 +259,8 @@ pub(crate) fn export_html_frame_with_timeline(
     if !(scene.width() > 0.0) || !(scene.height() > 0.0) {
         return Err(EngineError::invalid("scene size must be positive"));
     }
+    let motion_blur = resolve_motion_blur(scene, None)?;
+    let motion_blur_active = motion_blur.is_active();
 
     let reference = renderer.render_with_overlays_and_states_with_plugins(
         scene,
@@ -281,6 +287,18 @@ pub(crate) fn export_html_frame_with_timeline(
     };
     let scene_hash = scene.content_hash_hex()?;
 
+    let mut warnings = reference.warnings;
+    if motion_blur_active {
+        warnings.push(RenderWarning {
+            node: None,
+            code: "motion_blur_html_export_unsupported".to_owned(),
+            message: format!(
+                "scene motion blur is active ({} sample(s), shutter angle {} degrees), but current-frame HTML export does not apply temporal subframe accumulation to semantic DOM or per-node/scope raster tiles; exported elements reflect the unblurred frame-center state and per-node parity marks motion_blur unsupported. Render raster output with the same backend for pixel-accurate motion blur.",
+                motion_blur.samples, motion_blur.shutter_angle_degrees
+            ),
+        });
+    }
+
     let mut exporter = FrameExporter {
         renderer,
         scene,
@@ -292,7 +310,7 @@ pub(crate) fn export_html_frame_with_timeline(
         width,
         height,
         samples,
-        warnings: reference.warnings,
+        warnings,
         body: String::new(),
         paint_index: 0,
         overlays: overlays.len(),
@@ -300,6 +318,8 @@ pub(crate) fn export_html_frame_with_timeline(
         counts: HtmlParityCounts::default(),
         timeline,
         plugins,
+        motion_blur_active,
+        root_backdrop_baked: false,
     };
 
     let mut ancestors = Vec::new();
@@ -342,17 +362,23 @@ pub(crate) fn export_html_frame_with_timeline(
         "limitations": [
             "Browser rendering is not verified byte-identical to NinoCut raster output.",
             "Per-node raster fallback tiles cover only that node; adjustment layers rasterize their affected lower-sibling block into a shared scope tile (possibly covering the full affected bounds), trading DOM editability for pixel fidelity in that block. Browser compositing of semi-transparent tiles in sRGB can differ from NinoCut linear-light compositing.",
-            "Non-normal blend modes on per-node raster fallback tiles use CSS mix-blend-mode as an approximation; adjustment scope tiles bake internal blends in NinoCut and composite normally.",
+            "Non-normal blend modes on per-node raster fallback tiles use CSS mix-blend-mode as an approximation; adjustment scope tiles bake internal blends in NinoCut and composite normally. When a root-level scope contains a non-normal blend, the scope tile includes the scene background as the actual renderer backdrop and the root container background is emitted transparent to avoid double compositing; nested groups keep isolated transparent backdrops like the rasterizer.",
             "Path nodes use semantic SVG and are approximate; masks, native gradients on non-path shapes, new effects, and non-normal blends use per-node NinoCut tiles.",
-            "HTML node text, gradients, shadows, and opacity use browser primitives and may differ from NinoCut paint."
+            "HTML node text, gradients, shadows, and opacity use browser primitives and may differ from NinoCut paint.",
+            "Active scene motion blur is not applied in exported semantic DOM or per-node/scope raster tiles; exported elements reflect the frame-center state, report warning code motion_blur_html_export_unsupported on the frame report, and every rendered scene node carries motion_blur unsupported parity."
         ]
     });
     let doc_comment = json_in_comment(&doc_meta)?;
+    let root_background = if exporter.root_backdrop_baked {
+        "transparent".to_owned()
+    } else {
+        css_color(scene.background())
+    };
     let root_style = format!(
         "position:relative;width:{}px;height:{}px;overflow:hidden;isolation:isolate;background-color:{};",
         width,
         height,
-        css_color(scene.background())
+        root_background
     );
     let mut html = String::with_capacity(body.len() + 1024);
     html.push_str("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n");
@@ -420,11 +446,13 @@ impl FrameExporter<'_> {
         ancestors: &mut Vec<Ancestor>,
         path: &mut Vec<String>,
     ) -> EngineResult<()> {
-        if let Some(block_end) =
+        if let Some((block_end, needs_backdrop)) =
             self.adjustment_scope_block_end(ids, parent_affine, parent_opacity, parent_visible)?
         {
             let block_ids = &ids[..=block_end];
-            if let Some(tile) = self.render_scope_tile(block_ids, ancestors)? {
+            let backdrop_baked =
+                needs_backdrop && ancestors.is_empty() && self.scene.background().a > 0.0;
+            if let Some(tile) = self.render_scope_tile(block_ids, ancestors, backdrop_baked)? {
                 let carrier = ids[block_end].clone();
                 let scope_ids: Vec<String> = block_ids
                     .iter()
@@ -434,6 +462,7 @@ impl FrameExporter<'_> {
                     carrier: &carrier,
                     block_ids: &scope_ids,
                     tile: &tile,
+                    backdrop_baked,
                 };
                 for (index, id) in block_ids.iter().enumerate() {
                     self.write_baked_node(
@@ -472,9 +501,10 @@ impl FrameExporter<'_> {
         parent_affine: Affine,
         parent_opacity: f32,
         parent_visible: bool,
-    ) -> EngineResult<Option<usize>> {
+    ) -> EngineResult<Option<(usize, bool)>> {
         let mut seen_lower_paint = false;
         let mut last_effective = None;
+        let mut non_normal_blend = vec![false; ids.len()];
         for (index, id) in ids.iter().enumerate() {
             let Some(node) = self.scene.node(id) else {
                 continue;
@@ -494,20 +524,31 @@ impl FrameExporter<'_> {
             if eval.node.adjustment {
                 if seen_lower_paint {
                     last_effective = Some(index);
+                    non_normal_blend[index] = eval.node.blend_mode != BlendMode::Normal;
                 }
             } else {
                 seen_lower_paint = true;
+                non_normal_blend[index] = eval.node.blend_mode != BlendMode::Normal;
             }
         }
-        Ok(last_effective)
+        Ok(last_effective.map(|end| {
+            let needs_backdrop = non_normal_blend[..=end].iter().any(|flag| *flag);
+            (end, needs_backdrop)
+        }))
     }
 
     fn render_scope_tile(
         &mut self,
         block_ids: &[NodeId],
         ancestors: &[Ancestor],
+        bake_backdrop: bool,
     ) -> EngineResult<Option<Tile>> {
-        let mut temp = Scene::new(self.scene.width(), self.scene.height(), Color::TRANSPARENT)?;
+        let background = if bake_backdrop {
+            self.scene.background()
+        } else {
+            Color::TRANSPARENT
+        };
+        let mut temp = Scene::new(self.scene.width(), self.scene.height(), background)?;
         let precomps = self
             .scene
             .precomps()
@@ -546,7 +587,11 @@ impl FrameExporter<'_> {
             self.plugins,
         )?;
         self.merge_warnings(rendered.warnings);
-        encode_tile(&rendered.frame)
+        let tile = encode_tile(&rendered.frame)?;
+        if tile.is_some() && bake_backdrop {
+            self.root_backdrop_baked = true;
+        }
+        Ok(tile)
     }
 
     fn copy_subtree_from_scene(
@@ -624,8 +669,12 @@ impl FrameExporter<'_> {
             representation = "raster_fallback";
             add_effect_features(&mut parity, &eval.node, &eval);
             add_mask_features(&mut parity, &eval, ancestors);
-            let detail = if emit_scope_tile {
+            let detail = if emit_scope_tile && scope.backdrop_baked {
+                "adjustment layer wraps lower siblings in its composition scope and is baked by NinoCut into the shared scope PNG tile carried by this node together with the scene background as its actual root backdrop; native/plugin effects, masks, own opacity, and blend are included and this wrapper is metadata-only"
+            } else if emit_scope_tile {
                 "adjustment layer wraps lower siblings in its composition scope and is baked by NinoCut into the shared scope PNG tile carried by this node; native/plugin effects, masks, own opacity, and blend are included and this wrapper is metadata-only"
+            } else if scope.backdrop_baked {
+                "adjustment layer is baked by NinoCut into the shared adjustment-scope PNG tile for this sibling block, which includes the scene background as the root backdrop; native/plugin effects, masks, own opacity, and blend are included and this wrapper is metadata-only"
             } else {
                 "adjustment layer is baked by NinoCut into the shared adjustment-scope PNG tile for this sibling block; native/plugin effects, masks, own opacity, and blend are included and this wrapper is metadata-only"
             };
@@ -640,6 +689,7 @@ impl FrameExporter<'_> {
                 "carrier": emit_scope_tile,
                 "scope_carrier": scope.carrier.as_str(),
                 "block_nodes": scope.block_ids,
+                "backdrop_baked": scope.backdrop_baked,
             });
             if emit_scope_tile {
                 adjustment_raster["tile"] = json!({
@@ -671,6 +721,9 @@ impl FrameExporter<'_> {
             }
         }
 
+        if eval.rendered {
+            self.add_motion_blur_feature(&mut parity);
+        }
         self.open_node_element(
             &node,
             &eval,
@@ -1649,6 +1702,9 @@ impl FrameExporter<'_> {
             }
         }
 
+        if eval.rendered {
+            self.add_motion_blur_feature(&mut parity);
+        }
         self.open_node_element(
             &node,
             &eval,
@@ -2017,6 +2073,18 @@ fn transition_json(transition: &TimelineOverlayTransition) -> Value {
 }
 
 impl FrameExporter<'_> {
+    fn add_motion_blur_feature(&self, parity: &mut Vec<HtmlFeatureParity>) {
+        if !self.motion_blur_active {
+            return;
+        }
+        add_feature(
+            parity,
+            "motion_blur",
+            HtmlParity::Unsupported,
+            "scene motion blur is active in the raster reference render, but this HTML element is exported from the frame-center state without temporal subframe accumulation; exported output does not reproduce motion-blurred raster pixels",
+        );
+    }
+
     fn warnings_for(&self, id: &NodeId) -> Vec<Value> {
         self.warnings
             .iter()
@@ -2296,14 +2364,20 @@ fn baked_missing_feature(
 
 fn scope_tile_markup(scope: &BakedScope<'_>) -> String {
     let mut markup = String::new();
+    let backdrop = if scope.backdrop_baked {
+        " data-backdrop-baked=\"true\""
+    } else {
+        ""
+    };
     let _ = write!(
         markup,
-        "<img data-part=\"raster\" data-raster-source=\"ninocut\" data-adjustment-scope=\"true\" data-scope-carrier=\"{}\" data-baked-nodes=\"{}\" data-node-ref=\"{}\" data-tile-width=\"{}\" data-tile-height=\"{}\" alt=\"\" src=\"{}\" width=\"{}\" height=\"{}\" style=\"position:absolute;left:{};top:{};width:{}px;height:{}px;display:block;\">",
+        "<img data-part=\"raster\" data-raster-source=\"ninocut\" data-adjustment-scope=\"true\" data-scope-carrier=\"{}\" data-baked-nodes=\"{}\" data-node-ref=\"{}\" data-tile-width=\"{}\" data-tile-height=\"{}\"{} alt=\"\" src=\"{}\" width=\"{}\" height=\"{}\" style=\"position:absolute;left:{};top:{};width:{}px;height:{}px;display:block;\">",
         escape_html(scope.carrier.as_str()),
         escape_html(&scope.block_ids.join(",")),
         escape_html(scope.carrier.as_str()),
         scope.tile.width,
         scope.tile.height,
+        backdrop,
         scope.tile.data_uri,
         scope.tile.width,
         scope.tile.height,

@@ -244,6 +244,19 @@ struct ContrastCase {
     composited: [f64; 3],
 }
 
+enum ContrastOutcome {
+    Case(ContrastCase),
+    NotEvaluated(String),
+    Skipped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextHoldState {
+    Hidden,
+    VisibleFrom(u64),
+    VisibleBeforeRange,
+}
+
 enum BackgroundState {
     Scene,
     Covered(Color),
@@ -463,7 +476,7 @@ fn composite_rgb(foreground: Color, background: Color, alpha: f64) -> [f64; 3] {
     ]
 }
 
-fn contrast_for_text(
+fn contrast_case_for_text(
     scene: &Scene,
     order: &[NodeId],
     evaluated: &BTreeMap<NodeId, EvaluatedNode>,
@@ -575,10 +588,16 @@ fn contrast_for_text(
         if intersection(other_bounds, text_bounds).is_none() {
             continue;
         }
-        let covers = inside_rect(text_bounds, other_bounds);
-        match solid_background_color(&other_evaluated.node, other_evaluated.effective_opacity) {
-            Some(color) if covers => background_state = BackgroundState::Covered(color),
-            _ => background_state = BackgroundState::Complex,
+        match solid_background_cover(
+            scene,
+            evaluated,
+            other_id,
+            other_evaluated,
+            text_bounds,
+            other_bounds,
+        ) {
+            Some(color) => background_state = BackgroundState::Covered(color),
+            None => background_state = BackgroundState::Complex,
         }
     }
     let background = match background_state {
@@ -613,6 +632,196 @@ fn contrast_for_text(
         background,
         composited,
     })
+}
+
+fn contrast_for_text(
+    scene: &Scene,
+    order: &[NodeId],
+    evaluated: &BTreeMap<NodeId, EvaluatedNode>,
+    metas: &BTreeMap<NodeId, NodeMeta>,
+    bounds_map: &BTreeMap<NodeId, NodeBounds>,
+    text_id: &NodeId,
+) -> ContrastOutcome {
+    if let Some(adjustment) = adjustment_affecting_text(scene, evaluated, text_id) {
+        return ContrastOutcome::NotEvaluated(format!(
+            "adjustment layer '{adjustment}' can alter the text or its backdrop within the composition scope; adjustment effects and blends are not modeled by the analytic contrast heuristic"
+        ));
+    }
+    match contrast_case_for_text(scene, order, evaluated, metas, bounds_map, text_id) {
+        Some(case) => ContrastOutcome::Case(case),
+        None => ContrastOutcome::Skipped,
+    }
+}
+
+fn adjustment_affecting_text(
+    scene: &Scene,
+    evaluated: &BTreeMap<NodeId, EvaluatedNode>,
+    text_id: &NodeId,
+) -> Option<String> {
+    let mut scope_parent = scene.node(text_id)?.parent.clone();
+    let mut guard = 0usize;
+    loop {
+        guard += 1;
+        if guard > 4096 {
+            return None;
+        }
+        let siblings: &[NodeId] = match &scope_parent {
+            Some(parent) => scene.children(parent).unwrap_or(&[]),
+            None => scene.roots(),
+        };
+        let mut earlier_rendered = false;
+        for sibling_id in siblings {
+            let Some(sibling) = evaluated.get(sibling_id) else {
+                continue;
+            };
+            let rendered = sibling.effective_visible;
+            if sibling.node.adjustment {
+                if rendered && earlier_rendered {
+                    return Some(sibling_id.as_str().to_owned());
+                }
+            } else if rendered {
+                earlier_rendered = true;
+            }
+        }
+        scope_parent = match &scope_parent {
+            Some(parent) => scene.node(parent).and_then(|node| node.parent.clone()),
+            None => break,
+        };
+    }
+    None
+}
+
+fn solid_background_cover(
+    scene: &Scene,
+    evaluated: &BTreeMap<NodeId, EvaluatedNode>,
+    background_id: &NodeId,
+    background: &EvaluatedNode,
+    text_bounds: Rect,
+    shape_bounds: Rect,
+) -> Option<Color> {
+    let color = solid_background_color(&background.node, background.effective_opacity)?;
+    if !node_chain_axis_aligned(scene, evaluated, background_id) {
+        return None;
+    }
+    match &background.node.kind {
+        NodeKind::Rect { corner_radii, .. } => {
+            let radii = [
+                corner_radii.top_left,
+                corner_radii.top_right,
+                corner_radii.bottom_right,
+                corner_radii.bottom_left,
+            ];
+            if radii.iter().any(|radius| !radius.is_finite() || *radius < 0.0) {
+                return None;
+            }
+            let radius = radii.into_iter().fold(f32::INFINITY, f32::min);
+            if radius <= 0.0 {
+                inside_rect(text_bounds, shape_bounds).then_some(color)
+            } else if text_rect_inside_rounded_rect(text_bounds, shape_bounds, radius) {
+                Some(color)
+            } else {
+                None
+            }
+        }
+        NodeKind::Ellipse { .. } => {
+            text_rect_inside_ellipse(text_bounds, shape_bounds).then_some(color)
+        }
+        _ => None,
+    }
+}
+
+fn node_chain_axis_aligned(
+    scene: &Scene,
+    evaluated: &BTreeMap<NodeId, EvaluatedNode>,
+    id: &NodeId,
+) -> bool {
+    let mut current = Some(id.clone());
+    let mut guard = 0usize;
+    while let Some(current_id) = current {
+        guard += 1;
+        if guard > 4096 {
+            return false;
+        }
+        let Some(evaluated_node) = evaluated.get(&current_id) else {
+            return false;
+        };
+        let transform = evaluated_node.node.transform;
+        if !transform.position.x.is_finite()
+            || !transform.position.y.is_finite()
+            || !transform.scale.x.is_finite()
+            || !transform.scale.y.is_finite()
+            || transform.scale.x <= 0.0
+            || transform.scale.y <= 0.0
+            || !transform.rotation.x.is_finite()
+            || !transform.rotation.y.is_finite()
+            || !transform.rotation.z.is_finite()
+            || transform.rotation.x.abs() > 1.0e-4
+            || transform.rotation.y.abs() > 1.0e-4
+            || transform.rotation.z.abs() > 1.0e-4
+        {
+            return false;
+        }
+        current = scene
+            .node(&current_id)
+            .and_then(|node| node.parent.clone());
+    }
+    true
+}
+
+fn text_rect_corners(rect: Rect) -> [(f32, f32); 4] {
+    [
+        (rect.left(), rect.top()),
+        (rect.right(), rect.top()),
+        (rect.right(), rect.bottom()),
+        (rect.left(), rect.bottom()),
+    ]
+}
+
+fn point_in_ellipse(bounds: Rect, x: f32, y: f32) -> bool {
+    let rx = bounds.width * 0.5;
+    let ry = bounds.height * 0.5;
+    if !(rx > 0.0) || !(ry > 0.0) {
+        return false;
+    }
+    let nx = (x - (bounds.x + rx)) / rx;
+    let ny = (y - (bounds.y + ry)) / ry;
+    nx * nx + ny * ny <= 1.0 - 1.0e-4
+}
+
+fn point_in_rounded_rect(bounds: Rect, radius: f32, x: f32, y: f32) -> bool {
+    let half_width = bounds.width * 0.5;
+    let half_height = bounds.height * 0.5;
+    if !(half_width > 0.0) || !(half_height > 0.0) {
+        return false;
+    }
+    let radius = radius.clamp(0.0, half_width.min(half_height));
+    let center_x = bounds.x + half_width;
+    let center_y = bounds.y + half_height;
+    let qx = (x - center_x).abs() - (half_width - radius);
+    let qy = (y - center_y).abs() - (half_height - radius);
+    let outside_x = qx.max(0.0);
+    let outside_y = qy.max(0.0);
+    let distance =
+        (outside_x * outside_x + outside_y * outside_y).sqrt() + qx.max(qy).min(0.0) - radius;
+    distance <= -1.0e-4
+}
+
+fn text_rect_inside_ellipse(text_bounds: Rect, shape_bounds: Rect) -> bool {
+    if !rect_has_area(text_bounds) || !rect_has_area(shape_bounds) {
+        return false;
+    }
+    text_rect_corners(text_bounds)
+        .into_iter()
+        .all(|(x, y)| point_in_ellipse(shape_bounds, x, y))
+}
+
+fn text_rect_inside_rounded_rect(text_bounds: Rect, shape_bounds: Rect, radius: f32) -> bool {
+    if !rect_has_area(text_bounds) || !rect_has_area(shape_bounds) {
+        return false;
+    }
+    text_rect_corners(text_bounds)
+        .into_iter()
+        .all(|(x, y)| point_in_rounded_rect(shape_bounds, radius, x, y))
 }
 
 fn proxy_color(node: &Node) -> Option<Color> {
@@ -834,11 +1043,11 @@ fn heuristics() -> Heuristics {
         offscreen: "axis-aligned visible node bounds from frame-evaluated animated geometry and measured text metrics vs the scene frame; effect reach, strokes, masks, and glyph overhang beyond measured text bounds are not included",
         safe_area: "frame-relative 5% inset on each side, checked for effectively visible non-empty text nodes and nodes with a logo tag segment that intersect the frame",
         overlap: "geometrically intersecting clipped bounds of effectively visible painted leaf nodes; groups, adjustment layers, precomp nodes, HTML containers, ancestor-descendant pairs, and track-matte pairs are excluded; geometric only and may be intentional",
-        text_hold: "visible intervals measured from sampled frames where an effectively visible non-empty text node intersects the frame; only intervals closed by an observed invisible sample inside the range are reported, so holds still open at the range end and transitions between samples are not reported; estimated duration is first_invisible_sample_frame - first_visible_sample_frame",
+        text_hold: "visible intervals measured from sampled frames where an effectively visible non-empty text node intersects the frame; intervals that started before the checked range are detected with a pre-range visibility probe and skipped as open-start, and only intervals both started inside the range and closed by an observed invisible sample inside the range are reported; holds still open at the range end and transitions between samples are not reported; estimated duration is first_invisible_sample_frame - first_visible_sample_frame",
         crowd: "count of distinct effectively visible painted leaf elements intersecting the frame whose sampled local transform changes or whose world bounds change by more than 0.5 px between two consecutive sampled frames; reported when strictly greater than crowd_threshold; inherited ancestor motion counts each visible leaf, while opacity/color-only changes and containers do not count",
         judder: "conservative translation acceleration heuristic on the world-bounds center of effectively visible painted leaves across three consecutive sampled frames; reports acceleration magnitude >= 2000 px/s^2; rotation/scale/opacity discontinuities, optical judder, frame-rate pulldown, and sub-sample motion are not modeled",
         flash: "analytic full-frame linear RGB/luminance proxy composited from the scene background plus solid-color painted node bounds area, effective opacity, and color in paint order; reports transient reversals with >= 0.35 max(luminance, channel) change between adjacent samples and direction reversal; not pixel-accurate; gradients, images, video, HTML, meshes, text glyph coverage, masks, and effects are not included",
-        contrast: "analytic WCAG relative-luminance contrast ratio for clear solid-color text over an opaque solid scene background or an opaque solid-color rect/ellipse that fully covers the text with no later overlapping paint and no masks, effects, plugin effects, or non-normal blends; reports ratios below 3.0; gradients, images, video, HTML, meshes, partial or translucent backgrounds, masks, effects, and blends are not evaluated",
+        contrast: "analytic WCAG relative-luminance contrast ratio for clear solid-color text over an opaque solid scene background or an opaque solid-color rect/ellipse/rounded rect that actually covers the text with no later overlapping paint and no masks, effects, plugin effects, or non-normal blends; reports ratios below 3.0; ellipse and rounded-rect containment checks real geometry and conservatively skips rotated/uncertain shapes; adjustment layers that can affect the text or its backdrop in any composition scope skip the confident check and emit info issue low_contrast_not_evaluated; gradients, images, video, HTML, meshes, partial or translucent backgrounds, masks, effects, and blends are not evaluated",
         pin_validation: "not applicable: NinoCut has no corner-pin/perspective warp node, effect, or model, so no pin validation is performed and no fake pin issues are emitted",
         sampling: "deterministic sampled frames in START:END (end exclusive) at step; the default step is the smallest step that samples at most 300 frames; an explicit step that would exceed 300 samples fails invalid_argument; issues aggregate only the sampled frames",
         bounds: "axis-aligned scene-pixel bounds from SceneRenderer::evaluate_scene_at_frame (animation-sampled geometry and measured text layout); no pixels are rendered, no thumbnails are produced, and no files are written",
@@ -981,11 +1190,44 @@ pub fn qa(
         .collect();
 
     let mut accumulators: BTreeMap<AggKey, Accumulator> = BTreeMap::new();
-    let mut text_runs: BTreeMap<NodeId, Option<u64>> = BTreeMap::new();
+    let mut text_runs: BTreeMap<NodeId, TextHoldState> = BTreeMap::new();
     let mut crowd_previous: Option<(u64, BTreeMap<NodeId, CrowdSample>)> = None;
     let mut judder_history: BTreeMap<NodeId, VecDeque<MotionSample>> = BTreeMap::new();
     let mut flash_previous_two: Option<ColorSample> = None;
     let mut flash_previous_one: Option<ColorSample> = None;
+    if range_start > 0 {
+        let probe_frame = range_start - 1;
+        let probe_evaluated = renderer
+            .evaluate_scene_at_frame(scene, Some((probe_frame, project.fps)))
+            .map_err(qa_engine_error)?;
+        let probe_bounds: BTreeMap<NodeId, NodeBounds> = order
+            .iter()
+            .filter_map(|id| {
+                probe_evaluated
+                    .get(id)
+                    .map(|node| (id.clone(), node_bounds(node, frame_rect)))
+            })
+            .collect();
+        for id in &order {
+            let Some(meta) = metas.get(id) else {
+                continue;
+            };
+            if !meta.is_text || meta.empty_text {
+                continue;
+            }
+            let Some(evaluated_node) = probe_evaluated.get(id) else {
+                continue;
+            };
+            let visible = evaluated_node.effective_visible
+                && probe_bounds
+                    .get(id)
+                    .and_then(|bounds| bounds.clipped_bounds)
+                    .is_some();
+            if visible {
+                text_runs.insert(id.clone(), TextHoldState::VisibleBeforeRange);
+            }
+        }
+    }
 
     for &frame in &frames {
         let evaluated = renderer
@@ -1098,53 +1340,59 @@ pub fn qa(
                 let visible = !meta.empty_text
                     && evaluated_node.effective_visible
                     && bounds.clipped_bounds.is_some();
-                let state = text_runs.entry(id.clone()).or_insert(None);
+                let state = text_runs
+                    .entry(id.clone())
+                    .or_insert(TextHoldState::Hidden);
                 if visible {
-                    if state.is_none() {
-                        *state = Some(frame);
+                    if *state == TextHoldState::Hidden {
+                        *state = TextHoldState::VisibleFrom(frame);
                     }
-                } else if let Some(start_frame) = state.take() {
-                    if start_frame < frame {
-                        let duration = frame - start_frame;
-                        if duration < min_text_hold_frames {
-                            let details = json!({
-                                "estimated_duration_frames": duration,
-                                "min_estimated_duration_frames": duration,
-                                "min_text_hold_frames": min_text_hold_frames,
-                                "first_visible_frame": start_frame,
-                                "first_invisible_sample_frame": frame,
-                                "last_invisible_sample_frame": frame,
-                                "short_intervals": 1,
-                            });
-                            let accumulator = record_event(
-                                &mut accumulators,
-                                "text_hold",
-                                Severity::Warning,
-                                Some(id_text.clone()),
-                                &single,
-                                &single,
-                                start_frame,
-                                frame,
-                                details,
-                            );
-                            let existing_min = accumulator
-                                .details
-                                .get("min_estimated_duration_frames")
-                                .and_then(Value::as_u64)
-                                .unwrap_or(duration);
-                            if duration < existing_min {
-                                accumulator.details["min_estimated_duration_frames"] =
-                                    json!(duration);
-                                accumulator.details["estimated_duration_frames"] =
-                                    json!(duration);
-                                accumulator.details["first_visible_frame"] =
-                                    json!(start_frame);
-                                accumulator.details["first_invisible_sample_frame"] =
+                } else {
+                    let previous = std::mem::replace(state, TextHoldState::Hidden);
+                    if let TextHoldState::VisibleFrom(start_frame) = previous {
+                        if start_frame < frame {
+                            let duration = frame - start_frame;
+                            if duration < min_text_hold_frames {
+                                let details = json!({
+                                    "estimated_duration_frames": duration,
+                                    "min_estimated_duration_frames": duration,
+                                    "min_text_hold_frames": min_text_hold_frames,
+                                    "first_visible_frame": start_frame,
+                                    "first_invisible_sample_frame": frame,
+                                    "last_invisible_sample_frame": frame,
+                                    "short_intervals": 1,
+                                });
+                                let accumulator = record_event(
+                                    &mut accumulators,
+                                    "text_hold",
+                                    Severity::Warning,
+                                    Some(id_text.clone()),
+                                    &single,
+                                    &single,
+                                    start_frame,
+                                    frame,
+                                    details,
+                                );
+                                let existing_min = accumulator
+                                    .details
+                                    .get("min_estimated_duration_frames")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(duration);
+                                if duration < existing_min {
+                                    accumulator.details["min_estimated_duration_frames"] =
+                                        json!(duration);
+                                    accumulator.details["estimated_duration_frames"] =
+                                        json!(duration);
+                                    accumulator.details["first_visible_frame"] =
+                                        json!(start_frame);
+                                    accumulator.details["first_invisible_sample_frame"] =
+                                        json!(frame);
+                                }
+                                accumulator.details["last_invisible_sample_frame"] =
                                     json!(frame);
+                                accumulator.details["short_intervals"] =
+                                    json!(accumulator.occurrences);
                             }
-                            accumulator.details["last_invisible_sample_frame"] = json!(frame);
-                            accumulator.details["short_intervals"] =
-                                json!(accumulator.occurrences);
                         }
                     }
                 }
@@ -1155,7 +1403,7 @@ pub fn qa(
                 && evaluated_node.effective_visible
                 && bounds.clipped_bounds.is_some()
             {
-                if let Some(case) = contrast_for_text(
+                match contrast_for_text(
                     scene,
                     &order,
                     &evaluated,
@@ -1163,24 +1411,64 @@ pub fn qa(
                     &bounds_map,
                     id,
                 ) {
-                    if case.ratio < CONTRAST_MIN_RATIO {
+                    ContrastOutcome::Case(case) => {
+                        if case.ratio < CONTRAST_MIN_RATIO {
+                            let details = json!({
+                                "contrast_ratio": clean_f64(case.ratio),
+                                "min_contrast_ratio": clean_f64(case.ratio),
+                                "threshold": CONTRAST_MIN_RATIO,
+                                "foreground": color_json(case.foreground),
+                                "background": color_json(case.background),
+                                "composited_foreground_rgb": [
+                                    clean_f64(case.composited[0]),
+                                    clean_f64(case.composited[1]),
+                                    clean_f64(case.composited[2]),
+                                ],
+                                "last_sampled_frame": frame,
+                            });
+                            let accumulator = record_event(
+                                &mut accumulators,
+                                "low_contrast",
+                                Severity::Warning,
+                                Some(id_text.clone()),
+                                &single,
+                                &single,
+                                frame,
+                                frame.saturating_add(1),
+                                details,
+                            );
+                            let existing_min = accumulator
+                                .details
+                                .get("min_contrast_ratio")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(case.ratio);
+                            if case.ratio < existing_min {
+                                accumulator.details["min_contrast_ratio"] =
+                                    json!(clean_f64(case.ratio));
+                                accumulator.details["contrast_ratio"] =
+                                    json!(clean_f64(case.ratio));
+                                accumulator.details["foreground"] =
+                                    color_json(case.foreground);
+                                accumulator.details["background"] =
+                                    color_json(case.background);
+                                accumulator.details["composited_foreground_rgb"] = json!([
+                                    clean_f64(case.composited[0]),
+                                    clean_f64(case.composited[1]),
+                                    clean_f64(case.composited[2]),
+                                ]);
+                            }
+                            accumulator.details["last_sampled_frame"] = json!(frame);
+                        }
+                    }
+                    ContrastOutcome::NotEvaluated(reason) => {
                         let details = json!({
-                            "contrast_ratio": clean_f64(case.ratio),
-                            "min_contrast_ratio": clean_f64(case.ratio),
-                            "threshold": CONTRAST_MIN_RATIO,
-                            "foreground": color_json(case.foreground),
-                            "background": color_json(case.background),
-                            "composited_foreground_rgb": [
-                                clean_f64(case.composited[0]),
-                                clean_f64(case.composited[1]),
-                                clean_f64(case.composited[2]),
-                            ],
+                            "reason": reason.clone(),
                             "last_sampled_frame": frame,
                         });
                         let accumulator = record_event(
                             &mut accumulators,
-                            "low_contrast",
-                            Severity::Warning,
+                            "low_contrast_not_evaluated",
+                            Severity::Info,
                             Some(id_text.clone()),
                             &single,
                             &single,
@@ -1188,28 +1476,10 @@ pub fn qa(
                             frame.saturating_add(1),
                             details,
                         );
-                        let existing_min = accumulator
-                            .details
-                            .get("min_contrast_ratio")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(case.ratio);
-                        if case.ratio < existing_min {
-                            accumulator.details["min_contrast_ratio"] =
-                                json!(clean_f64(case.ratio));
-                            accumulator.details["contrast_ratio"] =
-                                json!(clean_f64(case.ratio));
-                            accumulator.details["foreground"] =
-                                color_json(case.foreground);
-                            accumulator.details["background"] =
-                                color_json(case.background);
-                            accumulator.details["composited_foreground_rgb"] = json!([
-                                clean_f64(case.composited[0]),
-                                clean_f64(case.composited[1]),
-                                clean_f64(case.composited[2]),
-                            ]);
-                        }
+                        accumulator.details["reason"] = json!(reason);
                         accumulator.details["last_sampled_frame"] = json!(frame);
                     }
+                    ContrastOutcome::Skipped => {}
                 }
             }
         }
@@ -1737,6 +2007,24 @@ pub fn qa(
                     }),
                     format!(
                         "Raise the contrast of text node '{node_label}' (lighter text on dark backgrounds or darker text on light backgrounds) to at least {CONTRAST_MIN_RATIO}:1."
+                    ),
+                )
+            }
+            "low_contrast_not_evaluated" => {
+                let reason = details["reason"]
+                    .as_str()
+                    .unwrap_or("the heuristic could not confidently determine the text backdrop");
+                (
+                    format!(
+                        "text node '{node_label}' contrast was not evaluated during checked frames {}:{} because {reason}; no confident low_contrast or no-issue conclusion is emitted for this text",
+                        range.start, range.end
+                    ),
+                    json!({
+                        "action": "review_contrast_manually",
+                        "reason": reason,
+                    }),
+                    format!(
+                        "Review the contrast of text node '{node_label}' after baking or accounting for the adjustment/compositing effect, or render the frame and inspect it visually."
                     ),
                 )
             }

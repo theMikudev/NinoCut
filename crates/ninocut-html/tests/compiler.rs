@@ -1561,6 +1561,36 @@ fn white_space_layout_modes_preserve_collapse_wrap_and_expand_tabs() {
 }
 
 #[test]
+fn white_space_pre_wrap_wraps_overflowing_word_after_leading_spaces() {
+    let html = r#"
+        <div id="leading">    abc</div>
+        <div id="flex"><div id="item">    abc</div></div>
+    "#;
+    let css = r#"
+        body { margin: 0; font-size: 10px; line-height: 12px; }
+        #leading { width: 30px; white-space: pre-wrap; }
+        #flex { display: flex; width: 200px; }
+        #item { width: 30px; white-space: pre-wrap; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    let leading = text_run(&compilation, "leading");
+    assert_eq!(leading.lines.len(), 2);
+    assert_eq!(leading.lines[0].text, "    ");
+    assert_eq!(leading.lines[1].text, "abc");
+    approx(leading.lines[0].rect.width, 20.0);
+    approx(leading.lines[1].rect.width, 15.0);
+    approx(leading.lines[1].rect.y - leading.lines[0].rect.y, 16.0);
+    approx(layout_box(&compilation, "leading").content.height, 32.0);
+
+    let item = layout_box(&compilation, "item");
+    let item_run = text_run(&compilation, "item");
+    assert_eq!(item_run.lines.len(), 2);
+    assert_eq!(item_run.lines[0].text, "    ");
+    assert_eq!(item_run.lines[1].text, "abc");
+    approx(item.content.height, 24.0);
+}
+
+#[test]
 fn white_space_nested_spans_inherit_and_override_modes() {
     let html = r#"
         <div id="parent"><span id="child">aa   bb</span></div>

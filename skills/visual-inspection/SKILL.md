@@ -154,14 +154,17 @@ project duration, and aggregates detected frames into end-exclusive issue
 visible painted leaves (excludes groups/containers/precomps/ancestors/matte
 pairs; geometric only); `text_hold` for closed text visibility intervals
 shorter than `--min-text-hold-frames` (default 45; `fix.duration_frames`;
-open holds at range end are not reported); `crowd` when more than
+pre-range open-start intervals and open holds at range end are not reported); `crowd` when more than
 `--crowd-threshold` (default 8) visible painted leaves move between consecutive
 samples; `judder` for translation acceleration >= 2000 px/s^2 across three
 samples (conservative); `flash` from an analytic full-frame solid-color/bounds/
 opacity proxy (>=0.35 adjacent change with reversal; not pixel-accurate;
 gradients/images/video/HTML/meshes/glyphs/masks/effects excluded); and
-`low_contrast` for clear opaque solid text/background pairs with analytic WCAG
-ratio <3.0 (gradients/images/translucency/effects/blends skipped honestly).
+`low_contrast` for clear opaque solid text/background pairs with real
+ellipse/rounded-rect geometry containment and analytic WCAG
+ratio <3.0 (gradients/images/translucency/effects/blends skipped honestly);
+adjustment layers that can affect the text/backdrop emit info
+`low_contrast_not_evaluated` instead of a confident contrast result.
 `pin_validation` is listed as `not_applicable` (no corner-pin/perspective warp
 model exists). Issues include `code`, `severity`, `node`/`nodes`, `frame_range`,
 `message`, `fix`, `suggested_action`, and `details`; `summary` reports total/

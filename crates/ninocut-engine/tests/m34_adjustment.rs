@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 
-use ninocut_core::{Color, FrameRate, NodeId, PrecompId, Rect, Vec2, Vec3};
+use ninocut_core::{BlendMode, Color, FrameRate, NodeId, PrecompId, Rect, Vec2, Vec3};
 use ninocut_engine::{
     dirty_rect_for_nodes, node_world_bounds, scene_has_enabled_plugin_effects, scene_to_html,
     AssetMap, EngineError, HtmlFrameExportOptions, HtmlParity, HtmlStates, RenderOptions,
@@ -841,6 +841,90 @@ fn html_export_adjustment_inside_group_and_precomp_bakes_adjusted_pixels() {
         .warnings
         .iter()
         .all(|warning| warning.code != "adjustment_html_export_unsupported"));
+}
+
+#[test]
+fn html_export_root_multiply_adjustment_scope_bakes_backdrop_and_matches_renderer() {
+    let mut scene = Scene::new(16.0, 8.0, rgba(128, 128, 128, 255)).unwrap();
+    scene
+        .add_node(rect("lower", 0.0, 0.0, 8.0, 8.0, rgba(255, 0, 0, 255)))
+        .unwrap();
+    let mut grade = adjustment("grade");
+    grade.blend_mode = BlendMode::Multiply;
+    grade.effects.push(brightness_effect(0.5));
+    scene.add_node(grade).unwrap();
+
+    let export = export_cpu(&scene);
+    let reference = render_cpu(&scene);
+    let tile = data_uri_frame(&export.html, "grade");
+    assert_eq!((tile.width(), tile.height()), (16, 8));
+    assert_eq!(
+        tile.pixels(),
+        reference.frame.pixels(),
+        "root Multiply adjustment scope tile must include the scene backdrop and match the renderer"
+    );
+    assert!(
+        export.html.contains("data-backdrop-baked=\"true\""),
+        "scope tile markup must declare the baked backdrop"
+    );
+    assert!(
+        export.html.contains("background-color:transparent;"),
+        "root background must be transparent to avoid double compositing the baked scene backdrop"
+    );
+    assert!(export.html.contains("\"backdrop_baked\":true"));
+    let grade_parity = node_parity(&export, "grade");
+    assert_eq!(grade_parity.parity, HtmlParity::RasterFallback);
+    assert_eq!(
+        feature_parity(grade_parity, "adjustment"),
+        HtmlParity::RasterFallback
+    );
+    assert!(
+        grade_parity
+            .features
+            .iter()
+            .any(|feature| feature.feature == "adjustment"
+                && feature.detail.contains("scene background")),
+        "adjustment parity detail must document the baked backdrop: {:?}",
+        grade_parity.features
+    );
+
+    // Nested group scopes stay isolated over a transparent backdrop, matching
+    // the renderer's offscreen group isolation instead of multiplying the scene
+    // background twice.
+    let group_id = node_id("group");
+    let mut nested = Scene::new(32.0, 16.0, rgba(128, 128, 128, 255)).unwrap();
+    nested.add_node(Node::group(group_id.clone())).unwrap();
+    let mut lower = rect("lower", 0.0, 0.0, 16.0, 8.0, rgba(255, 0, 0, 255));
+    lower.parent = Some(group_id.clone());
+    nested.add_node(lower).unwrap();
+    let mut nested_grade = adjustment("grade");
+    nested_grade.parent = Some(group_id);
+    nested_grade.blend_mode = BlendMode::Multiply;
+    nested_grade.effects.push(brightness_effect(0.5));
+    nested.add_node(nested_grade).unwrap();
+    let nested_export = export_cpu(&nested);
+    let nested_reference = render_cpu(&nested);
+    let nested_tile = data_uri_frame(&nested_export.html, "grade");
+    assert_eq!((nested_tile.width(), nested_tile.height()), (16, 8));
+    for y in 0..8 {
+        for x in 0..16 {
+            assert_eq!(
+                nested_tile.pixel(x, y),
+                nested_reference.frame.pixel(x, y),
+                "nested Multiply adjustment scope tile must match isolated group rendering at ({x},{y})"
+            );
+        }
+    }
+    let nested_background = nested_reference.frame.pixel(20, 4).expect("background pixel");
+    assert!(
+        nested_background[0].abs_diff(128) <= 1
+            && nested_background[1].abs_diff(128) <= 1
+            && nested_background[2].abs_diff(128) <= 1
+            && nested_background[3] == 255,
+        "unexpected nested scene background pixel: {nested_background:?}"
+    );
+    assert!(!nested_export.html.contains("data-backdrop-baked=\"true\""));
+    assert!(nested_export.html.contains("background-color:rgba(128, 128, 128, 1);"));
 }
 
 #[test]

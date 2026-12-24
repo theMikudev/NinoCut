@@ -601,6 +601,7 @@ fn place_preserved_chunk_breakable(
     let mut chunk_width = measurer.measure(&expanded, style).width.max(0.0);
     if is_ws && !break_spaces {
         *line_width += chunk_width;
+        *has_content = true;
         return;
     }
     if is_ws {
@@ -852,9 +853,7 @@ fn preserved_soft_lines(text: &str, width: f32, style: &TextStyle, measurer: &dy
             chunk_width = measurer.measure(&expanded, style).width.max(0.0);
         }
         line_width += chunk_width;
-        if !is_ws {
-            has_content = true;
-        }
+        has_content = true;
     }
     lines
 }
@@ -2911,23 +2910,6 @@ impl<'a> Engine<'a> {
                     WhiteSpace::BreakSpaces => overflow,
                 }
             };
-            // A pre-wrap line containing only preserved leading spaces can wrap
-            // before an overflowing word once active overflow-wrap/word-break
-            // rules are present; default pre-wrap behavior stays unchanged.
-            if !should_wrap
-                && !line.is_empty()
-                && overflow
-                && piece.white_space == WhiteSpace::PreWrap
-                && !piece.is_whitespace
-            {
-                if self
-                    .piece_text_style(&piece)
-                    .is_some_and(|style| text_breaks_enabled(&style))
-                {
-                    should_wrap = true;
-                }
-            }
-
             // Intra-word line breaking for overflow-wrap/word-break. Pieces that
             // fit unchanged never reach the splitting branches, preserving the
             // default layout exactly when the properties have default values.
@@ -3009,7 +2991,11 @@ impl<'a> Engine<'a> {
             }
             line_height = line_height.max(placed_piece.height);
             line_width += advance;
-            if !placed_piece.is_whitespace {
+            // Preserved pre-wrap whitespace occupies the line and creates a
+            // break opportunity before a following word that would overflow.
+            if !placed_piece.is_whitespace
+                || placed_piece.white_space == WhiteSpace::PreWrap
+            {
                 line_has_content = true;
             }
             line.push(placed_piece);
