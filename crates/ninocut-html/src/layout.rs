@@ -3044,7 +3044,7 @@ impl<'a> Engine<'a> {
                 Some(overflow) => overflow,
                 None => line_width + advance > available_width + 0.01,
             };
-            let mut should_wrap = if line.is_empty() {
+            let should_wrap = if line.is_empty() {
                 false
             } else {
                 match piece.white_space {

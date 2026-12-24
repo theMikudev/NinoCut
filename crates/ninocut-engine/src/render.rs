@@ -1175,7 +1175,7 @@ impl SceneRenderer {
                 root_scope_start,
                 &mut display,
                 &mut warnings,
-                text_raster_cache,
+                text_raster_cache.as_deref_mut(),
             )?;
         }
 
