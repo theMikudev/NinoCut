@@ -457,7 +457,7 @@ fn cineon_headers_padding_limits_malformed_and_unsupported() {
     // Truncation, trailing bytes, and magic (big-endian only).
     assert_decode_error(&[], "truncated");
     assert_decode_error(&[0x80, 0x2A, 0x5F, 0xD7], "truncated");
-    assert_decode_error(&valid[..1023], "truncated header");
+    assert_decode_error(&valid[..1023], "truncated cineon header");
     assert_decode_error(&valid[..2049], "truncated");
     let mut bad_magic = valid.clone();
     bad_magic[0..4].copy_from_slice(&[0; 4]);
