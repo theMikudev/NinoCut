@@ -58,6 +58,28 @@ fn looks_like_xpm_prefix(prefix: &[u8]) -> bool {
     rest.starts_with(b"char")
 }
 
+fn looks_like_tga_prefix(prefix: &[u8]) -> bool {
+    if prefix.len() < 18 {
+        return false;
+    }
+    let color_map_type = prefix[1];
+    let image_type = prefix[2];
+    let map_length = u16::from_le_bytes([prefix[5], prefix[6]]);
+    let width = u16::from_le_bytes([prefix[12], prefix[13]]);
+    let height = u16::from_le_bytes([prefix[14], prefix[15]]);
+    let pixel_depth = prefix[16];
+    let descriptor = prefix[17];
+    if width == 0 || height == 0 || descriptor & 0xC0 != 0 {
+        return false;
+    }
+    match image_type {
+        1 | 9 => color_map_type == 1 && map_length > 0 && pixel_depth == 8,
+        2 | 10 => color_map_type == 0 && map_length == 0 && matches!(pixel_depth, 24 | 32),
+        3 | 11 => color_map_type == 0 && map_length == 0 && pixel_depth == 8,
+        _ => false,
+    }
+}
+
 /// Decoded animated image with per-frame display timing and loop semantics.
 ///
 /// `frames` and `delays_ms` must be non-empty, have the same length, and all
@@ -488,7 +510,11 @@ impl AssetMap {
                 matched
             };
         let qoi_magic = prefix.starts_with(b"qoif");
-        let pcx_magic = prefix.first() == Some(&0x0A);
+        let tga_magic = looks_like_tga_prefix(prefix);
+        // TGA has no fixed magic, and its image ID length byte can be 0x0A,
+        // which collides with the single-byte PCX manufacturer magic. Match
+        // the codec probe order: a valid TGA header wins over PCX.
+        let pcx_magic = prefix.first() == Some(&0x0A) && !tga_magic;
         let sunraster_magic = prefix.starts_with(&[0x59, 0xA6, 0x6A, 0x95]);
         let sgi_magic = prefix.starts_with(&[0x01, 0xDA]);
         let netpbm_magic = prefix.len() >= 3
@@ -1305,6 +1331,52 @@ mod tests {
             Err(error) => error,
         };
         assert!(matches!(error, crate::EngineError::Invalid(_)));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn loads_tga_with_image_id_and_pcx_assets() {
+        let root = temp_root("tga-pcx");
+        let mut tga = Vec::with_capacity(31);
+        tga.extend_from_slice(&[
+            0x0A, // image ID length (also the PCX manufacturer byte)
+            0x00, // no color map
+            0x02, // uncompressed true-color
+            0, 0, 0, 0, 0, // color map origin/length/depth
+            0, 0, 0, 0, // x/y origin
+            1, 0, // width
+            1, 0, // height
+            24,   // 24-bit BGR
+            0x20, // top-left origin
+        ]);
+        tga.extend_from_slice(b"IMAGEID010");
+        tga.extend_from_slice(&[30, 20, 10]);
+        let tga_path = root.join("with-id.tga");
+        std::fs::write(&tga_path, tga).unwrap();
+
+        let pcx_frame = ninocut_codec::Frame::new(
+            2,
+            1,
+            vec![10, 20, 30, 255, 40, 50, 60, 255],
+        )
+        .unwrap();
+        let pcx_path = root.join("still.pcx");
+        std::fs::write(&pcx_path, ninocut_codec::encode_pcx(&pcx_frame).unwrap()).unwrap();
+
+        let mut assets = AssetMap::new();
+        let tga = assets
+            .load_image(AssetId::new("tga-id").unwrap(), &tga_path)
+            .unwrap();
+        assert_eq!((tga.width(), tga.height()), (1, 1));
+        assert_eq!(tga.pixel(0, 0), Some([10, 20, 30, 255]));
+
+        let pcx = assets
+            .load_image(AssetId::new("pcx").unwrap(), &pcx_path)
+            .unwrap();
+        assert_eq!((pcx.width(), pcx.height()), (2, 1));
+        assert_eq!(pcx.pixel(0, 0), Some([10, 20, 30, 255]));
+        assert_eq!(pcx.pixel(1, 0), Some([40, 50, 60, 255]));
 
         let _ = std::fs::remove_dir_all(root);
     }

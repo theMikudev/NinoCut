@@ -43,10 +43,11 @@ documented in `docs/codecs.md`.
   allocation); legacy uncompressed 8/16/24/32-bit contiguous bitmask RGB
   formats (A8R8G8B8, X8R8G8B8, A8B8G8R8, X8B8G8R8, R8G8B8, B8G8R8, R5G6B5,
   A1R5G5B5, X1R5G5B5, A4R4G4B4, X4R4G4B4, generic masks), L8 opaque gray, A8
-  `[0,0,0,a]`; FourCC DXT1/BC1, DXT3/BC2, DXT5/BC3, ATI1/BC4U (BC4 UNORM
+  `[0,0,0,a]` (A mask 0xFF or all-zero masks); FourCC DXT1/BC1, DXT3/BC2, DXT5/BC3, ATI1/BC4U (BC4 UNORM
   R only), ATI2/BC5U; DX10 basics (R8G8B8A8/B8G8R8A8/B8G8R8X8 UNORM/SRGB,
   BC1/BC2/BC3 UNORM/SRGB, BC4_UNORM, BC5_UNORM, TEXTURE2D/arraySize 1
-  validation, OPAQUE alpha mode); top-level mip only; strict block bounds and
+  validation, OPAQUE alpha mode forcing output alpha 255 for uncompressed and
+  BC1/BC2/BC3 block formats); top-level mip only; strict block bounds and
   odd-dimension crop; cubemaps/volume/array textures, DX10 1D/3D/premultiplied,
   DXT2/DXT4, signed BC4S/BC4_SNORM/BC5_SNORM, BC6/BC7, YUV, luminance-alpha,
   and unsupported formats typed unsupported; deterministic uncompressed
@@ -64,9 +65,10 @@ documented in `docs/codecs.md`.
   BC3_UNORM/SRGB (137/138), BC4_UNORM (139), and BC5_UNORM (141); matching
   Khronos basic DFD color models (RGBSDA/BC1A/BC3/BC4/BC5), 1x1x1x1 or
   4x4x1 texel blocks, bytesPlane, 8/64-bit sample descriptors, SRGB transfer +
-  LINEAR alpha validation, straight alpha only, block-aligned level 0 and
-  partial-block crop, level 0 decoded and trailing mips
-  validated-but-ignored; BasisLZ, Zstandard, ZLIB/vendor supercompression,
+  LINEAR alpha validation, straight alpha only, per-level expected sizes for
+  dimensions max(1, base >> level), block-aligned levels and partial-block
+  crop, level 0 decoded and trailing mips validated for dimensions, exact
+  sizes, alignment, bounds, and non-overlap then ignored; BasisLZ, Zstandard, ZLIB/vendor supercompression,
   VK_FORMAT_UNDEFINED, other vkFormat values (BC4_SNORM/BC5_SNORM/BC6H/BC7/
   ETC/ASTC), premultiplied alpha, 1D/3D/array/cubemaps typed unsupported;
   deterministic minimal uncompressed VK_FORMAT_R8G8B8A8_UNORM encode (no

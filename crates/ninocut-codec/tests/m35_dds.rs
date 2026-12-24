@@ -509,6 +509,19 @@ fn dds_decodes_uncompressed_mask_formats() {
         probe_media(&a8).unwrap().video_pixel_format.as_deref(),
         Some("A8")
     );
+    // Standard zero-mask A8 (all masks zero) identifies the low byte as alpha.
+    let a8_zero_mask = legacy_dds(3, 1, DDPF_ALPHA, 0, 8, [0, 0, 0, 0], &[0, 128, 255]);
+    assert_eq!(
+        decode_dds(&a8_zero_mask).unwrap(),
+        Frame::new(3, 1, vec![0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 0, 255]).unwrap()
+    );
+    assert_eq!(
+        probe_media(&a8_zero_mask)
+            .unwrap()
+            .video_pixel_format
+            .as_deref(),
+        Some("A8")
+    );
 
     // Tightly packed row pitch validation.
     let mut pitched = legacy_dds(
@@ -999,6 +1012,48 @@ fn dds_decodes_dx10_basic_formats() {
 }
 
 #[test]
+fn dds_dx10_opaque_alpha_mode_forces_block_alpha() {
+    // BC1 3-color mode selector 3 is transparent by default; OPAQUE forces
+    // alpha 255 while default and straight alpha modes preserve transparency.
+    let transparent_indices = [3u8; 16];
+    let bc1_bytes = bc1_block(0x001F, 0xF800, &transparent_indices);
+    let bc1_default = dx10_dds(4, 4, 71, 3, 0, 1, 0, &bc1_bytes);
+    let bc1_straight = dx10_dds(4, 4, 71, 3, 0, 1, 1, &bc1_bytes);
+    let bc1_opaque = dx10_dds(4, 4, 71, 3, 0, 1, 3, &bc1_bytes);
+    let default_frame = decode_dds(&bc1_default).unwrap();
+    let straight_frame = decode_dds(&bc1_straight).unwrap();
+    let opaque_frame = decode_dds(&bc1_opaque).unwrap();
+    for index in 0..16usize {
+        let offset = index * 4;
+        assert_eq!(default_frame.rgba()[offset + 3], 0, "BC1 default transparency");
+        assert_eq!(straight_frame.rgba()[offset + 3], 0, "BC1 straight transparency");
+        assert_eq!(opaque_frame.rgba()[offset + 3], 255, "BC1 OPAQUE alpha");
+    }
+
+    // BC2 explicit alpha and BC3 interpolated alpha both become 255 under OPAQUE.
+    let white = bc1_block(0xFFFF, 0xFFFF, &[0; 16]);
+    let bc2_bytes = dxt3_block(&[0; 16], &white);
+    let bc2_default = dx10_dds(4, 4, 74, 3, 0, 1, 0, &bc2_bytes);
+    let bc2_opaque = dx10_dds(4, 4, 74, 3, 0, 1, 3, &bc2_bytes);
+    assert_eq!(decode_dds(&bc2_default).unwrap().rgba()[3], 0);
+    let opaque = decode_dds(&bc2_opaque).unwrap();
+    for index in 0..16usize {
+        assert_eq!(opaque.rgba()[index * 4 + 3], 255, "BC2 OPAQUE alpha");
+    }
+
+    let alpha_indices = [0u8, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7];
+    let mut bc3_bytes = bc4_block(200, 100, &alpha_indices);
+    bc3_bytes.extend_from_slice(&white);
+    let bc3_default = dx10_dds(4, 4, 77, 3, 0, 1, 0, &bc3_bytes);
+    let bc3_opaque = dx10_dds(4, 4, 77, 3, 0, 1, 3, &bc3_bytes);
+    assert_eq!(decode_dds(&bc3_default).unwrap().rgba()[3], 200);
+    let opaque = decode_dds(&bc3_opaque).unwrap();
+    for index in 0..16usize {
+        assert_eq!(opaque.rgba()[index * 4 + 3], 255, "BC3 OPAQUE alpha");
+    }
+}
+
+#[test]
 fn dds_decodes_first_mip_only() {
     let mut bytes = legacy_dds(
         2,
@@ -1141,6 +1196,12 @@ fn dds_rejects_malformed_truncated_unsupported_and_oversized_inputs() {
     expect_unsupported(decode_dds(&yuv), "yuv");
     let lum_alpha = legacy_dds(1, 1, DDPF_LUMINANCE | DDPF_ALPHAPIXELS, 0, 8, [0xFF, 0, 0, 0xFF], &[0, 0]);
     expect_unsupported(decode_dds(&lum_alpha), "luminance-alpha");
+
+    // A8 keeps rejecting non-zero color masks and partial alpha masks.
+    let bad_a8 = legacy_dds(1, 1, DDPF_ALPHA, 0, 8, [0xFF, 0, 0, 0], &[0]);
+    expect_decode(decode_dds(&bad_a8), "a8");
+    let bad_a8 = legacy_dds(1, 1, DDPF_ALPHA, 0, 8, [0, 0, 0, 0x0F], &[0]);
+    expect_decode(decode_dds(&bad_a8), "a8");
 
     let mut bad = valid.clone();
     put_u32(&mut bad, OFF_CAPS2, 0x200);

@@ -19,8 +19,12 @@
 //! while BC1_RGBA's is transparent; BC3 decodes color and interpolated alpha;
 //! BC4 outputs `[r,0,0,255]`; BC5 outputs `[r,g,0,255]`. Non-multiple-of-4
 //! dimensions crop partial blocks. sRGB bytes are returned as-is in RGBA8
-//! without linearization. Only level 0 (the base mip) is decoded; trailing
-//! mip levels are ignored after their index entries and ranges are validated.
+//! without linearization. Only level 0 (the base mip) is decoded into the
+//! output frame; trailing mip entries are still validated for expected level
+//! dimensions and sizes (exact texel bytes for uncompressed formats,
+//! block-multiple sizes for block-compressed formats using clamped
+//! `max(1, dimension >> level)` dimensions), alignment, file bounds, and
+//! non-overlap, then ignored.
 //!
 //! BasisLZ, Zstandard, ZLIB, vendor, and other supercompression schemes,
 //! `VK_FORMAT_UNDEFINED` (0), other `vkFormat` values, premultiplied-alpha
@@ -563,23 +567,36 @@ fn required_alignment(texel_size: u8) -> usize {
     size / gcd * 4
 }
 
-fn expected_level0_size(
+fn level_dimensions(width: u32, height: u32, level: u32) -> (u32, u32) {
+    (
+        width.checked_shr(level).unwrap_or(0).max(1),
+        height.checked_shr(level).unwrap_or(0).max(1),
+    )
+}
+
+fn expected_level_size(
     format: Ktx2Format,
     width: u32,
     height: u32,
+    level: u32,
 ) -> Result<u64, CodecError> {
+    let (level_width, level_height) = level_dimensions(width, height, level);
     if let Some(codec) = format.block_codec() {
-        let blocks_x = (u64::from(width) + 3) / 4;
-        let blocks_y = (u64::from(height) + 3) / 4;
+        let blocks_x = (u64::from(level_width) + 3) / 4;
+        let blocks_y = (u64::from(level_height) + 3) / 4;
         blocks_x
             .checked_mul(blocks_y)
             .and_then(|blocks| blocks.checked_mul(codec.block_bytes() as u64))
-            .ok_or_else(|| CodecError::Unsupported("KTX2 level 0 size overflows".to_string()))
+            .ok_or_else(|| {
+                CodecError::Unsupported(format!("KTX2 level {level} size overflows"))
+            })
     } else {
-        u64::from(width)
-            .checked_mul(u64::from(height))
+        u64::from(level_width)
+            .checked_mul(u64::from(level_height))
             .and_then(|pixels| pixels.checked_mul(u64::from(format.texel_size)))
-            .ok_or_else(|| CodecError::Unsupported("KTX2 level 0 size overflows".to_string()))
+            .ok_or_else(|| {
+                CodecError::Unsupported(format!("KTX2 level {level} size overflows"))
+            })
     }
 }
 
@@ -1094,7 +1111,6 @@ fn parse_ktx2(bytes: &[u8]) -> Result<Ktx2Header, CodecError> {
     let mut seen_ranges: Vec<(usize, usize)> = Vec::new();
     let mut level0_offset = 0usize;
     let mut level0_length = 0usize;
-    let level0_expected = expected_level0_size(format, width, height)?;
     for level in 0..mip_levels {
         let entry_offset = KTX2_HEADER_BYTES
             + usize::try_from(level)
@@ -1121,9 +1137,11 @@ fn parse_ktx2(bytes: &[u8]) -> Result<Ktx2Header, CodecError> {
                 format.texel_size, format.name
             )));
         }
-        if level == 0 && byte_length != level0_expected {
+        let expected = expected_level_size(format, width, height, level)?;
+        if byte_length != expected {
+            let (level_width, level_height) = level_dimensions(width, height, level);
             return Err(CodecError::Decode(format!(
-                "KTX2 level 0 data size {byte_length} does not match expected {level0_expected} bytes for {} ({width}x{height})",
+                "KTX2 level {level} data size {byte_length} does not match expected {expected} bytes for {} ({level_width}x{level_height})",
                 format.name
             )));
         }
@@ -1177,10 +1195,13 @@ fn parse_ktx2(bytes: &[u8]) -> Result<Ktx2Header, CodecError> {
 
 /// Decode a KTX2 stream into an RGBA8 frame (straight alpha).
 ///
-/// Only level 0 (the base mip) is decoded; trailing mip levels are ignored
-/// after their level index entries and bounds are validated. Block-compressed
-/// BC1/BC3/BC4/BC5 level 0 crops partial blocks for dimensions not divisible
-/// by four; sRGB variants return their stored encoded bytes unchanged.
+/// Only level 0 (the base mip) is decoded into the returned RGBA8 frame.
+/// Trailing mip levels are validated for their expected dimensions and byte
+/// sizes (exact size for uncompressed formats, block-multiple sizes for
+/// block-compressed formats), alignment, file bounds, and non-overlap, then
+/// ignored. Block-compressed BC1/BC3/BC4/BC5 level 0 crops partial blocks for
+/// dimensions not divisible by four; sRGB variants return their stored
+/// encoded bytes unchanged.
 /// Supercompression schemes, unsupported formats, cubemaps, arrays, 3D/1D
 /// textures, premultiplied alpha, and resource limit violations return
 /// `CodecError::Unsupported`. Malformed or truncated input returns
@@ -1201,10 +1222,11 @@ pub fn decode_ktx2(bytes: &[u8]) -> Result<Frame, CodecError> {
     let data = bytes
         .get(header.level0_offset..data_end)
         .ok_or_else(|| CodecError::Decode("truncated KTX2 level 0 data".to_string()))?;
-    let expected_data_length = usize::try_from(expected_level0_size(
+    let expected_data_length = usize::try_from(expected_level_size(
         header.format,
         header.width,
         header.height,
+        0,
     )?)
     .map_err(|_| CodecError::Decode("KTX2 level 0 size overflows".to_string()))?;
     if data.len() != expected_data_length {

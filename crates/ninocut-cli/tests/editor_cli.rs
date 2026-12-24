@@ -197,6 +197,42 @@ fn capabilities_mark_all_editor_commands_implemented() {
 }
 
 #[test]
+fn asset_import_capability_lists_all_supported_extensions() {
+    let harness = Harness::new("asset-import-ext");
+    let data = harness.ok(&sv(&["capabilities"]));
+    let commands = data.as_array().expect("capabilities array");
+    let import = commands
+        .iter()
+        .find(|entry| entry["command"] == "asset.import")
+        .expect("asset.import capability");
+    let source = import["flags"]
+        .as_array()
+        .expect("asset.import flags")
+        .iter()
+        .find(|flag| flag["name"] == "source")
+        .expect("asset.import source flag");
+    let help = source["help"].as_str().expect("asset.import source help");
+    let list = help
+        .strip_prefix("Source file to copy (")
+        .and_then(|rest| rest.strip_suffix(")."))
+        .unwrap_or_else(|| panic!("unexpected asset.import source help: {help}"));
+    let listed: Vec<&str> = list
+        .split(", ")
+        .map(|item| item.strip_prefix("or ").unwrap_or(item))
+        .collect();
+    let expected = [
+        "png", "gif", "webp", "jpg", "jpeg", "bmp", "dds", "ktx2", "tga", "ico",
+        "cur", "xbm", "xpm", "pcx", "ras", "sun", "sgi", "rgb", "bw", "rgba",
+        "tif", "tiff", "exr", "hdr", "pic", "icns", "avif", "heic", "heif",
+        "qoi", "pnm", "ppm", "pgm", "pbm", "pam", "psd", "glb", "gltf", "mp4",
+        "mkv", "webm", "avi", "mov", "ogv", "ivf", "h264", "hevc", "h265",
+        "ts", "flv", "wav", "aiff", "aif", "aifc", "caf", "mp3", "flac", "ogg",
+        "oga", "opus", "m4a",
+    ];
+    assert_eq!(listed.as_slice(), expected.as_slice());
+}
+
+#[test]
 fn project_info_update_validate_save_and_html_states() {
     let harness = Harness::new("project");
     let project = harness.project("Demo");
