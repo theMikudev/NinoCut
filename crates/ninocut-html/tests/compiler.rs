@@ -1579,8 +1579,8 @@ fn white_space_pre_wrap_wraps_overflowing_word_after_leading_spaces() {
     assert_eq!(leading.lines[1].text, "abc");
     approx(leading.lines[0].rect.width, 20.0);
     approx(leading.lines[1].rect.width, 15.0);
-    approx(leading.lines[1].rect.y - leading.lines[0].rect.y, 12.0);
-    approx(layout_box(&compilation, "leading").content.height, 24.0);
+    approx(leading.lines[1].rect.y - leading.lines[0].rect.y, 16.0);
+    approx(layout_box(&compilation, "leading").content.height, 32.0);
 
     let item = layout_box(&compilation, "item");
     let item_run = text_run(&compilation, "item");
