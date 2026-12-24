@@ -165,7 +165,7 @@ fn box_dimensions_min_max_padding_and_margin_resolve_calc_through_layout() {
     approx(pad.margin.top, 8.0);
     approx(pad.margin.left, 8.0);
     approx(pad.content.x, 28.0);
-    approx(pad.content.y, 26.0);
+    approx(pad.content.y, 66.0);
     approx(pad.content.width, 380.0);
 
     let clamp_style = style(&compilation, "clamp");

@@ -52,7 +52,7 @@ fn scene_with_html(name: &str, markup: &str, size: Vec2) -> (Scene, NodeId) {
 }
 
 fn calc_markup() -> &'static str {
-    "<style>html,body{margin:0;font-family:'Noto Sans'}     #card{width:calc(20% + 10px);padding:calc(10px / 2);font-size:calc(1rem + 4px);     line-height:calc(1em + 2px);border-radius:calc(4px + 4px);background-color:#ff0000;     transform:translate(calc(10px + 5px),0px)}     #card:hover{width:calc(50% + 10px)}     </style><div id=\"card\">one two three four five six seven</div>"
+    "<style>html,body{margin:0;font-family:'Noto Sans'}     #card{width:calc(20% + 10px);padding:calc(10px / 2);font-size:calc(1rem + 4px);     line-height:calc(1em + 10px);border-radius:calc(4px + 4px);background-color:#ff0000;     transform:translate(calc(10px + 5px),0px)}     #card:hover{width:calc(50% + 10px)}     </style><div id=\"card\">one two three four five six seven</div>"
 }
 
 #[test]
@@ -133,9 +133,9 @@ fn materialized_html_preserves_calc_box_font_line_and_radius_metrics() {
         "calc width should wrap the card text: {lines:?}"
     );
     approx(lines[0].2, 20.0);
-    approx(lines[0].3, 22.0 / 20.0);
+    approx(lines[0].3, 30.0 / 20.0);
     for pair in lines.windows(2) {
-        approx(pair[1].0.y - pair[0].0.y, 22.0);
+        approx(pair[1].0.y - pair[0].0.y, 30.0);
     }
 }
 
@@ -158,7 +158,7 @@ fn html_frame_semantic_export_emits_resolved_calc_values_and_hover_override() {
     assert!(default.html.contains("data-ninocut-id=\"html:card\""));
     assert!(default.html.contains("width:60px;"));
     assert!(default.html.contains("font-size:20px;"));
-    assert!(default.html.contains("line-height:22px;"));
+    assert!(default.html.contains("line-height:30px;"));
     assert!(default.html.contains("border-radius:8px;"));
     assert!(default.html.contains("matrix(1,0,0,1,15,0)"));
     assert!(!default.html.contains("width:120px;"));
@@ -179,7 +179,7 @@ fn html_frame_semantic_export_emits_resolved_calc_values_and_hover_override() {
     assert!(hovered.html.contains("width:120px;"));
     assert!(!hovered.html.contains("width:60px;"));
     assert!(hovered.html.contains("font-size:20px;"));
-    assert!(hovered.html.contains("line-height:22px;"));
+    assert!(hovered.html.contains("line-height:30px;"));
     assert!(hovered.html.contains("border-radius:8px;"));
     assert!(hovered.html.contains("matrix(1,0,0,1,15,0)"));
 }

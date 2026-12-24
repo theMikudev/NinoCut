@@ -332,7 +332,7 @@ impl<'a> Parser<'a> {
                         return Err(unsupported(
                             self.property,
                             format!(
-                                "unit "{other}" is not supported; supported units are px, %, em, rem, vw, vh"
+                                "unit '{other}' is not supported; supported units are px, %, em, rem, vw, vh"
                             ),
                         ));
                     }
@@ -348,7 +348,7 @@ impl<'a> Parser<'a> {
                     return Err(unsupported(
                         self.property,
                         format!(
-                            "function "{}" is not supported inside calc(); only nested calc() and parentheses are supported",
+                            "function '{}' is not supported inside calc(); only nested calc() and parentheses are supported",
                             name.to_ascii_lowercase()
                         ),
                     ));
@@ -379,7 +379,7 @@ impl<'a> Parser<'a> {
             Component::Comma => Err(invalid(self.property, "commas are not supported in calc()")),
             Component::Ident(value) => Err(invalid(
                 self.property,
-                format!("unexpected identifier "{value}""),
+                format!("unexpected identifier '{value}'"),
             )),
             Component::Invalid => Err(invalid(self.property, "malformed token")),
             _ => Err(invalid(
