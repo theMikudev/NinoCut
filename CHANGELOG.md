@@ -299,6 +299,31 @@ may contain breaking changes.
 
 ### Fixed
 
+- **M37–M40 audit hardening (audits 2026-12-24):**
+  **Security (branch CI 51547014578):** bounded CSS component/calc/unary
+  nesting recursion (no stack overflow on untrusted HTML/CSS); symlink-safe
+  nested feedback/evidence directories (`create_dir_all_within`); unique
+  `create_new` atomic temp files for outputs/export-html/project saves/session/
+  evidence; 64 MiB project save cap before write (typed invalid_argument, no
+  mutation); daemon token via `NINOCUT_DAEMON_TOKEN` env instead of argv plus
+  owner-only Unix endpoint/perms; multiplexed bounded daemon connections with
+  1 MiB/3 s read deadline (no unauthenticated slowloris).
+  **Project/templates (branch CI 51544244554):** `reconcile_html_states` after
+  node mutations + validate-before-save; case-insensitive collect user-font
+  matching; skip unused unsafe/oversized user-font entries; percent-encoded
+  safe archive paths for colon plugin ids; `events --follow` propagates
+  InvalidState; template validation precedence before lock/axis errors.
+  **Render/HTML/QA/audio (branch CI 51543767718):** HTML export root
+  adjustment scopes bake real backdrop for non-Normal blends and emit
+  `motion_blur_html_export_unsupported` + parity instead of silently ignoring
+  motion blur; QA low_contrast handles adjustment layers and true ellipse/
+  rounded-rect geometry; QA text_hold skips open-start ranges; pre-wrap wraps
+  after leading spaces; audio react supports `scale-uniform.x/y/z` aliases.
+  **Codecs (branch CI 51537989148):** DDS DX10 OPAQUE forces alpha 255 for
+  BC1/BC2/BC3; TGA with idLength 0x0A no longer misrouted as PCX; zero-mask
+  A8 DDS accepted; KTX2 validates trailing mip sizes exactly; asset import
+  help/capabilities list all supported extensions. Tests/docs/skills updated.
+
 - **M37 performance hardening (branch CI 51327642971):** patch validation now
   runs localized per-op checks plus one full validation/asset-reference pass
   (replayed on failure to keep the first failing operation index/error),

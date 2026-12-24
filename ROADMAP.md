@@ -2216,6 +2216,33 @@ Progress:
   html-scenes skill updated. Remaining M40 scope: further HTML import subset
   gaps and special export improvements (precomp/export limitations).
 
+### Cross-milestone audit hardening (implemented 2026-12-24)
+
+Seven read-only audits on M37–M40 work and four fix branches landed:
+- **Security (CI 51547014578):** CSS component/calc/unary nesting budgets
+  (no stack overflow); symlink-safe nested session evidence/feedback dirs;
+  unique create_new atomic temps for outputs/export-html/project/session/
+  evidence; 64 MiB project save cap before write; daemon token via
+  `NINOCUT_DAEMON_TOKEN` env + owner-only Unix endpoint; bounded concurrent
+  daemon connections with 1 MiB/3 s read deadline (slowloris-resistant).
+- **Project/templates (CI 51544244554):** `Project::reconcile_html_states()` on
+  node update/delete/duplicate/reparent/reorder/import + validate-before-save;
+  ASCII-case-insensitive collect user-font matching; skip unused unsafe/
+  oversized user-font entries; safe percent-encoded archive paths for colon
+  plugin ids; events --follow propagates InvalidState; template validation
+  precedence before lock/axis errors.
+- **Render/HTML/QA/audio (CI 51543767718):** HTML export bakes root backdrops
+  for non-Normal adjustment scope blends (`data-backdrop-baked`) and warns/
+  marks parity for active motion blur; QA low_contrast handles adjustments +
+  real ellipse/rounded-rect geometry, text_hold pre-range visibility; pre-wrap
+  wraps overflowing words after leading spaces; audio react supports
+  `scale-uniform.x/y/z`/transform aliases.
+- **Codecs (CI 51537989148):** DDS DX10 OPAQUE blocks force alpha 255;
+  TGA idLength 0x0A TGA/PCX disambiguation in engine; zero-mask A8 DDS;
+  KTX2 trailing mip size validation; asset import help/capabilities list all
+  extensions. Remaining non-blocking optimization findings from the audits are
+  documented in the audit reports for future performance passes.
+
 ## 11. Status and change policy
 
 - Milestones are numbered, not dated. Dates appear only when a release date is
