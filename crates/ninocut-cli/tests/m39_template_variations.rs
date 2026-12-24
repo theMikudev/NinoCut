@@ -675,7 +675,10 @@ fn vary_rejects_invalid_axes_and_bounds_typed() {
     );
     h.write_template(&project, &template);
     std::fs::write(template_path(&project), b"{broken").expect("write broken template");
-    let error = h.err(&vary_args(&project, &[]), "invalid_argument");
+    let error = h.err(
+        &vary_args(&project, &["--axis", "palette"]),
+        "invalid_argument",
+    );
     assert_eq!(error["error"]["context"]["kind"], "template_invalid_json");
     h.write_template(&project, &template);
 
