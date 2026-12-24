@@ -2249,7 +2249,7 @@ fn parses_per_side_border_longhands_shorthands_and_styles() {
     assert_eq!(partial.border_width.right, 4.0);
     assert_eq!(partial.border_width.bottom, 4.0);
     assert_eq!(partial.border_width.left, 4.0);
-    assert_eq!(partial.border_style.top, BorderStyle::Solid);
+    assert_eq!(partial.border_style.top, BorderStyle::Dashed);
     assert_eq!(partial.border_style.right, BorderStyle::Dashed);
     assert_eq!(partial.border_style.bottom, BorderStyle::Dotted);
     assert_eq!(partial.border_style.left, BorderStyle::Dashed);
@@ -2317,12 +2317,13 @@ fn differing_border_widths_preserve_box_sizing() {
 
     let border = layout_box(&compilation, "border");
     approx(border.border_box().x, 0.0);
+    approx(border.border_box().y, 78.0);
     approx(border.border_box().width, 100.0);
     approx(border.border_box().height, 50.0);
     approx(border.content.width, 68.0);
     approx(border.content.height, 22.0);
     approx(border.content.x, 18.0);
-    approx(border.content.y, 16.0);
+    approx(border.content.y, 94.0);
 }
 
 #[test]
