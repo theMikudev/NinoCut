@@ -749,7 +749,7 @@ pivot:
   `html_invalid_value`/`html_unsupported_value` diagnostics (selector, source
   location, element) and fall back to the previous declaration or initial
   value. Limits: nesting is bounded at 64 `calc()`/parenthesis levels and 64
-  leading unary signs per factor, and CSS component/block nesting at 96 levels;
+  leading unary signs per factor, and CSS component/block nesting at 72 levels;
   deeper input reports a typed `html_invalid_value`/`html_malformed_css`
   diagnostic with deterministic fallback instead of recursing without bound.
   Also unsupported: `min()`, `max()`, `clamp()`, `env()`, `attr()`,

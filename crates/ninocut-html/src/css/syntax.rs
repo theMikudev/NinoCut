@@ -42,9 +42,10 @@ pub(crate) enum BlockKind {
 }
 
 /// Maximum nested CSS functions/blocks accepted while building the component
-/// tree. The budget sits above the calc nesting limit so calc() diagnostics
-/// stay tied to calc evaluation while parser recursion stays bounded.
-pub(crate) const MAX_COMPONENT_NESTING: usize = 96;
+/// tree. Kept below cssparser's 75-block guard and above the calc nesting limit
+/// (64) so calc() diagnostics stay tied to calc evaluation while parser
+/// recursion stays explicitly bounded.
+pub(crate) const MAX_COMPONENT_NESTING: usize = 72;
 
 /// Typed failure while parsing a CSS component list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
