@@ -381,7 +381,7 @@ fn xwd_zpixmap_decodes_truecolor_endianness_masks_padding_and_gray() {
     let frame = decode_xwd(&spec332.stream(&[0x00, 0x80, 0xE3])).expect("decode 332");
     assert_pixel(&frame, 0, 0, [0, 0, 0, 255]);
     assert_pixel(&frame, 1, 0, [146, 0, 0, 255]);
-    assert_pixel(&frame, 2, 0, [255, 255, 255, 255]);
+    assert_pixel(&frame, 2, 0, [255, 0, 255, 255]);
     let info = probe_media(&spec332.stream(&[0x00, 0x80, 0xE3])).unwrap();
     assert_eq!(info.image_bits_per_channel, Some(3));
 
