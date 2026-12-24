@@ -1616,8 +1616,25 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   probe `dpx` dims/bits/channels/color_type/compression; CLI convert/probe/
   frames/capabilities, `.dpx` engine asset `image_dpx`, docs/skills/tests;
   limits no Cineon/log conversion/multi-element/subimages/RLE/YCbCr/planar/
-  alpha encode/animation), PICT/WMF/EMF, Cineon, and PCX-adjacent legacy image
-  formats;
+  alpha encode/animation), **Cineon implemented** (branch CI 51677602850;
+  `.cin`, pure-Rust no deps, strict big-endian 1024-byte header magic
+  0x802A5FD7, generic>=1024 + industry/user/header-end/image-offset bounds,
+  safe ignore metadata/channel descriptors/transfer hints/chromaticity/gamma;
+  orientation 0, exactly 3 RGB channels all 10-bit matching dims, interleave 0,
+  packing 5 32-bit left-justified, unsigned, positive sense, single still;
+  others typed unsupported; 10-bit layout 3 BE samples per 32-bit word R bits
+  31..22/G 21..12/B 11..2 bits1..0 ignored, row width*4 bytes, EOL/EIA padding
+  @684/@688 exact span validated (FFFFFFFF=0); strict no truncation/trailing/
+  overrun typed decode; scaling (v*255+511)/1023 opaque RGBA8 no log-to-linear
+  transfer conversion; deterministic BE V4.5 offset 2048 10-bit encoder
+  generic 1024/industry 1024/user 0 zeroed metadata descriptors 1/2/3
+  reference 1023/2.048 interleave0/packing5/sign0/sense0 words
+  (R<<22)|(G<<12)|(B<<2) from (v*1023+127)/255 alpha dropped opaque;
+  bounds 16,384 side/64M/256 MiB; probe `cineon` dims/bits/channels/
+  color_type/compression; CLI convert/probe/frames/capabilities, `.cin` asset
+  `image_cineon`, docs/skills/tests; limits no alpha encode/other depths/
+  channels/packing/interleave/sign/sense/multi-image/animation/log
+  conversion), PICT/WMF/EMF, and PCX-adjacent legacy image formats;
   **CUR cursors and XBM/XPM implemented** (branch CI 50832345494; CUR ICO
   type 2 decode with validated in-bounds hotspots + deterministic single-entry
   PNG CUR encode + CLI --hotspot, XBM strict parser 1=opaque black/0=transparent

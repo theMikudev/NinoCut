@@ -9,6 +9,17 @@ may contain breaking changes.
 
 ### Added
 
+- **Cineon image codec (M35, branch CI 51677602850):** pure-Rust bounded
+  `.cin` decode for strict big-endian 1024-byte header magic `0x802A5FD7`,
+  orientation 0 3-channel 10-bit RGB packing 5 (3 BE 10-bit samples per 32-bit
+  word, bits 1..0 ignored) with padded row/EOL/EIA validation and strict
+  truncation/trailing/offset errors; scaling to opaque RGBA8 without log-to-
+  linear conversion; deterministic big-endian V4.5 offset-2048 10-bit RGB
+  encoder (alpha dropped opaque). Wired through probe/convert/frames/
+  capabilities, `.cin` engine asset `image_cineon`, docs/skills/tests. Limits:
+  bounds 16,384/64M/256 MiB; other depths/channels/packing/interleave/sign/
+  sense/orientation, multi-image, alpha encode and log conversion unsupported.
+
 - **DPX image codec (M35, branch CI 51660867715):** pure-Rust bounded `.dpx`
   decode for big-endian SDPX/little-endian XPDS V1.0/V2.0 with strict 768/640
   headers, single-element orientation 0 descriptors Luma/RGB/RGBA/ABGR,
