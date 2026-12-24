@@ -9,6 +9,16 @@ may contain breaking changes.
 
 ### Added
 
+- **XWD image codec (M35, branch CI 51569552123):** pure-Rust `.xwd` decode
+  for strict v7 headers (LE/BE by byte_order), ZPixmap 1/8/16/24/32-bit
+  truecolor masks, indexed PseudoColor/StaticColor palettes, StaticGray/
+  GrayScale ramps, XYBitmap and XYPixmap planes with strict header/table/
+  stride/trailing validation and typed errors; deterministic LE ZPixmap 32bpp
+  truecolor encode (alpha opaque). Wired via probe/convert/frames/capabilities
+  and `.xwd` engine asset (`image_xwd`); docs/skills/tests updated. Limits:
+  bounds 16,384/64M/256 MiB; DirectColor/unsupported bpp/formats typed
+  unsupported; encode truecolor only; no alpha/animation.
+
 - **CSS calc() v1 (M40, branch CI 51522633490):** HTML/CSS parser/evaluator
   supports nested calc() with + - * / precedence, parentheses, unary signs,
   px/%/em/rem/vw/vh/unitless values, var() substitution and mixed

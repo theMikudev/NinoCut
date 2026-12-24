@@ -1579,9 +1579,26 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   compression; CLI convert/probe/frames/capabilities, `.sgi`/`.rgb`/`.bw`/
   `.rgba` engine asset kind `image_sgi`, docs/skills/tests; limits no 16-bit/
   colormap/grayscale-alpha-RLE encode/animation),
-  **XWD (X Window Dump `.xwd`) planned/started** (codec search 2026-12-24:
-  v7 header/endianness/ZPixmap/XYBitmap/XYPixmap, masks/colormap, deterministic
-  truecolor encoder), PICT/WMF/EMF, DPX/Cineon, and PCX-adjacent legacy image
+  **XWD implemented** (branch CI 51569552123; `.xwd`, pure-Rust no deps,
+  strict 100-byte v7 header with endianness from offset-28 byte_order
+  LSBFirst/MSBFirst, header_size>=100 window name ignored, exact color table
+  + data length no truncation/overrun/trailing, bounds 16,384 side/64M pixels/
+  256 MiB I/O/256 colors; decodes ZPixmap 1/8/16/24/32-bit TrueColor
+  contiguous non-overlapping masks scaled to 8-bit, indexed PseudoColor/
+  StaticColor 1/8-bit with strict 12-byte XWDColor tables unique in-range
+  pixels flags 0x07 pad 0, StaticGray/GrayScale 1/8/16-bit ramps, XYBitmap
+  1-bit single plane and XYPixmap MSB-first 1-bit planes for truecolor/indexed/
+  grayscale; bitmap_unit/pad 8/16/32, bit order 0/1, bytes_per_line padding,
+  xoffset<=window_width, bits_per_rgb 1..=16; RGBA8 opaque alpha 255;
+  deterministic LE v7 ZPixmap TrueColor 32bpp depth24 encoder masks
+  00FF0000/0000FF00/000000FF bits_per_rgb 8 unit/pad 32 bytes_per_line=w*4
+  window name NinoCut, alpha dropped opaque; probe `xwd` dims/bits/channels/
+  color_type/compression/video_bits_per_pixel; CLI convert/probe/frames/
+  capabilities, `.xwd` engine asset `image_xwd`, docs/skills/tests; limits:
+  DirectColor/unknown visual/unsupported bpp/indexed>8-bit/TrueColor color
+  tables/>8-bit grayscale tables typed unsupported, encode only 32bpp
+  truecolor no alpha/animation/multi-image, XYPixmap >8-bit truecolor/
+  grayscale only), PICT/WMF/EMF, DPX/Cineon, and PCX-adjacent legacy image
   formats;
   **CUR cursors and XBM/XPM implemented** (branch CI 50832345494; CUR ICO
   type 2 decode with validated in-bounds hotspots + deterministic single-entry
