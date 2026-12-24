@@ -9,6 +9,16 @@ may contain breaking changes.
 
 ### Added
 
+- **Sun Raster image codec (M35, branch CI 51464040170):** pure-Rust `.ras`/
+  `.sun` decode for RT_OLD/RT_STANDARD BGR and RT_FORMAT_RGB raw formats,
+  RT_BYTE_ENCODED RLE, depth 1/8/24/32 with none or equal-RGB colormap planes,
+  strict header/RLE/padding/trailing validation and typed errors; deterministic
+  RT_STANDARD 24-bit BGR raw encode (alpha dropped opaque). Wired through codec
+  probe/convert/frames, capabilities/help, `.ras`/`.sun` engine asset
+  (`image_sunraster`), docs/skills/tests. Limits: no 4-bit/multi-image/RLE-
+  indexed/32-bit encode, maptype 2 and truecolor colormaps unsupported, 32-bit
+  pad not alpha.
+
 - **PCX image codec (M35, branch CI 51456305261):** pure-Rust bounded
   encode/decode with header versions 0/2/3/4/5, raw/RLE row encoding, indexed
   1/2/4-bit plane layouts and 8-bit 256-color VGA palette, 8-bit RGB/RGBA

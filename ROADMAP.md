@@ -1544,8 +1544,20 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   compression; CLI convert/probe/frames/capabilities, `.pcx` engine asset kind
   `image_pcx`, docs/skills/tests; unsupported 8-bit 2-plane/low-bit
   bpp*planes>4/bpp>8/planes>4 typed unsupported, no alpha-preserving encode),
-  **Sun Raster** (`.ras`/`.sun`, standard/byte-encoded 1/8/24/32-bit planned),
-  **SGI RGB** (`.sgi`/`.rgb`/`.bw`, verbatim/RLE 8-bit channels planned),
+  **Sun Raster implemented** (branch CI 51464040170; `.ras`/`.sun`, pure-Rust
+  no deps, big-endian header magic 0x59a66a95, spec types RT_OLD/RT_STANDARD
+  raw BGR + RT_BYTE_ENCODED RLE + RT_FORMAT_RGB raw RGB, maptype 0/none and
+  equal-RGB map planes for depth 1 2-entry/6-byte and depth 8 1..=256, depths
+  1 MSB bit-packed/8 grayscale-indexed/24 BGR-RGB/32 pad+BGR-RGB opaque, strict
+  row padding/RLE 0x80 literal/count+1 runs/truncation/overrun/trailing/length
+  validation typed Decode/Unsupported; deterministic RT_STANDARD 24-bit BGR raw
+  encoder drops alpha opaque with exact length/odd padding; bounds 16,384 side/
+  64M pixels/256 MiB I/O; probe `sunraster` dims/bits/channels/color_type/
+  compression/video_bits_per_pixel; CLI convert/probe/frames/capabilities,
+  `.ras`/`.sun` engine asset kind `image_sunraster`, docs/skills/tests; limits
+  no 4-bit/multi-image/RLE-indexed-32-bit encode, maptype 2/truecolor maps
+  unsupported, 32-bit pad not alpha), **SGI RGB** (`.sgi`/`.rgb`/`.bw`,
+  verbatim/RLE 8-bit channels planned),
   PICT/WMF/EMF, DPX/Cineon, and PCX-adjacent legacy image formats;
   **CUR cursors and XBM/XPM implemented** (branch CI 50832345494; CUR ICO
   type 2 decode with validated in-bounds hotspots + deterministic single-entry
