@@ -349,7 +349,7 @@ fn materialize_box(
             push_materialize_warning(
                 warnings,
                 "html_materialized_box_shadow_unsupported",
-                "box-shadow",
+                "box-shadow (outer and inset)",
             );
         }
     }
@@ -694,6 +694,17 @@ fn paint_box(
         // CSS paints the background image over the background color.
         paint_background_gradient(
             style, layout_box, origin, world, 1.0, clip, html_node, display,
+        );
+        paint_inset_box_shadows(
+            style,
+            layout_box,
+            origin,
+            world,
+            1.0,
+            clip,
+            html_node,
+            display,
+            warnings,
         );
         paint_border(
             style,
@@ -1207,23 +1218,11 @@ fn paint_box_shadows(
     }
     let border = layout_box.border_box();
     let base_radius = html_radius(style, border);
-    let mut warned_inset = false;
     // CSS paints the first shadow on top; pushing in reverse puts later
     // shadows at the bottom while all of them stay below the box content.
+    // Inset shadows are painted separately above the background.
     for (index, shadow) in style.box_shadows.iter().enumerate().rev() {
-        if shadow.inset {
-            if !warned_inset {
-                warned_inset = true;
-                push_warning(
-                    warnings,
-                    html_node,
-                    "html_box_shadow_inset",
-                    "inset box-shadow is parsed but not painted; only outer box shadows are supported",
-                );
-            }
-            continue;
-        }
-        if !(shadow.color.a > 0.0) {
+        if shadow.inset || !(shadow.color.a > 0.0) {
             continue;
         }
         let offset_x = finite_or_zero(shadow.offset_x);
@@ -1265,6 +1264,181 @@ fn paint_box_shadows(
         }
         display.push(layer);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_inset_box_shadows(
+    style: &ComputedStyle,
+    layout_box: &LayoutBox,
+    origin: Vec2,
+    world: Affine,
+    opacity: f32,
+    clip: Rect,
+    html_node: &NodeId,
+    display: &mut DisplayList,
+    warnings: &mut Vec<RenderWarning>,
+) {
+    if !style.box_shadows.iter().any(|shadow| shadow.inset) {
+        return;
+    }
+    let border = layout_box.border_box();
+    if !(border.width > 0.0) || !(border.height > 0.0) {
+        return;
+    }
+    let base_radius = html_radius(style, border);
+    let rounded_corners = has_any_border_radius(style, border);
+    let mut warned_rounded = false;
+    // CSS paints the first shadow on top. Iterate in reverse so earlier
+    // inset shadows are pushed last and end up above later ones. Inset
+    // shadows paint above the background and below the border and content.
+    for (index, shadow) in style.box_shadows.iter().enumerate().rev() {
+        if !shadow.inset || !(shadow.color.a > 0.0) {
+            continue;
+        }
+        let offset_x = finite_or_zero(shadow.offset_x);
+        let offset_y = finite_or_zero(shadow.offset_y);
+        let spread = finite_or_zero(shadow.spread);
+        let blur = finite_or_zero(shadow.blur).max(0.0);
+        let hole_x = origin.x + border.x + spread + offset_x;
+        let hole_y = origin.y + border.y + spread + offset_y;
+        let hole_width = border.width - spread * 2.0;
+        let hole_height = border.height - spread * 2.0;
+        if !hole_x.is_finite()
+            || !hole_y.is_finite()
+            || !hole_width.is_finite()
+            || !hole_height.is_finite()
+        {
+            continue;
+        }
+        if rounded_corners && !warned_rounded {
+            warned_rounded = true;
+            push_warning(
+                warnings,
+                html_node,
+                "html_box_shadow_inset",
+                "inset box-shadow rounded corners are approximated with a uniform circular radius derived from the top-left border-radius; elliptical or non-uniform corner radii and exact inner corner curves are not modeled",
+            );
+        }
+        let outer = Rect::new(
+            origin.x + border.x,
+            origin.y + border.y,
+            border.width,
+            border.height,
+        );
+        let hole_radius = (base_radius - spread).max(0.0);
+        let has_hole = hole_width > 0.0 && hole_height > 0.0;
+        if blur <= 0.0 {
+            let mut layer = Layer::rounded(
+                layer_id(layout_box, html_node, &format!("shadow-inset-{index}")),
+                outer,
+                shadow.color,
+                base_radius,
+            )
+            .with_affine(world)
+            .with_opacity(opacity)
+            .with_clip(clip);
+            if has_hole {
+                layer = layer.with_mask(LayerMask {
+                    shape: RenderMaskShape::Rect {
+                        x: hole_x,
+                        y: hole_y,
+                        width: hole_width,
+                        height: hole_height,
+                        corner_radius: hole_radius,
+                    },
+                    affine: world,
+                    feather: 0.0,
+                    invert: true,
+                    opacity: 1.0,
+                    mode: MaskCombine::Intersect,
+                });
+            }
+            display.push(layer);
+            continue;
+        }
+        if blur > ninocut_render::MAX_BLUR_RADIUS {
+            push_warning(
+                warnings,
+                html_node,
+                "html_blur_clamped",
+                "inset box-shadow blur exceeds the supported maximum and is clamped",
+            );
+        }
+        // Blur a solid field extended past the border box by the kernel reach
+        // so the outer edge cannot fade the shadow inside the box; the
+        // rounded outer clip mask is applied after the blur.
+        let reach = ninocut_render::blur_reach_pixels(blur) as f32;
+        let padding = reach + 1.0;
+        let mut paint = Layer::solid(
+            layer_id(
+                layout_box,
+                html_node,
+                &format!("shadow-inset-{index}-paint"),
+            ),
+            Rect::new(
+                outer.x - padding,
+                outer.y - padding,
+                outer.width + padding * 2.0,
+                outer.height + padding * 2.0,
+            ),
+            shadow.color,
+        )
+        .with_affine(world)
+        .with_clip(clip)
+        .with_effect(LayerEffect::Blur { radius: blur });
+        if has_hole {
+            paint = paint.with_mask(LayerMask {
+                shape: RenderMaskShape::Rect {
+                    x: hole_x,
+                    y: hole_y,
+                    width: hole_width,
+                    height: hole_height,
+                    corner_radius: hole_radius,
+                },
+                affine: world,
+                feather: 0.0,
+                invert: true,
+                opacity: 1.0,
+                mode: MaskCombine::Intersect,
+            });
+        }
+        let clip_mask = LayerMask {
+            shape: RenderMaskShape::Rect {
+                x: outer.x,
+                y: outer.y,
+                width: outer.width,
+                height: outer.height,
+                corner_radius: base_radius,
+            },
+            affine: world,
+            feather: 0.0,
+            invert: false,
+            opacity: 1.0,
+            mode: MaskCombine::Intersect,
+        };
+        display.push(
+            Layer::group(
+                layer_id(layout_box, html_node, &format!("shadow-inset-{index}")),
+                vec![paint],
+            )
+            .with_opacity(opacity)
+            .with_clip(clip)
+            .with_mask(clip_mask),
+        );
+    }
+}
+
+fn has_any_border_radius(style: &ComputedStyle, border: Rect) -> bool {
+    let corners = [
+        style.border_radius.top_left,
+        style.border_radius.top_right,
+        style.border_radius.bottom_right,
+        style.border_radius.bottom_left,
+    ];
+    corners.iter().any(|corner| {
+        corner.x.resolve_or_zero(border.width).max(0.0) > 0.0
+            || corner.y.resolve_or_zero(border.height).max(0.0) > 0.0
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -86,8 +86,8 @@ Supported subset: HTML parsing; type/class/id/attribute selectors,
 combinators, basic pseudo-classes; cascade, specificity, inheritance,
 `!important`, variables; block/inline/flex/grid/absolute/relative layout; colors,
 backgrounds, typography, radius, borders, opacity, overflow; linear/radial
-backgrounds, box/text shadows, and CSS transforms painted around the element
-center. Text is shaped and rasterized natively.
+backgrounds, outer/inset box shadows, text shadows, and CSS transforms painted
+around the element center. Text is shaped and rasterized natively.
 
 CSS fidelity details: transforms use CSS axes in y-down screen coordinates
 (`rotate()` is clockwise, `skewX()` shears x by y, `skewY()` shears y by x) and
@@ -194,6 +194,43 @@ apply to appended rendering, forced states, materialization, and HTML frame
 semantic export (per-side `border-*` CSS with approximate `html.border` and
 `html.border_pattern` parity).
 
+**CSS inset box-shadow v1:** `box-shadow` accepts comma-separated shadow
+lists with offsets `offset-x`/`offset-y` (negative allowed), optional
+non-negative blur radius (negative blur emits `html_invalid_value` and falls
+back), optional spread radius (negative allowed), optional color (defaults to
+`currentColor`; `var()` and `currentColor` resolve through the cascade), and
+the `inset` flag before or after the lengths/color. Inset shadows paint above
+the background color/image and below borders and content, clipped to the
+border box; opaque borders are painted afterwards and therefore cover the
+shadow inside the border (browsers clip inset shadows to the padding edge, so
+semi-transparent or absent borders can differ). The painted region is the
+border box minus an inner hole: the hole is the border box inset by spread on
+every side and shifted by `(offset-x, offset-y)`, so positive spread expands
+the shadow inward, negative spread expands the hole (and can remove the shadow
+entirely), and a positive x/y offset leaves shadow on the left/top edges.
+Blur uses the same deterministic three-pass box blur as outer shadows
+(`LayerEffect::Blur`, sigma = radius / 2, quantized to integer box passes),
+clamped at 128 target pixels with `html_blur_clamped`; blurred inset shadows
+blur a solid field extended by the kernel reach and apply the rounded border
+box clip after blurring so the outer edge does not fade. Multiple shadows keep
+CSS order (first shadow on top) and composite alpha in linear working space;
+mixed lists split outer and inset painting phases independently. Rounded
+corners use a uniform circular radius derived from the top-left
+`border-radius` (clamped to half the smaller border-box side) for both the
+outer clip and inner hole radius `max(0, radius - spread)`; elliptical or
+non-uniform corner radii and exact inner corner curves are approximated and
+emit `html_box_shadow_inset` once per element when any inset shadow paints
+with a nonzero corner radius. Rectangular corners are exact apart from the
+shared deterministic blur kernel. Each inset shadow adds one raster layer
+(zero blur) or one clip group plus one blurred layer/effect (blur > 0); no
+per-pixel geometry is generated and blur is capped at 128. Inset shadows
+apply to appended HTML rendering and forced states; HTML frame semantic export
+emits `inset` entries in source `box-shadow` order and reports approximate
+`html.box_shadow_inset` parity (browsers use the padding edge, browser blur,
+and browser rounded corners), and materialized HTML nodes do not paint
+outer/inset box-shadow (they emit `html_materialized_box_shadow_unsupported`;
+render the HTML node statically).
+
 **Text stroke:** native text nodes do not render `material.stroke` or
 `material.stroke_gradient`. Setting a stroke is accepted by the editor but
 paints without it and emits deterministic `unsupported_stroke_on_text` on CPU
@@ -232,9 +269,8 @@ signs, 72 CSS component/block levels) with typed `html_malformed_css`/
 Unsupported/unpainted: `@media`, `@import`, `@font-face`, tables,
 floats, pseudo-elements, URL images, multiple background image layers (more
 than one gradient; the shorthand supports one gradient plus the final color
-layer only), background positions/repeats, inset box shadows, `double`/
-`groove`/`ridge`/`inset`/`outset` border styles, full bidi and
-line-breaking rules. A background color outside the final shorthand layer is
+layer only), background positions/repeats, `double`/`groove`/`ridge`/
+`inset`/`outset` border styles, full bidi and line-breaking rules. A background color outside the final shorthand layer is
 invalid CSS and is diagnosed. Nested descendant transforms and inherited text
 shadows are approximations.
 Extracted CSS transitions and keyframes are not sampled by the renderer; HTML
@@ -253,6 +289,11 @@ radius materialize as `html:<id>:border-<n>` fill rects in deterministic top,
 right, bottom, left order (same 256-segment cap). Rounded per-side or
 dashed/dotted materialized borders are skipped with
 `html_materialized_border_unsupported` (render the HTML node statically).
+Gradients, text shadows, and box shadows (outer and inset) are not painted by
+materialized scene nodes and emit `html_materialized_background_image_unsupported`,
+`html_materialized_text_shadow_unsupported`, or
+`html_materialized_box_shadow_unsupported` respectively; render the HTML node
+statically for those paints.
 After materialization the `html`
 node is a container: its own markup is ignored, and its node opacity/blend
 compose the materialized child subtree as one isolated group, with each

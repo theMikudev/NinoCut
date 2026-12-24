@@ -5632,24 +5632,33 @@ mod tests {
     }
 
     #[test]
-    fn inset_box_shadows_warn_instead_of_disappearing() {
+    fn inset_box_shadows_paint_inside_the_box_without_warning() {
         let mut scene = Scene::new(60.0, 60.0, black()).unwrap();
         let id = NodeId::new("html-inset-shadow").unwrap();
-        let markup = r#"<body style="margin:0"><div style="width:40px;height:40px;background-color:#ffffff;box-shadow:inset 0 0 4px #000000"></div></body>"#;
+        let markup = r#"<body style="margin:0"><div style="width:40px;height:40px;background-color:#ffffff;box-shadow:inset 0 0 0 8px #ff0000"></div></body>"#;
         let node = Node::new(id, NodeKind::html(markup, Vec2::new(60.0, 60.0)));
         scene.add_node(node).unwrap();
 
         let rendered = renderer()
             .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
             .unwrap();
-        let warning = rendered
-            .warnings
-            .iter()
-            .find(|warning| warning.code == "html_box_shadow_inset")
-            .expect("inset shadows must produce a typed warning");
         assert!(
-            warning.message.contains("inset"),
-            "warning must name the unsupported field: {warning:?}"
+            !rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "html_box_shadow_inset"),
+            "rectangular inset shadows must not warn: {:?}",
+            rendered.warnings
+        );
+        let edge = rendered.frame.pixel(2, 20).unwrap();
+        assert!(
+            edge[0] > 240 && edge[1] < 20,
+            "inset shadow band was not painted: {edge:?}"
+        );
+        let center = rendered.frame.pixel(20, 20).unwrap();
+        assert!(
+            center[0] > 240 && center[1] > 240 && center[2] > 240,
+            "inset shadow covered the hole: {center:?}"
         );
     }
 
