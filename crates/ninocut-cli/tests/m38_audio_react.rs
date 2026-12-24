@@ -723,6 +723,71 @@ fn audio_react_target_mapping_covers_scalars_vectors_components_text_and_effects
         &["--frame-range", "0:4", "--dry-run"],
     ));
     assert_eq!(preview_value(&scale_y), json!({"x": 1.0, "y": 7.0, "z": 3.0}));
+    let scale_uniform_x = h.ok(&react_args(
+        &project,
+        "box",
+        &source,
+        "rms",
+        "scale-uniform.x",
+        7.0,
+        9.0,
+        &["--frame-range", "0:4", "--dry-run"],
+    ));
+    assert_eq!(scale_uniform_x["target"], "scale.x");
+    assert_eq!(scale_uniform_x["path"], "transform.scale");
+    assert_eq!(scale_uniform_x["value_kind"], "vec3");
+    assert_eq!(
+        preview_value(&scale_uniform_x),
+        json!({"x": 7.0, "y": 2.0, "z": 3.0})
+    );
+    let transform_scale_uniform_y = h.ok(&react_args(
+        &project,
+        "box",
+        &source,
+        "rms",
+        "transform.scale-uniform.y",
+        7.0,
+        9.0,
+        &["--frame-range", "0:4", "--dry-run"],
+    ));
+    assert_eq!(transform_scale_uniform_y["target"], "scale.y");
+    assert_eq!(transform_scale_uniform_y["path"], "transform.scale");
+    assert_eq!(
+        preview_value(&transform_scale_uniform_y),
+        json!({"x": 1.0, "y": 7.0, "z": 3.0})
+    );
+    let scale_uniform_z = h.ok(&react_args(
+        &project,
+        "box",
+        &source,
+        "rms",
+        "scale-uniform.z",
+        7.0,
+        9.0,
+        &["--frame-range", "0:4", "--dry-run"],
+    ));
+    assert_eq!(scale_uniform_z["target"], "scale.z");
+    assert_eq!(scale_uniform_z["path"], "transform.scale");
+    assert_eq!(
+        preview_value(&scale_uniform_z),
+        json!({"x": 1.0, "y": 2.0, "z": 7.0})
+    );
+    let transform_scale_uniform = h.ok(&react_args(
+        &project,
+        "box",
+        &source,
+        "rms",
+        "transform.scale-uniform",
+        7.0,
+        9.0,
+        &["--frame-range", "0:4", "--dry-run"],
+    ));
+    assert_eq!(transform_scale_uniform["target"], "scale");
+    assert_eq!(transform_scale_uniform["path"], "transform.scale");
+    assert_eq!(
+        preview_value(&transform_scale_uniform),
+        json!({"x": 7.0, "y": 7.0, "z": 7.0})
+    );
 
     let opacity_high = h.ok(&react_args(
         &project,

@@ -956,12 +956,24 @@ ninocut node update grade --adjustment false --session-id <ID> --json
   per-node tiles. Native/plugin effects, masks, own opacity, and blend on
   adjustments are baked into the scope tile; nested groups rasterize their own
   child scope separately and precomps already rasterize their definitions.
-  Leading/hidden/zero-opacity adjustments without lower painted siblings are
-  exact no-ops with no tile. No adjustment warning is emitted. The scope tile
-  is cropped to the affected alpha bounds (bounded by the target frame) and
-  trades DOM editability for pixel fidelity in that block; unrelated upper
-  siblings stay editable. Legacy static `scene_to_html` still emits only an
-  empty marker with `data-adjustment="true"` and a diagnostic comment.
+  When a root-level scope contains a non-normal blend (adjustment or lower
+  sibling), the scope tile is rendered with the scene background as its actual
+  renderer backdrop (`data-backdrop-baked="true"`, metadata
+  `backdrop_baked: true`) and the root container background is emitted
+  transparent to avoid double compositing; nested group scopes remain isolated
+  over transparent backdrops like the rasterizer. Leading/hidden/zero-opacity
+  adjustments without lower painted siblings are exact no-ops with no tile.
+  No adjustment warning is emitted. The scope tile is cropped to the affected
+  alpha bounds (or full frame when the backdrop is baked) and trades DOM
+  editability for pixel fidelity in that block; unrelated upper siblings stay
+  editable. Legacy static `scene_to_html` still emits only an empty marker
+  with `data-adjustment="true"` and a diagnostic comment.
+- **HTML frame export and motion blur:** when scene motion blur is active,
+  exported semantic DOM and per-node/scope tiles reflect the frame-center state
+  without temporal subframe accumulation; the report emits warning
+  `motion_blur_html_export_unsupported`, every rendered scene node carries
+  feature `motion_blur: unsupported`, and the document limitations state the
+  mismatch. Use raster render/capture for pixel-accurate motion blur.
 
 ### Track mattes
 
@@ -1646,8 +1658,10 @@ linear `{r,g,b,a}`):
   and track-matte pairs (geometric only, may be intentional); `text_hold`
   (warning) for closed visible text intervals whose estimated duration
   (`first_invisible_sample_frame - first_visible_sample_frame`) is below
-  `--min-text-hold-frames` with `fix.duration_frames`; intervals still open at
-  the range end and transitions between samples are not reported; `crowd`
+  `--min-text-hold-frames` with `fix.duration_frames`; a pre-range visibility
+  probe marks intervals already visible before the checked range as open-start
+  and skips them, and intervals still open at the range end and transitions
+  between samples are not reported; `crowd`
   (warning) when strictly more than `--crowd-threshold` effectively visible
   painted leaves intersecting the frame change sampled local transform or world
   bounds (>0.5 px) between two consecutive samples; `judder` (warning) for
@@ -1660,10 +1674,15 @@ linear `{r,g,b,a}`):
   pixel-accurate and excludes gradients/images/video/HTML/meshes/text glyph
   coverage/masks/effects; `low_contrast` (warning) from analytic WCAG
   relative-luminance ratio for clear solid-color text over an opaque solid
-  scene background or opaque solid rect/ellipse fully covering the text with no
-  later overlapping paint and no masks/effects/plugin effects/non-normal blend,
-  reported below 3.0; gradients/images/video/HTML/meshes/partial or translucent
-  backgrounds/effects/blends are skipped honestly. `pin_validation` is listed
+  scene background or opaque solid rect/ellipse/rounded rect actually covering
+  the text geometry (ellipse and rounded-rect containment is checked; rotated
+  or uncertain shapes are conservatively skipped) with no later overlapping
+  paint and no masks/effects/plugin effects/non-normal blend, reported below
+  3.0; adjustment layers that can affect the text or its backdrop in any
+  composition scope skip the confident check and emit info issue
+  `low_contrast_not_evaluated` with reason; gradients/images/video/HTML/
+  meshes/partial or translucent backgrounds/effects/blends are skipped honestly.
+  `pin_validation` is listed
   as not applicable because NinoCut has no corner-pin/perspective warp node,
   effect, or model, and emits no fake issues. Issues aggregate only sampled
   frames; `--json` emits one `ninocut.cli/v1` envelope with empty stderr, and
@@ -2017,9 +2036,15 @@ linear `{r,g,b,a}`):
   last effective adjustment in each sibling scope into one shared PNG scope
   tile (`adjustment: raster_fallback` on the adjustment, `adjustment_scope:
   raster_fallback` on affected siblings, metadata-only wrappers for baked
-  nodes, `adjustment: true` retained, no adjustment warning); later siblings
-  stay normal and baked nodes trade DOM editability for pixel fidelity. Full
-  metadata details are in the `html-scenes` skill.
+  nodes, `adjustment: true` retained, no adjustment warning; root-level
+  scopes with a non-normal blend bake the scene background as the actual
+  backdrop and leave the root background transparent); later siblings
+  stay normal and baked nodes trade DOM editability for pixel fidelity.
+  Active scene motion blur emits warning
+  `motion_blur_html_export_unsupported` and `motion_blur: unsupported`
+  node parity because exported elements reflect the frame-center state; use
+  raster rendering for pixel-accurate motion blur. Full metadata details are
+  in the `html-scenes` skill.
 
 ## Asset commands
 
@@ -2665,12 +2690,12 @@ ninocut audio react box --source .\whoosh.wav --feature high --target scale-unif
 - **Targets:** allowlist maps to existing animatable property paths and validates node support before any write:
   - `opacity` -> scalar channel `opacity` (mapped values clamp to `0..=1`; warning when endpoints lie outside 0..=1), all node kinds.
   - `rotation` | `rotation.x|y|z` -> vec3 channel `transform.rotation` in degrees, all node kinds. Whole-vector targets set all three components to the mapped value; component targets vary only that axis and keep the node's current static transform components for the other two axes (they do not read other animation channels).
-  - `scale` | `scale-uniform` | `scale.x|y|z` -> vec3 channel `transform.scale` (uniform sets x=y=z; component targets keep the node's static scale on other axes), all node kinds.
+  - `scale` | `scale-uniform` | `scale.x|y|z` | `scale-uniform.x|y|z` -> vec3 channel `transform.scale` (uniform sets x=y=z; component targets keep the node's static scale on other axes), all node kinds.
   - `position` | `position.x|y|z` -> vec3 channel `transform.position` (whole vector sets x=y=z; component targets keep the node's static position on other axes), all node kinds.
   - `style.font_size`, `style.letter_spacing` -> scalar channels `style.font_size` / `style.letter_spacing`, text nodes only; `font_size` endpoints must be finite within `0.01..=4096`.
   - `corner_radius` -> scalar channel `corner_radius`, rect/image nodes only; `stroke.width` -> scalar channel `stroke.width`, nodes with a stroke only.
   - `effect.<index>.<field>` -> `generic.scalar:effect.<index>.<field>` matching the renderer scalar effect channels: blur `radius`; shadow `blur`, `offset_x`, `offset_y`; glow `radius`, `intensity`; color_adjust `brightness`, `contrast`, `saturation`. The effect index must exist on the node and the field must match that effect type. Non-negative fields reject negative `--from`/`--to`; `offset_x`/`offset_y` accept any finite values.
-  - `transform.` prefix aliases and `font_size`/`letter_spacing`/`corner-radius`/`stroke_width` spellings are accepted and reported canonically (`scale-uniform` canonicalizes to `scale`).
+  - `transform.` prefix aliases and `font_size`/`letter_spacing`/`corner-radius`/`stroke_width` spellings are accepted and reported canonically (`scale-uniform` canonicalizes to `scale`; `scale-uniform.x`/`.y`/`.z` canonicalize to `scale.x`/`.y`/`.z`).
 - **Keyframes and clips:** the default `--clip` id is `audio-react`; `--clip ID` selects another clip id. If the clip is missing on the node it is created with `start = Time::from_frames(START, fps)` and `duration = Time::from_frames(END-START, fps)`; if it exists, its span is preserved and every baked key time (timeline time minus clip start) must fall inside `[start, start+duration]` or the command fails typed `invalid_argument` (extend with `animation clip update` or pick another `--clip`). Keys are placed at `START + k*key_step` frames while `< END`, plus a closing key at exactly frame `END` holding the last analyzed frame's value; every key uses linear easing (response shaping is baked into values, not segment easing). `key_step` must be >= 1. Default step 1. Keyframe times are exact rationals via `Time::from_frames(local_frame, fps)`.
 - **Replace/preserve:** if the target clip already has a channel on the property path, the command fails typed `invalid_state` (with node/clip/path context) unless `--replace` is passed; `--replace` overwrites that channel's keyframes while preserving its existing modifiers (loop/ping-pong), all other channels in the clip, and all other clips on the node. Unrelated nodes, assets, timelines, and clips are untouched. `changed:false` (identical re-bake with `--replace`) performs no write and no watcher notification.
 - **Atomic save and readback:** apply mode re-checks the project bytes, saves via `Project::save` (unique temp sibling + fsync + rename), reads the file back and verifies exact canonical bytes, and sends one session watcher notification; verification/notification failures roll back exact original bytes only when the file still matches the written bytes (external edits are preserved and reported). `--dry-run` performs full validation/analysis and returns planned keyframes/hashes without writing or notifying. Failures before save never write or notify. Output is `ninocut.audio.react/v1` with `schema`, `project`, `session`, `node`, `clip`, `target`, `path`, `value_kind`, `source` (`kind` asset|file, `value`, `asset`, `path`, `format`, `sample_rate`, `channels`, `sample_frames`, `duration_seconds`), `feature`, `feature_parameters` (formulas, `window_samples_max`, `fft_len`, cutoffs, `band_edges_hz`), `fps`, `frame_rate`, `frame_range`, `analysis_frame_count`, `key_step`, `feature_stats` (`raw_min/max/mean`, `normalized_min/max/mean`, `scale`, `silent`, `normalization`), `response` (parameters, formulas, `processed_min/max/mean`), `keyframes` (`count`, `stepped_count`, `first_frame`, `last_frame`, `key_step`, `easing`, `closing_frame`, `closing_semantics`, `preview_limit:5`, bounded `preview` first <=5 keyframes with `frame`/`local_time`/`value`, `last_keyframe`), `clip_start`, `clip_duration`, `created_clip`, `created_channel`, `replaced`, `dry_run`, `applied`, `changed`, `before`/`after` (`revision` = raw project SHA-256, `scene_hash`), `warnings`, and `limits`. Human output without `--json` prints one concise line; JSON mode emits exactly one `ninocut.cli/v1` envelope and empty stderr. Honest limits: baked static keyframes only (audio edits require re-bake), local session-contained audio source only (no live/real-time inputs or timeline mix), normalization is relative to the analyzed range maximum (a loud transient changes quiet-frame mapping), feature/band/onset formulas are simple deterministic heuristics not semantic music detection, and no particles/expressions/custom user functions are supported.

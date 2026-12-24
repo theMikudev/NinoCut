@@ -151,3 +151,32 @@ The HTML export integrates them without changing the hybrid boundary:
 - **Schema/CLI:** the `ninocut.htmlframe/v1` payload schema adds optional
   `timeline` (object or null). Existing payload fields and node/comment schema
   identifiers are unchanged; no new command or required field is introduced.
+
+## Amendment: audit parity fixes for backdrop blends, motion blur, and QA
+
+- **Root adjustment scope backdrops:** an adjustment scope tile must be rendered
+  against the same backdrop as the rasterizer. When a root-level scope contains
+  a non-normal composite blend (including a Multiply/Screen/Add/Overlay
+  adjustment or lower sibling), the shared scope tile is rendered with the
+  scene background as its actual backdrop and marked
+  `data-backdrop-baked="true"` plus `backdrop_baked: true` metadata; the root
+  container background is emitted transparent so the backdrop is composited
+  once. Nested group scopes stay isolated over transparent backdrops exactly
+  like the renderer's offscreen group isolation. This preserves pixel parity
+  between the scope tile and the NinoCut renderer instead of blending against
+  transparent.
+- **Active scene motion blur:** HTML frame export currently emits frame-center
+  semantic DOM and per-node/scope tiles without temporal subframe accumulation.
+  When scene motion blur is active (enabled, shutter > 0, samples > 1), the
+  frame report emits warning `motion_blur_html_export_unsupported`, every
+  rendered scene node carries `motion_blur: unsupported` parity, and the
+  document limitations state the mismatch; raster rendering remains the
+  pixel-accurate path. Export never claims exact parity for motion-blurred
+  frames.
+- **QA honesty:** `project qa` skips confident contrast checks and emits info
+  issue `low_contrast_not_evaluated` when an adjustment layer can affect the
+  text or its backdrop in any composition scope; ellipse/rounded-rect
+  backgrounds must actually contain the text geometry (conservative skip when
+  rotated/uncertain); and `text_hold` probes the pre-range frame so visible
+  intervals that started before the checked range are skipped instead of being
+  misreported as short holds.

@@ -296,7 +296,8 @@ fn parse_target(value: &str) -> Result<Target, ErrorInfo> {
                 || rest == "scale-uniform"
                 || rest.starts_with("position.")
                 || rest.starts_with("rotation.")
-                || rest.starts_with("scale.") =>
+                || rest.starts_with("scale.")
+                || rest.starts_with("scale-uniform.") =>
         {
             rest
         }
@@ -322,9 +323,15 @@ fn parse_target(value: &str) -> Result<Target, ErrorInfo> {
         "rotation.y" => vector(VectorProperty::Rotation, "rotation.y", Some(Axis::Y)),
         "rotation.z" => vector(VectorProperty::Rotation, "rotation.z", Some(Axis::Z)),
         "scale" | "scale-uniform" => vector(VectorProperty::Scale, "scale", None),
-        "scale.x" => vector(VectorProperty::Scale, "scale.x", Some(Axis::X)),
-        "scale.y" => vector(VectorProperty::Scale, "scale.y", Some(Axis::Y)),
-        "scale.z" => vector(VectorProperty::Scale, "scale.z", Some(Axis::Z)),
+        "scale.x" | "scale-uniform.x" => {
+            vector(VectorProperty::Scale, "scale.x", Some(Axis::X))
+        }
+        "scale.y" | "scale-uniform.y" => {
+            vector(VectorProperty::Scale, "scale.y", Some(Axis::Y))
+        }
+        "scale.z" | "scale-uniform.z" => {
+            vector(VectorProperty::Scale, "scale.z", Some(Axis::Z))
+        }
         "position" => vector(VectorProperty::Position, "position", None),
         "position.x" => vector(VectorProperty::Position, "position.x", Some(Axis::X)),
         "position.y" => vector(VectorProperty::Position, "position.y", Some(Axis::Y)),

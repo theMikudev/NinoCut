@@ -320,10 +320,19 @@ M19 engine features are integrated as follows:
   effective adjustment stay normal, nested groups rasterize their own child
   scope, and precomps already bake definitions into precomp tiles. Native and
   plugin effects, masks, own opacity, and blend on adjustments are inside the
-  tile. Leading, hidden, or zero-opacity adjustments with an empty lower
-  backdrop are exact no-ops with no tile or warning. Scope tiles trade DOM
-  editability of baked nodes for pixel fidelity and are cropped to affected
-  alpha bounds (bounded by the target frame).
+  tile. Root-level scopes containing a non-normal blend bake the scene
+  background as the actual renderer backdrop (`data-backdrop-baked="true"`,
+  metadata `backdrop_baked: true`) and emit the root container background
+  transparent; nested group scopes stay isolated over transparent backdrops
+  like the renderer. Leading, hidden, or zero-opacity adjustments with an
+  empty lower backdrop are exact no-ops with no tile or warning. Scope tiles
+  trade DOM editability of baked nodes for pixel fidelity and are cropped to
+  affected alpha bounds (full frame when the backdrop is baked).
+- **Motion blur:** active scene motion blur is not applied by HTML frame
+  export (semantic DOM and per-node/scope tiles use the frame-center state).
+  The report emits warning `motion_blur_html_export_unsupported`, rendered
+  scene nodes carry feature `motion_blur: unsupported`, and limitations state
+  the mismatch; render raster output for pixel-accurate motion blur.
 - **Generic animation channels:** `GenericBool` (for example
   `mask.<id>.enabled` / `.invert`) and generic scalar/color/transform channels
   (mask/effect/gradient parameters) appear in animation comments with
@@ -403,7 +412,8 @@ Read the JSON payload's `parity` counts and the per-node
   cropped to its alpha bounds, and that block's node wrappers/metadata remain
   metadata-only. The object wrapper, metadata, and comments remain; the whole
   frame is never one image unless a single affected scope/tile covers it.
-- **unsupported:** missing media/3D assets or HTML compile errors are not
+- **unsupported:** missing media/3D assets, HTML compile errors, and active
+  scene motion blur (`motion_blur` feature on rendered scene nodes) are not
   reproduced; read `warnings`. Adjustment layers are no longer unsupported.
 
 Limits: browser byte-for-byte parity is not verified by offline tests. Native

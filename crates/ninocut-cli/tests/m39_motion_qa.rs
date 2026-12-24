@@ -12,7 +12,7 @@ use ninocut_core::{Color, FrameRate, NodeId, Time, Vec2, Vec3};
 use ninocut_engine::{Project, SceneRenderer};
 use ninocut_render::Backend;
 use ninocut_scene::{
-    Gradient, GradientStop, Node, NodeKind, Scene, TextStyle, TrackMatte,
+    CornerRadii, Effect, Gradient, GradientStop, Node, NodeKind, Scene, TextStyle, TrackMatte,
 };
 use serde_json::{json, Value};
 
@@ -756,6 +756,205 @@ fn m39_qa_text_hold_and_analytic_contrast_checks() {
             .all(|issue| issue["code"] != "low_contrast"),
         "gradient background contrast must be skipped: {gradient_data}"
     );
+}
+
+#[test]
+fn m39_qa_low_contrast_marks_adjustment_scopes_not_evaluated() {
+    let session = TestSession::new("m39-qa-adjust-contrast");
+    let mut project = base_project(320.0, 180.0, Color::BLACK);
+    project
+        .scene
+        .add_node(rect_node(
+            "white_panel",
+            (60.0, 30.0),
+            (220.0, 120.0),
+            Color::WHITE,
+        ))
+        .unwrap();
+    project
+        .scene
+        .add_node(text_node("text", "Risk", (100.0, 60.0), 18.0, Color::BLACK))
+        .unwrap();
+    let mut grade = Node::adjustment_group(NodeId::new("grade").expect("grade id"));
+    grade.effects.push(Effect::ColorAdjust {
+        brightness: 0.5,
+        contrast: 1.0,
+        saturation: 1.0,
+    });
+    project.scene.add_node(grade).unwrap();
+    let path = project_file(&session, "adjust-contrast.json", &project);
+    let data = ok_data(&qa_command(&session, &path, &[], true));
+    let skipped = find_issue(&data, "low_contrast_not_evaluated", "text");
+    assert_eq!(skipped["severity"], "info");
+    assert!(skipped["details"]["reason"]
+        .as_str()
+        .expect("reason")
+        .contains("grade"));
+    assert!(
+        data["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|issue| issue["code"] != "low_contrast" || issue["node"] != "text"),
+        "adjustment scope must not emit a confident low_contrast result: {data}"
+    );
+    assert_eq!(
+        data["summary"]["by_code"]["low_contrast_not_evaluated"],
+        1
+    );
+    assert_eq!(data["summary"]["infos"], 1);
+    ninocut_schemas::validate_document("motion-qa", &data).expect("schema adjust contrast");
+}
+
+#[test]
+fn m39_qa_text_hold_skips_open_start_intervals_and_reports_closed_short_holds() {
+    let session = TestSession::new("m39-qa-hold-range");
+    let mut project = base_project(320.0, 180.0, Color::BLACK);
+    let fps = project.fps;
+    project
+        .scene
+        .add_node(text_node("mid_hold_start", "Mid", (40.0, 40.0), 18.0, Color::WHITE))
+        .unwrap();
+    attach_clip(
+        &mut project.scene,
+        fps,
+        "mid_hold_start",
+        600,
+        vec![opacity_channel(fps, &[(0, 1.0), (105, 0.0), (599, 0.0)])],
+    );
+    project
+        .scene
+        .add_node(text_node("long_visible", "Long", (40.0, 80.0), 18.0, Color::WHITE))
+        .unwrap();
+    attach_clip(
+        &mut project.scene,
+        fps,
+        "long_visible",
+        600,
+        vec![opacity_channel(fps, &[(0, 1.0), (500, 0.0)])],
+    );
+    project
+        .scene
+        .add_node(text_node("short_inside", "Short", (40.0, 120.0), 18.0, Color::WHITE))
+        .unwrap();
+    attach_clip(
+        &mut project.scene,
+        fps,
+        "short_inside",
+        600,
+        vec![opacity_channel(
+            fps,
+            &[(0, 0.0), (99, 0.0), (100, 1.0), (108, 0.0), (599, 0.0)],
+        )],
+    );
+    let path = project_file(&session, "hold-range.json", &project);
+    let data = ok_data(&qa_command(
+        &session,
+        &path,
+        &["--frame-range", "100:130"],
+        true,
+    ));
+    let issues = data["issues"].as_array().expect("issues");
+    assert!(
+        issues
+            .iter()
+            .all(|issue| !(issue["code"] == "text_hold"
+                && (issue["node"] == "mid_hold_start" || issue["node"] == "long_visible"))),
+        "holds that started before the checked range must not be reported as short: {data}"
+    );
+    let short = find_issue(&data, "text_hold", "short_inside");
+    assert_eq!(short["severity"], "warning");
+    assert_frame_range(&short["frame_range"], 100, 108);
+    assert_eq!(short["details"]["estimated_duration_frames"], 8);
+    assert_eq!(data["summary"]["by_code"]["text_hold"], 1);
+    ninocut_schemas::validate_document("motion-qa", &data).expect("schema hold range");
+}
+
+#[test]
+fn m39_qa_contrast_respects_ellipse_and_rounded_rect_geometry() {
+    let session = TestSession::new("m39-qa-shape-contrast");
+    let mut project = base_project(400.0, 200.0, Color::BLACK);
+    let mut ellipse = Node::new(
+        NodeId::new("ellipse_bg").expect("ellipse id"),
+        NodeKind::Ellipse {
+            radii: Vec2::new(60.0, 60.0),
+        },
+    );
+    ellipse.transform.position = Vec3::new(40.0, 40.0, 0.0);
+    ellipse.material.fill = Some(Color::WHITE);
+    project.scene.add_node(ellipse).unwrap();
+    project
+        .scene
+        .add_node(text_node(
+            "inside_ellipse",
+            "In",
+            (85.0, 85.0),
+            18.0,
+            Color::WHITE,
+        ))
+        .unwrap();
+    project
+        .scene
+        .add_node(text_node(
+            "outside_ellipse",
+            "Out",
+            (44.0, 42.0),
+            14.0,
+            Color::WHITE,
+        ))
+        .unwrap();
+
+    let mut rounded = Node::new(
+        NodeId::new("rounded_bg").expect("rounded id"),
+        NodeKind::Rect {
+            size: Vec2::new(100.0, 100.0),
+            corner_radii: CornerRadii::uniform(40.0),
+        },
+    );
+    rounded.transform.position = Vec3::new(240.0, 40.0, 0.0);
+    rounded.material.fill = Some(Color::WHITE);
+    project.scene.add_node(rounded).unwrap();
+    project
+        .scene
+        .add_node(text_node(
+            "inside_rounded",
+            "In",
+            (278.0, 85.0),
+            18.0,
+            Color::WHITE,
+        ))
+        .unwrap();
+    project
+        .scene
+        .add_node(text_node(
+            "outside_rounded",
+            "Out",
+            (244.0, 42.0),
+            14.0,
+            Color::WHITE,
+        ))
+        .unwrap();
+
+    let path = project_file(&session, "shape-contrast.json", &project);
+    let data = ok_data(&qa_command(&session, &path, &[], true));
+    let contrast_nodes: Vec<&str> = data["issues"]
+        .as_array()
+        .expect("issues")
+        .iter()
+        .filter(|issue| issue["code"] == "low_contrast")
+        .filter_map(|issue| issue["node"].as_str())
+        .collect();
+    assert!(contrast_nodes.contains(&"inside_ellipse"), "{data}");
+    assert!(contrast_nodes.contains(&"inside_rounded"), "{data}");
+    assert!(
+        !contrast_nodes.contains(&"outside_ellipse"),
+        "text at the bounding-box corner outside an ellipse must not get a confident low_contrast issue: {data}"
+    );
+    assert!(
+        !contrast_nodes.contains(&"outside_rounded"),
+        "text outside a rounded-rect corner must not get a confident low_contrast issue: {data}"
+    );
+    ninocut_schemas::validate_document("motion-qa", &data).expect("schema shape contrast");
 }
 
 #[test]

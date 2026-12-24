@@ -152,7 +152,8 @@
             "crowd",
             "judder",
             "flash",
-            "low_contrast"
+            "low_contrast",
+            "low_contrast_not_evaluated"
           ]
         },
         "severity": { "enum": ["error", "warning", "info"] },

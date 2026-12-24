@@ -672,8 +672,15 @@ the affected lower-sibling block through the last effective adjustment into a
 shared embedded PNG scope tile carried by the last adjustment, marks
 adjustments `adjustment: raster_fallback` and affected siblings
 `adjustment_scope: raster_fallback` with metadata-only wrappers, and emits no
-adjustment warning. Later siblings remain normal; scope tiles trade DOM
-editability for pixel fidelity in the baked block.
+adjustment warning; root-level scopes with a non-normal blend bake the scene
+background as the actual backdrop (`data-backdrop-baked="true"`,
+`backdrop_baked: true`) with a transparent root background while nested
+groups stay isolated over transparent backdrops. Active scene motion blur
+emits frame warning `motion_blur_html_export_unsupported` and
+`motion_blur: unsupported` node parity because export uses the frame-center
+state; use raster rendering for pixel-accurate motion blur. Later siblings
+remain normal; scope tiles trade DOM editability for pixel fidelity in the
+baked block.
 
 Track mattes: `node create`/`node update` (alias `node set`) accept
 `--track-matte LAYER_ID[:alpha|luma|alpha-inverted|luma-inverted]`
@@ -1758,7 +1765,7 @@ ninocut audio react box --source .\whoosh.wav --feature high --target scale-unif
 - **Frames:** `START:END` is end-exclusive; default is `0..ceil(audio_sample_frames * fps_num / (sample_rate * fps_den))`. `--fps` must equal project fps (mismatch `invalid_argument`). Mono = arithmetic channel mean (finite-guarded). Per frame `f`, window = samples `[floor(f*sample_rate*den/num), floor((f+1)*sample_rate*den/num))` (>=1), zero-padded past audio end (short audio warns, never fails). Bounds: frames `<= 100000`, end frame `<= 100000000`, keys `<= 100001`, spectral `fft_len <= 65536`, `frames*fft_len <= 536870912`.
 - **Features (pure Rust, deterministic, normalized over the range):** `rms` = `sqrt(mean(x^2))`; `peak` = `max(|x|)`; spectral features use Hann window (`0.5-0.5*cos(2*pi*i/(w-1))`, w>2; 1 for w<=2), fixed FFT `next_power_of_two(ceil(sample_rate*den/num)) >= 2` (radix-2), magnitude `M[k]=|Y[k]|/sum(h)`; `low` <250 Hz (includes DC), `mid` 250..2000 Hz, `high` >=2000 Hz, `band:0..7` fixed log bands `[20*1000^(b/8), 20*1000^((b+1)/8))` Hz (20, 47.43, 112.47, 266.70, 632.46, 1499.94, 3556.56, 8434.33, 20000); band value = `sqrt(sum M[k]^2)` over bins `k*sample_rate/fft_len`. `onset` = half-wave rectified spectral flux `sum_{k=1..=N/2} max(0, M_t[k]-M_{t-1}[k])` with zero previous spectrum at the first analyzed frame. Heuristics only, not beat/tempo/music semantic detection.
 - **Normalization/response:** raw max `>1e-9` -> `normalized = raw/raw_max` (clamped 0..=1) else `silent:true` and zeros with warning. Smoothing: `smoothed[0]=normalized[0]; smoothed[i]=smoothing*smoothed[i-1]+(1-smoothing)*normalized[i]`. Threshold gate: `v<=threshold` or `threshold>=1` -> 0 else `(v-threshold)/(1-threshold)`. Curves: `linear: g`, `ease-in: g^2`, `ease-out: 1-(1-g)^2`, `exponential: (exp(5g)-1)/(exp(5)-1)`. Map: `value = from + curved*(to-from)`. No randomness/wall-clock; identical inputs produce identical keyframes.
-- **Targets (node-validated allowlist):** `opacity` (scalar, clamped 0..=1, warns if endpoints outside), `rotation[.x|.y|.z]` (vec3 degrees), `scale|scale-uniform[.x|.y|.z]`, `position[.x|.y|.z]` (whole-vector sets all axes; component targets vary one axis and keep the node's current static transform components), `style.font_size`/`style.letter_spacing` (text nodes; font size endpoints 0.01..=4096), `corner_radius` (rect/image), `stroke.width` (node with stroke), `effect.<index>.<field>` -> `generic.scalar:effect.<index>.<field>` (blur radius; shadow blur/offset_x/offset_y; glow radius/intensity; color_adjust brightness/contrast/saturation; index must exist and field must match effect type; non-negative fields reject negative endpoints). `transform.` prefix accepted. Invalid node/kind/effect/target -> `invalid_argument` with node/target context; missing node `not_found`.
+- **Targets (node-validated allowlist):** `opacity` (scalar, clamped 0..=1, warns if endpoints outside), `rotation[.x|.y|.z]` (vec3 degrees), `scale|scale-uniform[.x|.y|.z]`, `position[.x|.y|.z]` (whole-vector sets all axes; component targets vary one axis and keep the node's current static transform components), `style.font_size`/`style.letter_spacing` (text nodes; font size endpoints 0.01..=4096), `corner_radius` (rect/image), `stroke.width` (node with stroke), `effect.<index>.<field>` -> `generic.scalar:effect.<index>.<field>` (blur radius; shadow blur/offset_x/offset_y; glow radius/intensity; color_adjust brightness/contrast/saturation; index must exist and field must match effect type; non-negative fields reject negative endpoints). `scale-uniform.x|y|z` aliases `scale.x|y|z` and canonicalizes accordingly. `transform.` prefix accepted. Invalid node/kind/effect/target -> `invalid_argument` with node/target context; missing node `not_found`.
 - **Keys/clips:** keys at `START + k*key_step` while `< END`, plus closing key at frame `END` holding last analyzed value; all easing `linear`; `key_step >= 1` (default 1). New clip starts at `Time::from_frames(START, fps)` with `duration = Time::from_frames(END-START, fps)`; existing clip span is preserved and keys outside it fail `invalid_argument` (pick another `--clip` or update clip duration). Keyframe times are exact rationals relative to clip start.
 - **Atomic/safe:** `--dry-run` validates/analyzes and returns planned keyframes/hashes without writing or notifying. Apply re-checks bytes, atomically saves, verifies readback, sends one watcher notification, and rolls back exact original bytes on verification/notification failure when the file still matches written bytes. Failures never write or notify. Payload (`ninocut.audio.react/v1`): `schema`, `project`, `session`, `node`, `clip`, `target`, `path`, `value_kind`, `source`, `feature`, `feature_parameters`, `fps`, `frame_rate`, `frame_range`, `analysis_frame_count`, `key_step`, `feature_stats` (`raw_min/max/mean`, `normalized_min/max/mean`, `scale`, `silent`), `response` (`processed_min/max/mean`), `keyframes` (`count`, `stepped_count`, `first_frame`, `last_frame`, `easing`, `closing_frame`, bounded `preview` <=5, `last_keyframe`), `clip_start`, `clip_duration`, `created_clip`, `created_channel`, `replaced`, `dry_run`, `applied`, `changed`, `before`/`after` (`revision`, `scene_hash`), `warnings`, `limits`. Human output prints one line; JSON is one `ninocut.cli/v1` envelope with empty stderr.
 - **Honest limits:** baked static keyframes (re-bake after audio edits), local session-contained audio only (no live/real-time inputs or timeline mix), normalization relative to range max (loud transients shift quiet-frame mapping), simple fixed FFT/energy/onset heuristics (no beat/music semantic detection), no particles/expressions/custom user functions.
@@ -2225,16 +2232,20 @@ WebP outputs are silent.
   for visible text and `logo`-tagged nodes), `overlap` (visible painted leaves;
   excludes groups/adjustment/precomps/HTML containers/ancestors/track-matte
   pairs; geometric only), `text_hold` (closed visible text intervals shorter
-  than threshold; `fix.duration_frames`; open holds/sub-step transitions
-  skipped), `crowd` (> threshold visible painted leaves changing transform or
+  than threshold; `fix.duration_frames`; pre-range open-start intervals and
+  open holds/sub-step transitions skipped), `crowd` (> threshold visible painted leaves changing transform or
   world bounds >0.5 px between consecutive samples), `judder` (world-bounds
   center translation acceleration >= 2000 px/s^2 across three samples; not
   rotation/scale/optical/sub-sample), `flash` (analytic solid-color/bounds/
   opacity frame proxy with >=0.35 adjacent change and reversal; not
   pixel-accurate; gradients/images/video/HTML/meshes/glyphs/masks/effects
-  excluded), and `low_contrast` (analytic WCAG solid text over opaque solid
-  scene background or fully covering opaque solid rect/ellipse with no later
-  overlap/effects/masks/blends; ratio <3.0; gradients/images/etc skipped).
+  excluded), `low_contrast` (analytic WCAG solid text over opaque solid
+  scene background or fully covering opaque solid rect/ellipse/rounded rect
+  with real ellipse/rounded geometry containment; ratio <3.0; gradients/images/
+  rotated/uncertain shapes/etc skipped), and `low_contrast_not_evaluated`
+  (info issue with reason when adjustment layers can affect the text or its
+  backdrop in any composition scope, so no confident low_contrast/no-issue
+  conclusion is emitted).
   Issues carry `code`, `severity`, `node`/`nodes`, `frame_range`, `message`,
   `fix`, `suggested_action`, `details`, sorted/deduplicated and truncated at
   `--max-issues` with full summary counts.
@@ -2377,8 +2388,11 @@ WebP outputs are silent.
   [--fps RATE] [--backend auto|cpu|gpu] --session-id <ID> --json` exports the
   complete evaluated frame as standalone inert HTML with per-node parity
   metadata (adjustment layers use shared raster-fallback scope tiles with
-  `adjustment`/`adjustment_scope` features and no unsupported warning);
-  details are in the `html-scenes` skill.
+  `adjustment`/`adjustment_scope` features and no unsupported warning;
+  root-level non-normal scopes bake the scene backdrop with a transparent root
+  background; active scene motion blur emits
+  `motion_blur_html_export_unsupported` warning and `motion_blur: unsupported`
+  parity); details are in the `html-scenes` skill.
 
 ## 6. Validation, inspection, and contact sheets
 

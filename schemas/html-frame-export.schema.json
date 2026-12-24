@@ -35,11 +35,11 @@
     "bytes": { "type": "integer", "minimum": 0 },
     "parity": {
       "$ref": "#/$defs/parity_counts",
-      "description": "Per-object parity counts. Adjustment layers and their affected lower-sibling block are raster_fallback (shared scope PNG tile); missing assets/compile errors remain unsupported, and no adjustment-specific unsupported warning is emitted."
+      "description": "Per-object parity counts. Adjustment layers and their affected lower-sibling block are raster_fallback (shared scope PNG tile; root-level scopes with a non-normal blend bake the scene background as the actual backdrop); missing assets/compile errors and active scene motion blur (motion_blur parity feature on every rendered scene node) remain unsupported, and no adjustment-specific unsupported warning is emitted."
     },
     "warnings": {
       "type": "array",
-      "description": "Renderer warnings at the exported frame; HTML frame export no longer emits adjustment_html_export_unsupported.",
+      "description": "Renderer warnings at the exported frame plus motion_blur_html_export_unsupported when active scene motion blur is not applied by HTML frame export; HTML frame export no longer emits adjustment_html_export_unsupported.",
       "items": { "$ref": "#/$defs/warning" }
     },
     "timeline": {
