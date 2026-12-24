@@ -309,7 +309,7 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
 
 ## Media and codec facts (M24-M26)
 
-- Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `avif`, `heic`, `heif`, `qoi`, `pnm`, `ppm`, `pgm`, `pbm`, `pam`, `psd`, `pcx`, `ras`, `sun`, `sgi`, `rgb`, `bw`, `rgba`, `glb`, `gltf`,
+- Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `avif`, `heic`, `heif`, `qoi`, `pnm`, `ppm`, `pgm`, `pbm`, `pam`, `psd`, `pcx`, `xwd`, `ras`, `sun`, `sgi`, `rgb`, `bw`, `rgba`, `glb`, `gltf`,
   `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `oga`, `opus`. PNG/JPEG/HEIC/HEIF and
   single-frame GIF/WebP are still; multi-frame GIF/WebP store all
   frames/delays/loop metadata, select frames deterministically at playhead
@@ -358,7 +358,7 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   (`--quality` JPEG/Ogg, `--bitrate` MP3/AAC, `--codec` Ogg, `--bit-depth 8|16`
   for `.png` targets; 16-bit PNG preserve/upsample/HDR clamp+sRGB OETF),
   inapplicable flags typed errors; probe adds PNG `image_bits_per_channel`/
-  `image_color_type`, KTX2 `image_vk_format`/`image_type_size`/`image_mip_levels`, and QOI/Netpbm/PSD/PCX/Sun Raster/SGI RGB `image_channels` (plus QOI `image_colorspace`, Netpbm/PSD/PCX/SGI RGB `image_color_type`, PCX/SGI RGB `image_compression`, Sun Raster/SGI RGB `video_bits_per_pixel`, SGI RGB bits 8 + channels 1/2/3/4 grayscale/grayscale_alpha/rgb/rgba + raw/rle + video_bits_per_pixel 8/16/24/32, and PSD `image_color_mode`/`image_compression`). See `docs/codecs.md`.
+  `image_color_type`, KTX2 `image_vk_format`/`image_type_size`/`image_mip_levels`, and QOI/Netpbm/PSD/PCX/XWD/Sun Raster/SGI RGB `image_channels` (plus QOI `image_colorspace`, Netpbm/PSD/PCX/SGI RGB `image_color_type`, PCX/SGI RGB `image_compression`, Sun Raster/SGI RGB/XWD `video_bits_per_pixel`, XWD rgb/indexed/grayscale/blackandwhite + channels 3/1 + raw compression, SGI RGB bits 8 + channels 1/2/3/4 grayscale/grayscale_alpha/rgb/rgba + raw/rle + video_bits_per_pixel 8/16/24/32, and PSD `image_color_mode`/`image_compression`). See `docs/codecs.md`.
 
 ## Motion recipes
 

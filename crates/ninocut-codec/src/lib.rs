@@ -50,7 +50,9 @@
 //! type 2, 1/8/24/32-bit depths, equal-RGB colormaps, deterministic 24-bit
 //! BGR standard encode), SGI RGB (.sgi/.rgb/.bw/.rgba big-endian 512-byte
 //! header, verbatim/RLE bpc=1, 1..=4 channels to straight RGBA8, deterministic
-//! 24-bit RGB verbatim encode), QOI
+//! 24-bit RGB verbatim encode), XWD (X Window Dump v7 header, ZPixmap/XYBitmap/
+//! XYPixmap, TrueColor masks/indexed tables/grayscale, deterministic 32-bit
+//! little-endian TrueColor encode), QOI
 //! (lossless RGB/RGBA straight-alpha decode/encode), Netpbm (P1-P7
 //! PBM/PGM/PPM/PAM decode, deterministic P6 PPM encode), PSD (v1 composite
 //! RGB/Grayscale/CMYK 8/16-bit Raw/RLE decode, deterministic minimal RGB8/RGBA8
@@ -128,6 +130,7 @@ mod webm;
 mod webp;
 mod xbm;
 mod xpm;
+mod xwd;
 mod yuv;
 
 pub use aiff::{
@@ -280,6 +283,10 @@ pub use xbm::{
 pub use xpm::{
     MAX_XPM_COLORS, MAX_XPM_DIMENSION, MAX_XPM_INPUT_BYTES, MAX_XPM_OUTPUT_BYTES, MAX_XPM_PIXELS,
     decode_xpm, encode_xpm,
+};
+pub use xwd::{
+    MAX_XWD_COLORS, MAX_XWD_DIMENSION, MAX_XWD_INPUT_BYTES, MAX_XWD_OUTPUT_BYTES,
+    MAX_XWD_PIXELS, MAX_XWD_WORKING_BYTES, decode_xwd, encode_xwd,
 };
 pub use theora::{decode_theora_ogv, encode_theora_ogv};
 pub use tiff::{

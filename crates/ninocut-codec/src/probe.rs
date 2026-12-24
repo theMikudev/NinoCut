@@ -34,6 +34,7 @@ pub enum ContainerFormat {
     Pcx,
     SunRaster,
     SgiRgb,
+    Xwd,
     Psd,
     Avi,
     Mp4,
@@ -184,6 +185,8 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         ContainerFormat::SunRaster
     } else if crate::sgi::looks_like_sgi(prefix) {
         ContainerFormat::SgiRgb
+    } else if crate::xwd::looks_like_xwd(prefix) {
+        ContainerFormat::Xwd
     } else {
         ContainerFormat::Unknown
     }

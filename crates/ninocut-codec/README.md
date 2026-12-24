@@ -76,6 +76,7 @@ documented in `docs/codecs.md`.
   64 Mi pixels, 256 MiB input/output. Probe reports `image_vk_format`,
   `image_type_size`, `image_mip_levels`, `video_bits_per_pixel`,
   `video_pixel_format`, and `image_compression`.
+- XWD (X Window Dump, `.xwd`) stills with no new dependency: strict version 7 100-byte XWDFileHeader with fixed offset-28 byte_order endianness detection (LSBFirst little-endian / MSBFirst big-endian), header_size/window-name bounds, exact color table + data length, ZPixmap 1/8/16/24/32 TrueColor masks, 1/8-bit indexed XWDColor tables, grayscale ramps/tables, 1-bit XYBitmap, and MSB-first XYPixmap planes depth 1..=32 to opaque RGBA8 (alpha 255; no XWD alpha), deterministic little-endian ZPixmap TrueColor 32 bpp depth 24 encode dropping alpha; bounded 16,384 side/64 Mi pixels/256 Mi input/output/256 MiB image data; DirectColor and unsupported variants typed unsupported; probe label `xwd`.
 - TIFF stills via pure-Rust `tiff` (`default-features = false`, deflate+lzw):
   first-page 8-bit grayscale (WhiteIsZero/BlackIsZero), RGB, and RGBA chunky
   decode with uncompressed/Deflate/LZW; deterministic uncompressed
