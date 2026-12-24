@@ -9,6 +9,20 @@ may contain breaking changes.
 
 ### Added
 
+- **Audio-reactive animation v1 (M38, branch CI 51503871518):**
+  `ninocut audio react` analyzes a project asset or session-contained audio
+  source deterministically (per-frame Hann window + radix-2 FFT; rms/peak/
+  low/mid/high/band:0..7/onset features, range-max normalization, one-pole
+  smoothing, threshold gate, linear/ease-in/ease-out/exponential curves) and
+  bakes normal editable animation keyframes for allowlisted node targets
+  (opacity, rotation/scale/position components, text font_size/letter_spacing,
+  corner_radius, stroke.width, scalar effect parameters), with clip selection,
+  `--replace`, `--dry-run`, atomic save/notification/rollback and
+  `ninocut.audio.react/v1` report/schema (`schemas/audio-react.schema.json`).
+  Limits: baked keyframes (re-bake after audio changes, no live modifier), no
+  timeline mixing, FFT/energy/onset heuristics not beat detection, bounded
+  frame/key/FFT caps. Docs/skills/tests/capabilities updated.
+
 - **DDS BC4 and KTX2 BC1/BC3/BC4/BC5 decode (M35, branch CI 51484550755):**
   DDS decodes legacy `ATI1`/`BC4U` and DX10 `BC4_UNORM` single-channel blocks;
   KTX2 decodes 2D single-face level-0 BC1_RGB/BC1_RGBA/BC3/BC4/BC5 UNORM/SRGB

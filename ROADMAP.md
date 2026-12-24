@@ -1936,10 +1936,39 @@ Collected feature ideas (2026-12-22):
   32 full renders/output frame. Schemas/ADR 0044/docs/skills/tests updated.
   Remaining: transform-based vector/pixel motion blur and isolated per-layer
   pixel blur beyond v1 temporal accumulation.
-- **Audio-Reactive Animation System (very high priority):** audio analysis
-  driving animation parameters via mappings (bass -> scale, treble -> glow,
-  beat -> position/rotation, RMS -> opacity, FFT bands -> particles, onsets ->
-  triggers) with smoothing, thresholds, curves and custom mapping functions.
+- **Audio-Reactive Animation v1 (implemented, branch CI 51503871518):**
+  `ninocut audio react <NODE> --source <ASSET_ID|FILE> --feature
+  <rms|peak|low|mid|high|band:0..7|onset> --target <opacity|rotation[.x|.y|.z]|
+  scale|scale-uniform[.x|.y|.z]|position[.x|.y|.z]|style.font_size|
+  style.letter_spacing|corner_radius|stroke.width|effect.<index>.<field>>
+  --from F --to F [--smoothing 0..1] [--threshold 0..1]
+  [--curve linear|ease-in|ease-out|exponential] [--frame-range START:END]
+  [--key-step N] [--fps RATE] [--clip ID] [--replace] [--dry-run]
+  [--project FILE] [--json]` (`ninocut.audio.react/v1`,
+  `schemas/audio-react.schema.json`) — source via project asset id or
+  session-contained audio path decoded through existing native pipeline,
+  deterministic mono mixdown, fixed per-frame Hann windows + radix-2 FFT,
+  features rms/peak/low(<250Hz incl DC)/mid(250..2000)/high(>=2000)/8 log bands
+  (20..20000Hz)/onset (half-wave rectified spectral flux), range-max
+  normalization with silence epsilon 1e-9, one-pole smoothing, threshold gate,
+  curves (linear/square/ease-out compensated/exponential), mapping from + g*(to-
+  from). Target allowlist matches actual animatable channels (opacity clamped
+  0..1 with warning; rotation/scale/position vec3 or components preserving
+  static base others; text font_size/letter_spacing; rect/image corner_radius;
+  stroke.width; effect scalar channels e.g. blur radius, shadow, glow,
+  color_adjust). Bakes normal editable keyframes in clip `audio-react`
+  (`--clip` override), exact rational clip start/duration, keys at START+k*step
+  plus closing key at END holding last value, linear easing; `--replace`
+  overwrites channel preserving modifiers/unrelated channels, conflict without
+  it typed invalid_state; --dry-run/changed:false no writes/notifications;
+  atomic save with stale-byte recheck, bounded readback, single notify, exact-
+  byte rollback; result report schema with stats/preview<=5/clip metadata/
+  before-after revisions/hashes/warnings/limits. Limits: baked static keyframes
+  (re-bake after audio edits, not live runtime modifier), no timeline mixing,
+  normalization relative to analyzed range, simple FFT/energy/onset heuristics
+  (not beat/music semantic detection), caps 100k frames/100,001 keys/FFT
+  <=65,536/frames*fft_len<=536M, no particles/expressions/custom functions.
+  Capabilities/help/docs/skills/schema/tests updated.
 - **Advanced Typography Engine:** per-character/word/line text animators,
   range selectors, stagger/randomization, text on paths, per-character
   rotate/scale/blur/opacity, auto reveals, text morphing and optional
