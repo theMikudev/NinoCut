@@ -1302,7 +1302,7 @@ pub(crate) fn extended_audio_to_buffer(
 }
 
 pub(crate) fn extended_audio_sample_scale(
-    bits_per_sample: u32,
+    bits_per_sample: u8,
 ) -> Result<f32, ninocut_codec::CodecError> {
     match bits_per_sample {
         8 => Ok(128.0f32),
