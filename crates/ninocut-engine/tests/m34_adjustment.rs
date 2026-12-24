@@ -906,13 +906,25 @@ fn html_export_root_multiply_adjustment_scope_bakes_backdrop_and_matches_rendere
     let nested_reference = render_cpu(&nested);
     let nested_tile = data_uri_frame(&nested_export.html, "grade");
     assert_eq!((nested_tile.width(), nested_tile.height()), (16, 8));
-    assert_eq!(
-        nested_tile.pixels(),
-        nested_reference.frame.pixels(),
-        "nested Multiply adjustment scope tile must match isolated group rendering"
+    for y in 0..8 {
+        for x in 0..16 {
+            assert_eq!(
+                nested_tile.pixel(x, y),
+                nested_reference.frame.pixel(x, y),
+                "nested Multiply adjustment scope tile must match isolated group rendering at ({x},{y})"
+            );
+        }
+    }
+    let nested_background = nested_reference.frame.pixel(20, 4).expect("background pixel");
+    assert!(
+        nested_background[0].abs_diff(128) <= 1
+            && nested_background[1].abs_diff(128) <= 1
+            && nested_background[2].abs_diff(128) <= 1
+            && nested_background[3] == 255,
+        "unexpected nested scene background pixel: {nested_background:?}"
     );
     assert!(!nested_export.html.contains("data-backdrop-baked=\"true\""));
-    assert!(nested_export.html.contains("background-color:rgba(128, 128, 128, 255);"));
+    assert!(nested_export.html.contains("background-color:rgba(128, 128, 128, 1);"));
 }
 
 #[test]
