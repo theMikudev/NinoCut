@@ -323,10 +323,14 @@ fn xwd_zpixmap_decodes_truecolor_endianness_masks_padding_and_gray() {
     spec_pad.bytes_per_line = 16;
     spec_pad.window_width = 3;
     let mut data_pad = Vec::new();
-    for [r, g, b] in pixels {
-        data_pad.extend_from_slice(&[b, g, r, 0xFF]);
+    for row in 0..2usize {
+        for column in 0..3usize {
+            let [r, g, b] = pixels[row * 3 + column];
+            data_pad.extend_from_slice(&[b, g, r, 0xFF]);
+        }
         data_pad.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
     }
+    assert_eq!(data_pad.len(), 32);
     let frame = decode_xwd(&spec_pad.stream(&data_pad)).expect("decode padded rows");
     for (index, [r, g, b]) in pixels.iter().enumerate() {
         assert_pixel(&frame, (index % 3) as u32, (index / 3) as u32, [*r, *g, *b, 255]);
@@ -646,7 +650,7 @@ fn xwd_rejects_malformed_unsupported_and_probes_paths() {
         bad[28..32].copy_from_slice(&pattern);
         assert!(
             matches!(decode_xwd(&bad), Err(CodecError::Decode(_))),
-            "expected decode error for byte_order bytes {pattern:02X?}"
+            "expected decode error for byte_order bytes {pattern:?}"
         );
     }
     let mut inconsistent_be = Spec::truecolor_le(2, 2);
