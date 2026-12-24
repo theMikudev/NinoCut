@@ -356,8 +356,6 @@ fn capabilities_help_and_schema_cover_audio_react() {
         "key-step",
         "fps",
         "clip",
-        "replace",
-        "dry-run",
         "project",
     ] {
         let meta = flag(long);
@@ -367,8 +365,14 @@ fn capabilities_help_and_schema_cover_audio_react() {
         );
         assert_eq!(meta["takes_value"], true, "--{long}");
     }
-    assert_eq!(flag("replace")["takes_value"], false);
-    assert_eq!(flag("dry-run")["takes_value"], false);
+    for long in ["replace", "dry-run"] {
+        let meta = flag(long);
+        assert!(
+            meta["help"].as_str().is_some_and(|help| !help.is_empty()),
+            "--{long} help missing: {meta}"
+        );
+        assert_eq!(meta["takes_value"], false, "--{long}");
+    }
     assert_eq!(flag("key-step")["default"], "1");
     assert_eq!(flag("smoothing")["default"], "0");
     assert_eq!(flag("threshold")["default"], "0");
