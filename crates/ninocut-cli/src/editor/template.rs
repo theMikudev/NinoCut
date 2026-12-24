@@ -4632,6 +4632,7 @@ pub fn apply(
     if !state.present {
         return Err(missing_template_error(&state.path, &project_file));
     }
+    let definition = ensure_valid_definition(&state, &project_file)?;
     let values_raw = read_values_file(&values_file, session_id)?;
     let values_value: Value = serde_json::from_str(&values_raw).map_err(|error| {
         ErrorInfo::new(
@@ -4656,23 +4657,20 @@ pub fn apply(
     for (key, value) in values_object {
         values.insert(key.clone(), value.clone());
     }
-    if let Some(definition) = state.definition.as_ref() {
-        let locks = TemplateLocks::from_definition(definition);
-        for (slot_name, slot) in &definition.slots {
-            if !values.contains_key(slot_name) {
-                continue;
-            }
-            if let Some((property, reason)) = locks.locked_target_reason(slot) {
-                return Err(locked_mutation_error(
-                    "project.template.apply",
-                    &slot.target.node,
-                    property.as_deref(),
-                    format!("slot `{slot_name}` attempts to modify a locked target: {reason}"),
-                ));
-            }
+    let locks = TemplateLocks::from_definition(definition);
+    for (slot_name, slot) in &definition.slots {
+        if !values.contains_key(slot_name) {
+            continue;
+        }
+        if let Some((property, reason)) = locks.locked_target_reason(slot) {
+            return Err(locked_mutation_error(
+                "project.template.apply",
+                &slot.target.node,
+                property.as_deref(),
+                format!("slot `{slot_name}` attempts to modify a locked target: {reason}"),
+            ));
         }
     }
-    let definition = ensure_valid_definition(&state, &project_file)?;
     for slot_name in values.keys() {
         if !definition.slots.contains_key(slot_name) {
             return Err(unknown_slot_error(slot_name));
@@ -5547,6 +5545,7 @@ pub fn vary(
     if !state.present {
         return Err(missing_template_error(&state.path, &project_file));
     }
+    let definition = ensure_valid_definition(&state, &project_file)?;
     if !(1..=MAX_VARIATION_VARIANTS).contains(&max_variants) {
         return Err(variation_limit_error(
             format!(
@@ -5570,19 +5569,8 @@ pub fn vary(
             "axes",
         ));
     }
-    let definition_candidate = match state.definition.as_ref() {
-        Some(definition) => definition,
-        None => {
-            ensure_valid_definition(&state, &project_file)?;
-            return Err(ErrorInfo::new(
-                ErrorCode::Internal,
-                "project template definition is missing after validation",
-            ));
-        }
-    };
-    let locks = TemplateLocks::from_definition(definition_candidate);
-    validate_variation_axis_names(definition_candidate, &axis, &locks)?;
-    let definition = ensure_valid_definition(&state, &project_file)?;
+    let locks = TemplateLocks::from_definition(definition);
+    validate_variation_axis_names(definition, &axis, &locks)?;
     let axes = build_variation_axes(definition, &axis)?;
     let total_combinations = total_variation_combinations(&axes)?;
     let cap = total_combinations.min(max_variants);

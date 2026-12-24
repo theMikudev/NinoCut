@@ -220,6 +220,12 @@ fn archived_font_bytes(replacement: &str) -> Vec<u8> {
     bytes
 }
 
+fn oversized_font_bytes(base: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0u8; 64 * 1024 * 1024 + 1024 * 1024];
+    bytes[..base.len()].copy_from_slice(base);
+    bytes
+}
+
 fn archive_entries(path: &Path) -> BTreeMap<String, Vec<u8>> {
     let bytes = std::fs::read(path).expect("read package bytes");
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("open .ncpkg zip archive");
@@ -870,6 +876,196 @@ fn collect_bundles_used_user_fonts_and_respects_font_override() {
         "Nino Test",
         "override_font_not_bundled"
     ));
+}
+
+#[test]
+fn collect_bundles_used_user_fonts_case_insensitively() {
+    let harness = Harness::new("m38-font-case");
+    std::fs::create_dir_all(&harness.user_fonts).expect("create user font dir");
+    let font = archived_font_bytes("Nino Test");
+    std::fs::write(harness.user_fonts.join("NinoTest-Regular.ttf"), &font).unwrap();
+    let project = harness.project("FontCase");
+    harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "text", "--id", "title", "--content", "Hello",
+            "--font-family", "nino TEST",
+        ],
+        &project,
+    ));
+    let output = harness.root.join("font-case.ncpkg");
+    harness.ok(&with_project(
+        &["project", "collect", "--output", output.to_str().unwrap()],
+        &project,
+    ));
+    let entries = archive_entries(&output);
+    assert_eq!(
+        entries.get("fonts/NinoTest-Regular.ttf").expect("case-insensitive font entry"),
+        &font
+    );
+    let manifest = package_manifest(&entries);
+    let item = find_item(&manifest["fonts"]["items"], "family", "nino TEST");
+    assert_eq!(item["available"], true);
+    assert_eq!(item["source"], "user");
+    assert_eq!(
+        item["archive_paths"],
+        json!(["fonts/NinoTest-Regular.ttf"])
+    );
+    let bundled = manifest["fonts"]["bundled_files"].as_array().unwrap();
+    assert_eq!(bundled.len(), 1);
+    assert_eq!(bundled[0]["filename"], "NinoTest-Regular.ttf");
+    assert!(bundled[0]["families"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|family| family.as_str() == Some("Nino Test")));
+}
+
+#[test]
+fn collect_skips_unused_unsafe_oversized_and_symlinked_user_fonts() {
+    let harness = Harness::new("m38-font-unused-unsafe");
+    std::fs::create_dir_all(&harness.user_fonts).expect("create user font dir");
+    let used_font = archived_font_bytes("Nino Test");
+    let unused_font = archived_font_bytes("UnusedFnt");
+    std::fs::write(harness.user_fonts.join("NinoTest-Regular.ttf"), &used_font).unwrap();
+    std::fs::write(harness.user_fonts.join(".hidden.ttf"), &unused_font).unwrap();
+    std::fs::write(
+        harness.user_fonts.join("HugeUnused.ttf"),
+        oversized_font_bytes(&unused_font),
+    )
+    .unwrap();
+    let _ = try_symlink_file(
+        &harness.user_fonts.join(".hidden.ttf"),
+        &harness.user_fonts.join("LinkedUnused.ttf"),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let name = std::ffi::OsString::from_vec(b"nonutf8-\xFF.ttf".to_vec());
+        std::fs::write(harness.user_fonts.join(name), &unused_font).unwrap();
+    }
+    let project = harness.project("FontUnused");
+    harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "text", "--id", "title", "--content", "Hello",
+            "--font-family", "Nino Test",
+        ],
+        &project,
+    ));
+    let output = harness.root.join("fonts-unused.ncpkg");
+    harness.ok(&with_project(
+        &["project", "collect", "--output", output.to_str().unwrap()],
+        &project,
+    ));
+    let entries = archive_entries(&output);
+    assert_eq!(
+        entries.get("fonts/NinoTest-Regular.ttf").expect("used font entry"),
+        &used_font
+    );
+    assert!(!entries.keys().any(|path| path.contains("hidden")));
+    assert!(!entries.keys().any(|path| path.contains("HugeUnused")));
+    assert!(!entries.keys().any(|path| path.contains("LinkedUnused")));
+    let manifest = package_manifest(&entries);
+    assert_eq!(manifest["fonts"]["bundled_files"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn collect_rejects_used_oversized_and_unsafe_user_fonts() {
+    let oversized_harness = Harness::new("m38-font-huge-used");
+    std::fs::create_dir_all(&oversized_harness.user_fonts).expect("create user font dir");
+    let huge = archived_font_bytes("Nino Test");
+    std::fs::write(
+        oversized_harness.user_fonts.join("NinoTest-Huge.ttf"),
+        oversized_font_bytes(&huge),
+    )
+    .unwrap();
+    let project = oversized_harness.project("FontHugeUsed");
+    oversized_harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "text", "--id", "title", "--content", "Hello",
+            "--font-family", "Nino Test",
+        ],
+        &project,
+    ));
+    let output = oversized_harness.root.join("font-huge.ncpkg");
+    let error = oversized_harness.err(
+        &with_project(
+            &["project", "collect", "--output", output.to_str().unwrap()],
+            &project,
+        ),
+        "invalid_argument",
+    );
+    assert_eq!(error["error"]["context"]["kind"], "package_limit");
+    assert!(!output.exists());
+
+    let unsafe_harness = Harness::new("m38-font-unsafe-used");
+    std::fs::create_dir_all(&unsafe_harness.user_fonts).expect("create user font dir");
+    std::fs::write(unsafe_harness.user_fonts.join(".hidden.ttf"), &huge).unwrap();
+    let unsafe_project = unsafe_harness.project("FontUnsafeUsed");
+    unsafe_harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "text", "--id", "title", "--content", "Hello",
+            "--font-family", "Nino Test",
+        ],
+        &unsafe_project,
+    ));
+    let unsafe_output = unsafe_harness.root.join("font-unsafe.ncpkg");
+    let error = unsafe_harness.err(
+        &with_project(
+            &["project", "collect", "--output", unsafe_output.to_str().unwrap()],
+            &unsafe_project,
+        ),
+        "invalid_argument",
+    );
+    assert_eq!(error["error"]["context"]["kind"], "unsafe_package_path");
+    assert!(!unsafe_output.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn collect_bundles_colon_plugin_id_with_encoded_archive_path() {
+    let harness = Harness::new("m38-colon-plugin");
+    let (wasm, installed_manifest) = install_test_plugin(&harness, "acme:glow", "1.0.0");
+    let project = harness.project("ColonPlugin");
+    harness.ok(&with_project(
+        &["node", "create", "--kind", "rect", "--id", "box", "--size", "4,4"],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &["node", "plugin-effect", "add", "box", "--plugin", "acme:glow"],
+        &project,
+    ));
+    let output = harness.root.join("colon-plugin.ncpkg");
+    harness.ok(&with_project(
+        &["project", "collect", "--output", output.to_str().unwrap()],
+        &project,
+    ));
+    let entries = archive_entries(&output);
+    let manifest = package_manifest(&entries);
+    let plugin = find_item(&manifest["plugins"]["items"], "id", "acme:glow");
+    assert_eq!(plugin["installed"], true);
+    assert_eq!(plugin["status"], "installed");
+    assert_eq!(
+        plugin["manifest_archive_path"],
+        "plugins/%acme%3Aglow/marketplace.json"
+    );
+    assert_eq!(
+        plugin["wasm_archive_path"],
+        "plugins/%acme%3Aglow/plugin.wasm"
+    );
+    assert_eq!(
+        entries
+            .get("plugins/%acme%3Aglow/marketplace.json")
+            .expect("encoded manifest entry"),
+        &installed_manifest
+    );
+    assert_eq!(
+        entries
+            .get("plugins/%acme%3Aglow/plugin.wasm")
+            .expect("encoded wasm entry"),
+        &wasm
+    );
+    assert!(manifest["dependencies"]["plugins"] == json!(["acme:glow"]));
+    assert!(!entries.keys().any(|path| path.contains(':')));
 }
 
 #[test]

@@ -414,6 +414,110 @@ fn project_info_update_validate_save_and_html_states() {
 }
 
 #[test]
+fn node_delete_and_import_replace_reconcile_html_states() {
+    let harness = Harness::new("html-state-reconcile");
+    let project = harness.project("HtmlStates");
+    let markup = r#"<style>#card:hover { background: #ff0000; }</style><div id="card" style="width:20px;height:20px"></div>"#;
+    harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "html", "--id", "hero", "--markup", markup, "--size",
+            "120,60",
+        ],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "html", "--id", "hero-child", "--parent", "hero",
+            "--markup", markup, "--size", "60,30",
+        ],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "html", "--id", "alive", "--markup", markup, "--size",
+            "60,30",
+        ],
+        &project,
+    ));
+    for node in ["hero", "hero-child", "alive"] {
+        harness.ok(&with_project(
+            &[
+                "project", "state", "--node", node, "--element", "card", "--state", "hover",
+            ],
+            &project,
+        ));
+    }
+    harness.ok(&with_project(&["node", "delete", "hero"], &project));
+    let loaded = ninocut_engine::Project::load(&project).expect("project valid after delete");
+    loaded.validate().expect("validated project after delete");
+    assert!(!loaded.html_states.contains_key(&ninocut_core::NodeId::new("hero").unwrap()));
+    assert!(!loaded
+        .html_states
+        .contains_key(&ninocut_core::NodeId::new("hero-child").unwrap()));
+    let alive_id = ninocut_core::NodeId::new("alive").unwrap();
+    assert!(loaded
+        .html_states_for(&alive_id)
+        .and_then(|states| states.get("card"))
+        .is_some());
+    let raw = std::fs::read_to_string(&project).expect("read project");
+    assert!(!raw.contains("hero-child"));
+    harness.ok(&with_project(&["project", "validate"], &project));
+
+    harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "html", "--id", "replace-me", "--markup", markup,
+            "--size", "60,30",
+        ],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "project", "state", "--node", "replace-me", "--element", "card", "--state",
+            "hover",
+        ],
+        &project,
+    ));
+    let import_file = harness.root.join("replace-html-with-rect.json");
+    std::fs::write(
+        &import_file,
+        serde_json::to_string_pretty(&serde_json::json!([
+            {
+                "id": "replace-me",
+                "kind": "rect",
+                "name": "Replaced",
+                "size": {"x": 10.0, "y": 10.0}
+            }
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let imported = harness.ok(&with_project(
+        &[
+            "node",
+            "import",
+            import_file.to_str().unwrap(),
+            "--replace",
+        ],
+        &project,
+    ));
+    assert_eq!(imported["replaced"], serde_json::json!(["replace-me"]));
+    let loaded = ninocut_engine::Project::load(&project).expect("project valid after replace");
+    loaded.validate().expect("validated project after replace");
+    let replace_id = ninocut_core::NodeId::new("replace-me").unwrap();
+    assert!(!loaded.html_states.contains_key(&replace_id));
+    assert!(loaded
+        .html_states_for(&alive_id)
+        .and_then(|states| states.get("card"))
+        .is_some());
+    harness.ok(&with_project(&["project", "validate"], &project));
+    assert_eq!(
+        loaded.html_states_for(&alive_id).unwrap().len(),
+        1,
+        "unrelated forced states must be preserved"
+    );
+}
+
+#[test]
 fn node_kinds_hierarchy_properties_and_effects() {
     let harness = Harness::new("nodes");
     let project = harness.project("Nodes");

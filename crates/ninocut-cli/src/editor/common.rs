@@ -83,6 +83,7 @@ pub fn save_project(
     project: &Project,
     session_id: Option<&str>,
 ) -> Result<(), ErrorInfo> {
+    project.validate().map_err(engine_error)?;
     project.save(path).map_err(engine_error)?;
     let id = crate::session_required(session_id)?;
     crate::session::notify_project_changed(id)?;

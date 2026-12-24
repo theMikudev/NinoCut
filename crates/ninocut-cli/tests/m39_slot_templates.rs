@@ -877,9 +877,15 @@ fn value_constraint_errors_and_manifest_diagnostics_are_typed_and_deterministic(
     assert_eq!(locked_validate["valid"], false);
     assert!(codes_from_validate(&locked_validate).contains(&"slot_target_locked".to_owned()));
     let values = h.write_values("locked-slot.json", &json!({"tone": "#ffffff"}));
-    let error = h.template_apply_err(&values, &project, "invalid_state");
-    assert_eq!(error["error"]["context"]["kind"], "template_locked");
+    let error = h.template_apply_err(&values, &project, "invalid_argument");
+    assert_eq!(error["error"]["context"]["kind"], "slot_target_locked");
     assert_eq!(error["error"]["context"]["node"], "bg");
+    assert_eq!(std::fs::read(&project).expect("read project"), before);
+
+    // Invalid definition JSON is reported before values/lock processing.
+    h.write_raw_template(&project, b"{broken");
+    let error = h.template_apply_err(&values, &project, "invalid_argument");
+    assert_eq!(error["error"]["context"]["kind"], "template_invalid_json");
     assert_eq!(std::fs::read(&project).expect("read project"), before);
 }
 

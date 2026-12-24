@@ -2664,6 +2664,7 @@ pub fn dispatch(
                     Ok(())
                 })
                 .map_err(scene_error)?;
+            project.reconcile_html_states();
             project.scene.validate().map_err(scene_error)?;
             save_project(&project_file, &project, session_id)?;
             let node_value = project
@@ -2703,6 +2704,7 @@ pub fn dispatch(
                 locks.check_delete("node.delete", &project.scene, &id)?;
             }
             let removed = project.scene.remove_subtree(&id).map_err(scene_error)?;
+            project.reconcile_html_states();
             project.scene.validate().map_err(scene_error)?;
             save_project(&project_file, &project, session_id)?;
             let ids: Vec<String> = removed.iter().map(|node| node.id.to_string()).collect();
@@ -2795,6 +2797,7 @@ pub fn dispatch(
                         .map_err(scene_error)?;
                 }
             }
+            project.reconcile_html_states();
             project.scene.validate().map_err(scene_error)?;
             save_project(&project_file, &project, session_id)?;
             let node_value = project
@@ -2883,6 +2886,7 @@ pub fn dispatch(
                     other => scene_error(other),
                 });
             }
+            project.reconcile_html_states();
             save_project(&project_file, &project, session_id)?;
             let mut payload = project_payload(&project_file, session_id);
             payload["id"] = json!(id.to_string());
@@ -2930,6 +2934,7 @@ pub fn dispatch(
                 .scene
                 .reorder_sibling(&id, index)
                 .map_err(scene_error)?;
+            project.reconcile_html_states();
             save_project(&project_file, &project, session_id)?;
             let siblings: Vec<String> = match &current.parent {
                 Some(parent) => project
@@ -2985,6 +2990,7 @@ pub fn dispatch(
             }
             let (ids, replaced_ids) =
                 import_nodes_into_scene(&mut project.scene, nodes, parent_id.clone(), replace)?;
+            project.reconcile_html_states();
             project.scene.validate().map_err(scene_error)?;
             save_project(&project_file, &project, session_id)?;
             let count = ids.len();

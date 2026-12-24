@@ -669,10 +669,14 @@ fn vary_rejects_invalid_axes_and_bounds_typed() {
     assert_variation_error(
         &h,
         &vary_args(&project, &["--axis", "palette"]),
-        "template_variation_axis_locked",
-        Some("palette"),
+        "slot_target_locked",
+        None,
         None,
     );
+    h.write_template(&project, &template);
+    std::fs::write(template_path(&project), b"{broken").expect("write broken template");
+    let error = h.err(&vary_args(&project, &[]), "invalid_argument");
+    assert_eq!(error["error"]["context"]["kind"], "template_invalid_json");
     h.write_template(&project, &template);
 
     assert_variation_error(

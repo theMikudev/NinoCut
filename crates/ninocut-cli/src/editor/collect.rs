@@ -147,6 +147,54 @@ fn validate_archive_path(path: &str) -> Result<(), ErrorInfo> {
     Ok(())
 }
 
+/// Deterministic, collision-free archive paths for one plugin id.
+///
+/// IDs already valid as archive path segments keep their historical
+/// `plugins/<id>/` layout. Other valid plugin IDs (for example IDs containing
+/// `:`, leading/trailing dots, or Windows device names) are percent-encoded
+/// with a leading `%` segment prefix; `%` is not allowed in NodeId, so encoded
+/// segments can never collide with raw ids or with each other. Long encoded
+/// ids split on token boundaries into multiple path segments within limits.
+fn plugin_archive_paths(id: &str) -> Result<(String, String), ErrorInfo> {
+    let direct_metadata = format!("plugins/{id}/marketplace.json");
+    let directory = if validate_archive_path(&direct_metadata).is_ok() {
+        format!("plugins/{id}")
+    } else {
+        let mut tokens: Vec<String> = Vec::new();
+        for byte in id.as_bytes() {
+            if byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || matches!(*byte, b'_' | b'-')
+            {
+                tokens.push((*byte as char).to_string());
+            } else {
+                tokens.push(format!("%{:02X}", *byte));
+            }
+        }
+        let mut segments: Vec<String> = Vec::new();
+        let mut current = String::from("%");
+        for token in tokens {
+            if current.len() + token.len() > MAX_PACKAGE_PATH_SEGMENT_LEN {
+                segments.push(current);
+                current = String::from("%");
+            }
+            current.push_str(&token);
+        }
+        if current.len() > 1 {
+            segments.push(current);
+        }
+        if segments.is_empty() {
+            segments.push("%".to_string());
+        }
+        format!("plugins/{}", segments.join("/"))
+    };
+    let metadata_archive = format!("{directory}/marketplace.json");
+    let wasm_archive = format!("{directory}/plugin.wasm");
+    validate_archive_path(&metadata_archive)?;
+    validate_archive_path(&wasm_archive)?;
+    Ok((metadata_archive, wasm_archive))
+}
+
 /// Read a bounded regular file below `root`, rejecting symlinks in the
 /// relative path and non-regular files without trusting metadata alone.
 fn read_relative_regular_file(
@@ -545,6 +593,243 @@ fn collect_assets(
     Ok((section, skipped))
 }
 
+fn fold_font_family(family: &str) -> String {
+    family.trim().to_ascii_lowercase()
+}
+
+const MAX_FONT_PROBE_FACES: usize = 256;
+const MAX_FONT_PROBE_TABLES: usize = 4096;
+const MAX_FONT_PROBE_NAME_RECORDS: usize = 4096;
+const MAX_FONT_PROBE_NAME_TABLE_BYTES: usize = 4 * 1024 * 1024;
+
+fn probe_read_at(file: &mut fs::File, offset: u64, len: usize) -> Option<Vec<u8>> {
+    if len == 0 {
+        return Some(Vec::new());
+    }
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut buffer = vec![0u8; len];
+    file.read_exact(&mut buffer).ok()?;
+    Some(buffer)
+}
+
+fn probe_u16(bytes: &[u8], offset: usize) -> Option<u16> {
+    let end = offset.checked_add(2)?;
+    let slice = bytes.get(offset..end)?;
+    Some(u16::from_be_bytes([slice[0], slice[1]]))
+}
+
+fn probe_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let end = offset.checked_add(4)?;
+    let slice = bytes.get(offset..end)?;
+    Some(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn parse_font_name_table(data: &[u8]) -> Vec<String> {
+    let Some(format) = probe_u16(data, 0) else {
+        return Vec::new();
+    };
+    if format > 1 {
+        return Vec::new();
+    }
+    let Some(count) = probe_u16(data, 2).map(usize::from) else {
+        return Vec::new();
+    };
+    let Some(string_offset) = probe_u16(data, 4).map(usize::from) else {
+        return Vec::new();
+    };
+    if count > MAX_FONT_PROBE_NAME_RECORDS {
+        return Vec::new();
+    }
+    let Some(records_end) = count
+        .checked_mul(12)
+        .and_then(|value| value.checked_add(6))
+    else {
+        return Vec::new();
+    };
+    if records_end > data.len() {
+        return Vec::new();
+    }
+    let mut families = BTreeSet::new();
+    for index in 0..count {
+        let base = 6 + index * 12;
+        let Some(platform) = probe_u16(data, base) else {
+            continue;
+        };
+        let Some(name_id) = probe_u16(data, base + 6) else {
+            continue;
+        };
+        let Some(length) = probe_u16(data, base + 8).map(usize::from) else {
+            continue;
+        };
+        let Some(offset) = probe_u16(data, base + 10).map(usize::from) else {
+            continue;
+        };
+        if !matches!(name_id, 1 | 16) {
+            continue;
+        }
+        let Some(start) = string_offset.checked_add(offset) else {
+            continue;
+        };
+        let Some(end) = start.checked_add(length) else {
+            continue;
+        };
+        let Some(slice) = data.get(start..end) else {
+            continue;
+        };
+        let decoded = match platform {
+            0 | 3 => {
+                if slice.len() % 2 != 0 {
+                    continue;
+                }
+                let units: Vec<u16> = slice
+                    .chunks_exact(2)
+                    .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                    .collect();
+                String::from_utf16_lossy(&units)
+            }
+            1 => slice.iter().map(|byte| *byte as char).collect(),
+            _ => continue,
+        };
+        let trimmed = decoded.trim_matches('\0').trim();
+        if !trimmed.is_empty() {
+            families.insert(trimmed.to_string());
+        }
+    }
+    families.into_iter().collect()
+}
+
+fn probe_sfnt_face(file: &mut fs::File, file_len: u64, offset: u64) -> Option<Vec<String>> {
+    let directory = probe_read_at(file, offset, 12)?;
+    let tag: [u8; 4] = directory.get(0..4)?.try_into().ok()?;
+    if !matches!(
+        tag,
+        [0, 1, 0, 0]
+            | [b'O', b'T', b'T', b'O']
+            | [b't', b'r', b'u', b'e']
+            | [b't', b'y', b'p', b'1']
+    ) {
+        return None;
+    }
+    let num_tables = probe_u16(&directory, 4).map(usize::from)?;
+    if num_tables == 0 || num_tables > MAX_FONT_PROBE_TABLES {
+        return None;
+    }
+    let records_offset = offset.checked_add(12)?;
+    let records = probe_read_at(file, records_offset, num_tables.checked_mul(16)?)?;
+    let mut name_range = None;
+    for index in 0..num_tables {
+        let base = index * 16;
+        if records.get(base..base + 4)? == b"name".as_slice() {
+            let table_offset = u64::from(probe_u32(&records, base + 8)?);
+            let table_length = probe_u32(&records, base + 12)? as usize;
+            if table_length > MAX_FONT_PROBE_NAME_TABLE_BYTES {
+                return None;
+            }
+            let table_end = table_offset.checked_add(table_length as u64)?;
+            if table_end > file_len {
+                return None;
+            }
+            name_range = Some((table_offset, table_length));
+            break;
+        }
+    }
+    let (table_offset, table_length) = name_range?;
+    let table = probe_read_at(file, table_offset, table_length)?;
+    Some(parse_font_name_table(&table))
+}
+
+/// Bounded sfnt metadata probe used only to decide whether an oversized or
+/// symlinked user font entry belongs to a used family. It reads the table
+/// directory and `name` table only, never the whole font payload.
+fn probe_font_families_path(path: &Path) -> Option<Vec<String>> {
+    let mut file = fs::File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    if file_len < 12 {
+        return None;
+    }
+    let header = probe_read_at(&mut file, 0, 12)?;
+    let mut offsets = Vec::new();
+    if header.get(0..4) == Some(b"ttcf".as_slice()) {
+        let num_fonts = probe_u32(&header, 8)? as usize;
+        if num_fonts == 0 || num_fonts > MAX_FONT_PROBE_FACES {
+            return None;
+        }
+        let entries = probe_read_at(&mut file, 12, num_fonts.checked_mul(4)?)?;
+        for index in 0..num_fonts {
+            offsets.push(u64::from(probe_u32(&entries, index * 4)?));
+        }
+    } else {
+        offsets.push(0);
+    }
+    let mut families = BTreeSet::new();
+    for offset in offsets {
+        if let Some(face) = probe_sfnt_face(&mut file, file_len, offset) {
+            families.extend(face);
+        }
+    }
+    if families.is_empty() {
+        None
+    } else {
+        Some(families.into_iter().collect())
+    }
+}
+
+fn read_preregular_font_bytes(path: &Path, label: &str, max_bytes: u64) -> Result<Vec<u8>, ErrorInfo> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| ErrorInfo::io(&format!("inspect {label}"), error))?;
+    if metadata.file_type().is_symlink() {
+        return Err(invalid_state(
+            format!("{label} path contains a symlink: {}", path.display()),
+            "unsafe_font_path",
+        ));
+    }
+    if !metadata.is_file() {
+        return Err(invalid_state(
+            format!("{label} is not a regular file: {}", path.display()),
+            "unsafe_font_path",
+        ));
+    }
+    if metadata.len() > max_bytes {
+        return Err(invalid_argument(
+            format!(
+                "{label} is {} bytes, above the {max_bytes} byte limit",
+                metadata.len()
+            ),
+            "package_limit",
+        ));
+    }
+    let file = fs::File::open(path)
+        .map_err(|error| ErrorInfo::io(&format!("open {label}"), error))?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| ErrorInfo::io(&format!("read {label}"), error))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(invalid_argument(
+            format!("{label} exceeds the {max_bytes} byte package limit"),
+            "package_limit",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn load_font_families_for_probe(
+    label: &str,
+    bytes: Vec<u8>,
+) -> Result<(Vec<u8>, Vec<String>), ()> {
+    let mut probe = ninocut_text::FontBook::empty();
+    let loaded = probe
+        .load_bytes(&format!("user-font:{label}"), bytes.clone())
+        .map_err(|_| ())?;
+    let mut families = loaded.families;
+    families.sort();
+    families.dedup();
+    if families.is_empty() {
+        return Err(());
+    }
+    Ok((bytes, families))
+}
+
 fn collect_user_font_files(
     used: &BTreeSet<String>,
     store: &mut EntryStore,
@@ -553,6 +838,16 @@ fn collect_user_font_files(
     bundled_files: &mut Vec<FontFileSummary>,
 ) -> Result<(), ErrorInfo> {
     if crate::fonts_override_dir().is_some() {
+        return Ok(());
+    }
+    let mut used_by_fold: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for family in used {
+        used_by_fold
+            .entry(fold_font_family(family))
+            .or_default()
+            .insert(family.clone());
+    }
+    if used_by_fold.is_empty() {
         return Ok(());
     }
     let user_dir = crate::user_fonts_dir();
@@ -590,18 +885,62 @@ fn collect_user_font_files(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(ErrorInfo::io("inspect user font file", error)),
         };
-        if metadata.file_type().is_symlink() {
+        let is_symlink = metadata.file_type().is_symlink();
+        if !is_symlink && !metadata.is_file() {
+            continue;
+        }
+        let file_name_os = entry.file_name();
+        let filename_utf8 = file_name_os.to_str().map(str::to_owned);
+        let display_name = filename_utf8
+            .clone()
+            .unwrap_or_else(|| file_name_os.to_string_lossy().into_owned());
+        let label = format!("user font file `{display_name}`");
+        let oversized = metadata.len() > crate::MAX_USER_FONT_BYTES;
+
+        let (bytes, families) = if is_symlink || oversized {
+            let Some(families) = probe_font_families_path(&path) else {
+                continue;
+            };
+            (None, families)
+        } else {
+            let bytes = match read_preregular_font_bytes(
+                &path,
+                &label,
+                crate::MAX_USER_FONT_BYTES,
+            ) {
+                Ok(bytes) => bytes,
+                Err(error) if error.code == ErrorCode::InvalidState => continue,
+                Err(error) => return Err(error),
+            };
+            match load_font_families_for_probe(&display_name, bytes) {
+                Ok((bytes, families)) => (Some(bytes), families),
+                Err(()) => {
+                    skipped.push(note("font_file", display_name, "invalid_font_file"));
+                    continue;
+                }
+            }
+        };
+        let mut needed: BTreeSet<String> = BTreeSet::new();
+        for family in &families {
+            if let Some(matches) = used_by_fold.get(&fold_font_family(family)) {
+                needed.extend(matches.iter().cloned());
+            }
+        }
+        if needed.is_empty() {
+            continue;
+        }
+        // Safety and archive-path checks run only after the entry is known to
+        // satisfy a used family; unrelated entries are skipped without
+        // aborting collection.
+        if is_symlink {
             return Err(invalid_state(
                 format!("user font file must not be a symlink: {}", path.display()),
                 "unsafe_font_path",
             ));
         }
-        if !metadata.is_file() {
-            continue;
-        }
-        let filename = match entry.file_name().into_string() {
-            Ok(name) => name,
-            Err(_) => {
+        let filename = match filename_utf8 {
+            Some(name) => name,
+            None => {
                 return Err(invalid_argument(
                     format!("user font file name is not valid UTF-8: {}", path.display()),
                     "unsafe_font_path",
@@ -610,7 +949,7 @@ fn collect_user_font_files(
         };
         let archive_path = format!("fonts/{filename}");
         validate_archive_path(&archive_path)?;
-        if metadata.len() > crate::MAX_USER_FONT_BYTES {
+        if oversized {
             return Err(invalid_argument(
                 format!(
                     "user font file `{filename}` is {} bytes, above the {} byte limit",
@@ -620,39 +959,19 @@ fn collect_user_font_files(
                 "package_limit",
             ));
         }
-        let bytes = read_relative_regular_file(
-            &canonical_dir,
-            &filename,
-            crate::MAX_USER_FONT_BYTES,
-            &format!("user font file `{filename}`"),
-        )?;
-        let mut probe = ninocut_text::FontBook::empty();
-        let loaded = match probe.load_bytes(&format!("user-font:{filename}"), bytes.clone()) {
-            Ok(loaded) => loaded,
-            Err(_) => {
-                skipped.push(note("font_file", filename, "invalid_font_file"));
-                continue;
-            }
+        let bytes = match bytes {
+            Some(bytes) => bytes,
+            None => read_relative_regular_file(
+                &canonical_dir,
+                &filename,
+                crate::MAX_USER_FONT_BYTES,
+                &format!("user font file `{filename}`"),
+            )?,
         };
-        let mut families = loaded.families;
-        families.sort();
-        families.dedup();
-        if families.is_empty() {
-            skipped.push(note("font_file", filename, "invalid_font_file"));
-            continue;
-        }
-        let needed: Vec<String> = families
-            .iter()
-            .filter(|family| used.contains(family.as_str()))
-            .cloned()
-            .collect();
-        if needed.is_empty() {
-            continue;
-        }
         let meta = store.insert(&archive_path, "font", bytes)?;
-        for family in &needed {
+        for family in needed {
             family_files
-                .entry(family.clone())
+                .entry(family)
                 .or_default()
                 .push(archive_path.clone());
         }
@@ -964,10 +1283,7 @@ fn collect_plugins(
                         "plugin_registry_escape",
                     ));
                 }
-                let metadata_archive = format!("plugins/{id}/marketplace.json");
-                let wasm_archive = format!("plugins/{id}/plugin.wasm");
-                validate_archive_path(&metadata_archive)?;
-                validate_archive_path(&wasm_archive)?;
+                let (metadata_archive, wasm_archive) = plugin_archive_paths(&id)?;
                 let manifest_bytes = read_relative_regular_file(
                     &plugin_dir,
                     "marketplace.json",
@@ -1802,7 +2118,7 @@ struct CollectReport<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{html_font_families, validate_archive_path};
+    use super::{html_font_families, plugin_archive_paths, validate_archive_path};
 
     #[test]
     fn archive_paths_reject_traversal_absolute_backslash_and_reserved_names() {
@@ -1825,6 +2141,40 @@ mod tests {
         }
         let long_segment = format!("assets/{}.png", "a".repeat(129));
         assert!(validate_archive_path(&long_segment).is_err());
+    }
+
+    #[test]
+    fn plugin_archive_paths_encode_unsafe_ids_deterministically() {
+        let (metadata, wasm) = plugin_archive_paths("com.example.tint").unwrap();
+        assert_eq!(metadata, "plugins/com.example.tint/marketplace.json");
+        assert_eq!(wasm, "plugins/com.example.tint/plugin.wasm");
+        let (metadata, wasm) = plugin_archive_paths("acme:glow").unwrap();
+        assert_eq!(metadata, "plugins/%acme%3Aglow/marketplace.json");
+        assert_eq!(wasm, "plugins/%acme%3Aglow/plugin.wasm");
+        assert!(validate_archive_path(&metadata).is_ok());
+        assert!(validate_archive_path(&wasm).is_ok());
+        let mut seen = std::collections::BTreeSet::new();
+        let mut ids: Vec<String> = [
+            "acme:glow",
+            "p-con",
+            "con",
+            ".hidden",
+            "trailing.",
+            "Acme:Glow",
+            "acme:Glow",
+            "com.example.tint",
+        ]
+        .iter()
+        .map(|id| (*id).to_owned())
+        .collect();
+        ids.push(format!("acme:{}", "x".repeat(123)));
+        for id in &ids {
+            let (metadata, wasm) = plugin_archive_paths(id).unwrap();
+            assert!(validate_archive_path(&metadata).is_ok(), "invalid path for {id}: {metadata}");
+            assert!(validate_archive_path(&wasm).is_ok(), "invalid path for {id}: {wasm}");
+            assert!(!metadata.contains(':'), "colon must be encoded for {id}");
+            assert!(seen.insert(metadata), "archive path collision for {id}");
+        }
     }
 
     #[test]
