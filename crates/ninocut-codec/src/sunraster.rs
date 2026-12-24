@@ -105,15 +105,21 @@ fn decode_error(message: impl Into<String>) -> CodecError {
 }
 
 fn parse_sunraster_header(bytes: &[u8]) -> Result<SunRasterHeader, CodecError> {
-    if bytes.len() > MAX_SUNRASTER_INPUT_BYTES {
+    parse_sunraster_header_with_len(bytes, bytes.len())
+}
+
+fn parse_sunraster_header_with_len(
+    bytes: &[u8],
+    total_len: usize,
+) -> Result<SunRasterHeader, CodecError> {
+    if total_len > MAX_SUNRASTER_INPUT_BYTES {
         return Err(CodecError::Unsupported(format!(
             "Sun Raster input exceeds the {MAX_SUNRASTER_INPUT_BYTES}-byte limit"
         )));
     }
-    if bytes.len() < SUNRASTER_HEADER_BYTES {
+    if total_len < SUNRASTER_HEADER_BYTES {
         return Err(decode_error(format!(
-            "truncated Sun Raster header (need {SUNRASTER_HEADER_BYTES} bytes, got {})",
-            bytes.len()
+            "truncated Sun Raster header (need {SUNRASTER_HEADER_BYTES} bytes, got {total_len})"
         )));
     }
     let field = |offset: usize| -> u32 {
@@ -282,13 +288,13 @@ fn parse_sunraster_header(bytes: &[u8]) -> Result<SunRasterHeader, CodecError> {
     let image_offset = SUNRASTER_HEADER_BYTES
         .checked_add(map_length_usize)
         .ok_or_else(|| decode_error("Sun Raster colormap offset overflows"))?;
-    if image_offset > bytes.len() {
+    if image_offset > total_len {
         return Err(decode_error(format!(
             "truncated Sun Raster colormap (need {map_length} byte(s) after the header, got {})",
-            bytes.len() - SUNRASTER_HEADER_BYTES
+            total_len - SUNRASTER_HEADER_BYTES
         )));
     }
-    let remaining = bytes.len() - image_offset;
+    let remaining = total_len - image_offset;
     if encoded {
         let declared = usize::try_from(image_length)
             .map_err(|_| decode_error("Sun Raster encoded image length overflows usize"))?;
@@ -334,52 +340,178 @@ fn parse_sunraster_header(bytes: &[u8]) -> Result<SunRasterHeader, CodecError> {
     })
 }
 
-fn decode_sunraster_rle(encoded: &[u8], total_bytes: usize) -> Result<Vec<u8>, CodecError> {
-    let mut output = vec![0u8; total_bytes];
-    let mut written = 0usize;
-    let mut position = 0usize;
-    while written < total_bytes {
-        let control = *encoded.get(position).ok_or_else(|| {
-            decode_error(format!(
-                "truncated Sun Raster RLE stream: expected {total_bytes} decoded byte(s), got {written}"
-            ))
-        })?;
-        position += 1;
-        if control != RLE_ESCAPE {
-            output[written] = control;
-            written += 1;
-            continue;
+struct SunRasterRleReader<'a> {
+    encoded: &'a [u8],
+    position: usize,
+    written: usize,
+    total_bytes: usize,
+    run_value: u8,
+    run_remaining: usize,
+}
+
+impl<'a> SunRasterRleReader<'a> {
+    fn new(encoded: &'a [u8], total_bytes: usize) -> Self {
+        Self {
+            encoded,
+            position: 0,
+            written: 0,
+            total_bytes,
+            run_value: 0,
+            run_remaining: 0,
         }
-        let count = *encoded
-            .get(position)
-            .ok_or_else(|| decode_error("truncated Sun Raster RLE run count"))?;
-        position += 1;
-        if count == RLE_SINGLE_ESCAPE_COUNT {
-            output[written] = RLE_ESCAPE;
-            written += 1;
-            continue;
+    }
+
+    fn read_exact_row(&mut self, row: &mut [u8]) -> Result<(), CodecError> {
+        let mut filled = 0usize;
+        while filled < row.len() {
+            if self.run_remaining > 0 {
+                let take = self.run_remaining.min(row.len() - filled);
+                row[filled..filled + take].fill(self.run_value);
+                filled += take;
+                self.run_remaining -= take;
+                self.written += take;
+                continue;
+            }
+            let control = *self.encoded.get(self.position).ok_or_else(|| {
+                decode_error(format!(
+                    "truncated Sun Raster RLE stream: expected {} decoded byte(s), got {}",
+                    self.total_bytes, self.written
+                ))
+            })?;
+            self.position += 1;
+            if control != RLE_ESCAPE {
+                row[filled] = control;
+                filled += 1;
+                self.written += 1;
+                continue;
+            }
+            let count = *self
+                .encoded
+                .get(self.position)
+                .ok_or_else(|| decode_error("truncated Sun Raster RLE run count"))?;
+            self.position += 1;
+            if count == RLE_SINGLE_ESCAPE_COUNT {
+                row[filled] = RLE_ESCAPE;
+                filled += 1;
+                self.written += 1;
+                continue;
+            }
+            let value = *self
+                .encoded
+                .get(self.position)
+                .ok_or_else(|| decode_error("truncated Sun Raster RLE run value"))?;
+            self.position += 1;
+            let run = usize::from(count) + 1;
+            let remaining = self.total_bytes - self.written;
+            if run > remaining {
+                return Err(decode_error(format!(
+                    "Sun Raster RLE run of {run} byte(s) overruns decoded scanline data ({remaining} byte(s) remaining of {})",
+                    self.total_bytes
+                )));
+            }
+            self.run_value = value;
+            self.run_remaining = run;
         }
-        let value = *encoded
-            .get(position)
-            .ok_or_else(|| decode_error("truncated Sun Raster RLE run value"))?;
-        position += 1;
-        let run = usize::from(count) + 1;
-        let remaining = total_bytes - written;
-        if run > remaining {
+        Ok(())
+    }
+
+    fn finish(self) -> Result<(), CodecError> {
+        if self.run_remaining != 0 || self.written != self.total_bytes {
             return Err(decode_error(format!(
-                "Sun Raster RLE run of {run} byte(s) overruns decoded scanline data ({remaining} byte(s) remaining of {total_bytes})"
+                "truncated Sun Raster RLE stream: expected {} decoded byte(s), got {}",
+                self.total_bytes, self.written
             )));
         }
-        output[written..written + run].fill(value);
-        written += run;
+        if self.position < self.encoded.len() {
+            return Err(decode_error(format!(
+                "Sun Raster RLE stream has {} trailing byte(s) after decoded scanline data",
+                self.encoded.len() - self.position
+            )));
+        }
+        Ok(())
     }
-    if position < encoded.len() {
-        return Err(decode_error(format!(
-            "Sun Raster RLE stream has {} trailing byte(s) after decoded scanline data",
-            encoded.len() - position
-        )));
+}
+
+fn decode_sunraster_scanline(
+    header: &SunRasterHeader,
+    palette: &[u8],
+    row: &[u8],
+    y: usize,
+    width: usize,
+    rgba: &mut [u8],
+) -> Result<(), CodecError> {
+    let row_base = y * width * 4;
+    match header.depth {
+        1 => {
+            for x in 0..width {
+                let bit = (row[x / 8] >> (7 - (x % 8))) & 1;
+                let rgb = if header.palette_entries == 2 {
+                    palette_rgb(palette, 2, usize::from(bit))
+                } else if bit == 0 {
+                    [0, 0, 0]
+                } else {
+                    [255, 255, 255]
+                };
+                let offset = row_base + x * 4;
+                rgba[offset] = rgb[0];
+                rgba[offset + 1] = rgb[1];
+                rgba[offset + 2] = rgb[2];
+                rgba[offset + 3] = 255;
+            }
+        }
+        8 => {
+            for x in 0..width {
+                let index = usize::from(row[x]);
+                let rgb = if header.palette_entries > 0 {
+                    if index >= header.palette_entries {
+                        return Err(decode_error(format!(
+                            "Sun Raster palette index {index} at pixel ({x},{y}) is out of range for the {}-entry colormap",
+                            header.palette_entries
+                        )));
+                    }
+                    palette_rgb(palette, header.palette_entries, index)
+                } else {
+                    [row[x], row[x], row[x]]
+                };
+                let offset = row_base + x * 4;
+                rgba[offset] = rgb[0];
+                rgba[offset + 1] = rgb[1];
+                rgba[offset + 2] = rgb[2];
+                rgba[offset + 3] = 255;
+            }
+        }
+        24 => {
+            for x in 0..width {
+                let base = x * 3;
+                let rgb = if header.rgb_order {
+                    [row[base], row[base + 1], row[base + 2]]
+                } else {
+                    [row[base + 2], row[base + 1], row[base]]
+                };
+                let offset = row_base + x * 4;
+                rgba[offset] = rgb[0];
+                rgba[offset + 1] = rgb[1];
+                rgba[offset + 2] = rgb[2];
+                rgba[offset + 3] = 255;
+            }
+        }
+        _ => {
+            for x in 0..width {
+                let base = x * 4;
+                let rgb = if header.rgb_order {
+                    [row[base + 1], row[base + 2], row[base + 3]]
+                } else {
+                    [row[base + 3], row[base + 2], row[base + 1]]
+                };
+                let offset = row_base + x * 4;
+                rgba[offset] = rgb[0];
+                rgba[offset + 1] = rgb[1];
+                rgba[offset + 2] = rgb[2];
+                rgba[offset + 3] = 255;
+            }
+        }
     }
-    Ok(output)
+    Ok(())
 }
 
 fn palette_rgb(palette: &[u8], entries: usize, index: usize) -> [u8; 3] {
@@ -416,99 +548,31 @@ pub fn decode_sunraster(bytes: &[u8]) -> Result<Frame, CodecError> {
     let image_data = bytes
         .get(palette_end..)
         .ok_or_else(|| decode_error("Sun Raster image data is missing"))?;
-    let mut rle_buffer = Vec::new();
     if header.encoded {
-        rle_buffer = decode_sunraster_rle(image_data, header.data_bytes)?;
-    }
-    let scanlines: &[u8] = if header.encoded {
-        rle_buffer.as_slice()
+        let mut reader = SunRasterRleReader::new(image_data, header.data_bytes);
+        let mut row = vec![0u8; header.row_bytes];
+        let mut pixel_error: Option<CodecError> = None;
+        for y in 0..height {
+            reader.read_exact_row(&mut row)?;
+            if pixel_error.is_none() {
+                if let Err(error) =
+                    decode_sunraster_scanline(&header, palette, &row, y, width, &mut rgba)
+                {
+                    pixel_error = Some(error);
+                }
+            }
+        }
+        // RLE validation errors (including trailing bytes) take precedence over
+        // pixel decode errors, matching full-stream validation semantics.
+        reader.finish()?;
+        if let Some(error) = pixel_error {
+            return Err(error);
+        }
     } else {
-        image_data
-    };
-    match header.depth {
-        1 => {
-            for y in 0..height {
-                let row_start = y * header.row_bytes;
-                let row = &scanlines[row_start..row_start + header.row_bytes];
-                for x in 0..width {
-                    let bit = (row[x / 8] >> (7 - (x % 8))) & 1;
-                    let rgb = if header.palette_entries == 2 {
-                        palette_rgb(palette, 2, usize::from(bit))
-                    } else if bit == 0 {
-                        [0, 0, 0]
-                    } else {
-                        [255, 255, 255]
-                    };
-                    let offset = (y * width + x) * 4;
-                    rgba[offset] = rgb[0];
-                    rgba[offset + 1] = rgb[1];
-                    rgba[offset + 2] = rgb[2];
-                    rgba[offset + 3] = 255;
-                }
-            }
-        }
-        8 => {
-            for y in 0..height {
-                let row_start = y * header.row_bytes;
-                let row = &scanlines[row_start..row_start + header.row_bytes];
-                for x in 0..width {
-                    let index = usize::from(row[x]);
-                    let rgb = if header.palette_entries > 0 {
-                        if index >= header.palette_entries {
-                            return Err(decode_error(format!(
-                                "Sun Raster palette index {index} at pixel ({x},{y}) is out of range for the {}-entry colormap",
-                                header.palette_entries
-                            )));
-                        }
-                        palette_rgb(palette, header.palette_entries, index)
-                    } else {
-                        [row[x], row[x], row[x]]
-                    };
-                    let offset = (y * width + x) * 4;
-                    rgba[offset] = rgb[0];
-                    rgba[offset + 1] = rgb[1];
-                    rgba[offset + 2] = rgb[2];
-                    rgba[offset + 3] = 255;
-                }
-            }
-        }
-        24 => {
-            for y in 0..height {
-                let row_start = y * header.row_bytes;
-                let row = &scanlines[row_start..row_start + header.row_bytes];
-                for x in 0..width {
-                    let base = x * 3;
-                    let rgb = if header.rgb_order {
-                        [row[base], row[base + 1], row[base + 2]]
-                    } else {
-                        [row[base + 2], row[base + 1], row[base]]
-                    };
-                    let offset = (y * width + x) * 4;
-                    rgba[offset] = rgb[0];
-                    rgba[offset + 1] = rgb[1];
-                    rgba[offset + 2] = rgb[2];
-                    rgba[offset + 3] = 255;
-                }
-            }
-        }
-        _ => {
-            for y in 0..height {
-                let row_start = y * header.row_bytes;
-                let row = &scanlines[row_start..row_start + header.row_bytes];
-                for x in 0..width {
-                    let base = x * 4;
-                    let rgb = if header.rgb_order {
-                        [row[base + 1], row[base + 2], row[base + 3]]
-                    } else {
-                        [row[base + 3], row[base + 2], row[base + 1]]
-                    };
-                    let offset = (y * width + x) * 4;
-                    rgba[offset] = rgb[0];
-                    rgba[offset + 1] = rgb[1];
-                    rgba[offset + 2] = rgb[2];
-                    rgba[offset + 3] = 255;
-                }
-            }
+        for y in 0..height {
+            let row_start = y * header.row_bytes;
+            let row = &image_data[row_start..row_start + header.row_bytes];
+            decode_sunraster_scanline(&header, palette, row, y, width, &mut rgba)?;
         }
     }
     Frame::new(header.width, header.height, rgba)
@@ -602,7 +666,15 @@ pub fn encode_sunraster(frame: &Frame) -> Result<Vec<u8>, CodecError> {
 
 /// Probe a Sun Raster stream without allocating its pixels.
 pub(crate) fn probe_sunraster(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
-    let header = parse_sunraster_header(bytes)?;
+    probe_sunraster_with_len(bytes, bytes.len())
+}
+
+/// Probe Sun Raster metadata from a bounded header prefix plus total file length.
+pub(crate) fn probe_sunraster_with_len(
+    bytes: &[u8],
+    total_len: usize,
+) -> Result<MediaInfo, CodecError> {
+    let header = parse_sunraster_header_with_len(bytes, total_len)?;
     let mut info = MediaInfo::empty(ContainerFormat::SunRaster);
     info.width = Some(header.width);
     info.height = Some(header.height);
@@ -615,4 +687,125 @@ pub(crate) fn probe_sunraster(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
     info.image_compression = Some(if header.encoded { "rle" } else { "raw" }.to_string());
     info.video_bits_per_pixel = Some(header.depth as u16);
     Ok(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header(
+        width: u32,
+        height: u32,
+        depth: u32,
+        image_length: u32,
+        raster_type: u32,
+        map_type: u32,
+        map_length: u32,
+    ) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for value in [
+            SUNRASTER_MAGIC,
+            width,
+            height,
+            depth,
+            image_length,
+            raster_type,
+            map_type,
+            map_length,
+        ] {
+            bytes.extend_from_slice(&value.to_be_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn rle_stream_decodes_across_scanline_boundaries() {
+        // width 3, depth 8 => even-padded row_bytes 4, total decoded 8 bytes.
+        let image = [1u8, 2, 3, 0, 0x80, 3, 4];
+        let mut bytes = header(
+            3,
+            2,
+            8,
+            image.len() as u32,
+            TYPE_BYTE_ENCODED,
+            MAPTYPE_NONE,
+            0,
+        );
+        bytes.extend_from_slice(&image);
+        let frame = decode_sunraster(&bytes).expect("decode RLE Sun Raster");
+        assert_eq!((frame.width(), frame.height()), (3, 2));
+        let rgba = frame.rgba();
+        for (x, value) in [1u8, 2, 3].into_iter().enumerate() {
+            let offset = x * 4;
+            assert_eq!(&rgba[offset..offset + 4], &[value, value, value, 255][..]);
+        }
+        for x in 0..3usize {
+            let offset = (3 + x) * 4;
+            assert_eq!(&rgba[offset..offset + 4], &[4, 4, 4, 255][..]);
+        }
+    }
+
+    #[test]
+    fn rle_validation_errors_take_precedence_over_palette_errors() {
+        let mut palette = Vec::new();
+        palette.extend_from_slice(&[10, 20, 30, 40, 50, 60]);
+        let mut bytes = header(
+            2,
+            2,
+            8,
+            5,
+            TYPE_BYTE_ENCODED,
+            MAPTYPE_EQUAL_RGB,
+            palette.len() as u32,
+        );
+        bytes.extend_from_slice(&palette);
+        // Decoded indices [2, 2, 2, 2] are out of range for the 2-entry map,
+        // and the trailing byte is an RLE stream error reported first.
+        bytes.extend_from_slice(&[2, 2, 2, 2, 0x7F]);
+        let error = decode_sunraster(&bytes).unwrap_err();
+        assert_eq!(error.code(), "decode");
+        assert!(
+            error.to_string().contains("trailing byte(s)"),
+            "unexpected error: {error}"
+        );
+
+        let mut palette_error_bytes = header(
+            2,
+            2,
+            8,
+            4,
+            TYPE_BYTE_ENCODED,
+            MAPTYPE_EQUAL_RGB,
+            palette.len() as u32,
+        );
+        palette_error_bytes.extend_from_slice(&palette);
+        palette_error_bytes.extend_from_slice(&[2, 2, 2, 2]);
+        let error = decode_sunraster(&palette_error_bytes).unwrap_err();
+        assert_eq!(error.code(), "decode");
+        assert!(
+            error
+                .to_string()
+                .contains("palette index 2 at pixel (0,0)"),
+            "unexpected error: {error}"
+        );
+
+        let mut overrun_bytes = header(
+            2,
+            2,
+            8,
+            3,
+            TYPE_BYTE_ENCODED,
+            MAPTYPE_NONE,
+            0,
+        );
+        overrun_bytes.extend_from_slice(&[0x80, 0x04, 0xAA]);
+        let error = decode_sunraster(&overrun_bytes).unwrap_err();
+        assert_eq!(error.code(), "decode");
+        assert!(
+            error
+                .to_string()
+                .contains("overruns decoded scanline data"),
+            "unexpected error: {error}"
+        );
+    }
 }

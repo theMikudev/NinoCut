@@ -1083,15 +1083,17 @@ const MAX_NATIVE_MEDIA_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Default)]
 struct NativeAssetCache {
+    bytes: Option<Result<Vec<u8>, String>>,
     probe: Option<Result<ninocut_codec::MediaInfo, String>>,
     frames: Option<Result<Vec<ninocut_render::Frame>, String>>,
     audio: Option<Result<Option<ninocut_codec::AudioBuffer>, String>>,
 }
 
-/// Per-render native media decoding state: project asset paths, cached native
-/// probes, decoded video frames, decoded audio, and the optional timeline.
-/// Scene video nodes, timeline video clips, and timeline audio mixing share
-/// this cache so each asset is decoded at most once per render command.
+/// Per-render native media decoding state: project asset paths, cached source
+/// bytes, native probes, decoded video frames, decoded audio, and the optional
+/// timeline. Scene video nodes, timeline video clips, and timeline audio
+/// mixing share this cache so each asset's source file is read once and decoded
+/// at most once per render command.
 struct MediaContext {
     timeline: Option<ninocut_anim::Timeline>,
     asset_paths: BTreeMap<ninocut_core::AssetId, PathBuf>,
@@ -1110,14 +1112,17 @@ fn read_native_media_bytes(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|error| format!("read {}: {error}", path.display()))
 }
 
-fn probe_native_media(path: &Path) -> Result<ninocut_codec::MediaInfo, String> {
-    let bytes = read_native_media_bytes(path)?;
-    ninocut_codec::probe_media(&bytes).map_err(|error| error.to_string())
+fn read_cached_native_media_bytes<'a>(
+    cache: &'a mut Option<Result<Vec<u8>, String>>,
+    path: &Path,
+) -> &'a Result<Vec<u8>, String> {
+    cache.get_or_insert_with(|| read_native_media_bytes(path))
 }
 
-fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, String> {
-    let format = ninocut_codec::probe_path(path).map_err(|error| error.to_string())?;
-    let bytes = read_native_media_bytes(path)?;
+fn decode_native_frames(
+    format: ninocut_codec::ContainerFormat,
+    bytes: &[u8],
+) -> Result<Vec<ninocut_render::Frame>, String> {
     let codec_frames = match format {
         ninocut_codec::ContainerFormat::Mp4 => {
             ninocut_codec::decode_native_mp4(&bytes)
@@ -1466,10 +1471,10 @@ pub(crate) fn decode_audio_supported(
 }
 
 fn decode_native_audio(
-    path: &Path,
+    format: ninocut_codec::ContainerFormat,
+    bytes: &[u8],
+    probe: Option<&ninocut_codec::MediaInfo>,
 ) -> Result<Option<ninocut_codec::AudioBuffer>, String> {
-    let format = ninocut_codec::probe_path(path).map_err(|error| error.to_string())?;
-    let bytes = read_native_media_bytes(path)?;
     match format {
         ninocut_codec::ContainerFormat::Wav => {
             let audio = ninocut_codec::decode_wav_pcm_extended(&bytes)
@@ -1493,8 +1498,15 @@ fn decode_native_audio(
                 .map_err(|error| error.to_string())
         }
         ninocut_codec::ContainerFormat::Mp4 => {
-            let info = ninocut_codec::probe_media(&bytes).map_err(|error| error.to_string())?;
-            if info.audio_codec.as_deref() == Some("flac") {
+            let is_flac = match probe {
+                Some(info) => info.audio_codec.as_deref() == Some("flac"),
+                None => {
+                    let info =
+                        ninocut_codec::probe_media(bytes).map_err(|error| error.to_string())?;
+                    info.audio_codec.as_deref() == Some("flac")
+                }
+            };
+            if is_flac {
                 let audio = ninocut_codec::decode_flac_m4a_extended(&bytes)
                     .map_err(|error| error.to_string())?;
                 extended_audio_to_buffer(&audio)
@@ -1583,7 +1595,14 @@ impl MediaContext {
         let entry = self.cache.entry(asset.clone()).or_default();
         let mut fresh = false;
         if entry.probe.is_none() {
-            entry.probe = Some(probe_native_media(path));
+            let probe = {
+                let bytes = read_cached_native_media_bytes(&mut entry.bytes, path);
+                match bytes {
+                    Ok(bytes) => ninocut_codec::probe_media(bytes).map_err(|error| error.to_string()),
+                    Err(message) => Err(message.clone()),
+                }
+            };
+            entry.probe = Some(probe);
             fresh = true;
         }
         let result = match entry.probe.as_ref() {
@@ -1602,7 +1621,25 @@ impl MediaContext {
     ) -> Result<ninocut_render::Frame, String> {
         let entry = self.cache.entry(asset.clone()).or_default();
         if entry.frames.is_none() {
-            entry.frames = Some(decode_native_frames(path));
+            let probed_format = match entry.probe.as_ref() {
+                Some(Ok(info)) => Some(info.container),
+                _ => None,
+            };
+            let format_result = match probed_format {
+                Some(format) => Ok(format),
+                None => ninocut_codec::probe_path(path).map_err(|error| error.to_string()),
+            };
+            let result = match format_result {
+                Ok(format) => {
+                    let bytes = read_cached_native_media_bytes(&mut entry.bytes, path);
+                    match bytes {
+                        Ok(bytes) => decode_native_frames(format, bytes),
+                        Err(message) => Err(message.clone()),
+                    }
+                }
+                Err(message) => Err(message),
+            };
+            entry.frames = Some(result);
         }
         match entry.frames.as_ref() {
             Some(Ok(frames)) => {
@@ -1627,7 +1664,25 @@ impl MediaContext {
     ) -> Result<Option<ninocut_codec::AudioBuffer>, String> {
         let entry = self.cache.entry(asset.clone()).or_default();
         if entry.audio.is_none() {
-            entry.audio = Some(decode_native_audio(path));
+            let probed = match entry.probe.as_ref() {
+                Some(Ok(info)) => Some(info),
+                _ => None,
+            };
+            let format_result = match probed {
+                Some(info) => Ok(info.container),
+                None => ninocut_codec::probe_path(path).map_err(|error| error.to_string()),
+            };
+            let result = match format_result {
+                Ok(format) => {
+                    let bytes = read_cached_native_media_bytes(&mut entry.bytes, path);
+                    match bytes {
+                        Ok(bytes) => decode_native_audio(format, bytes, probed),
+                        Err(message) => Err(message.clone()),
+                    }
+                }
+                Err(message) => Err(message),
+            };
+            entry.audio = Some(result);
         }
         match entry.audio.as_ref() {
             Some(result) => result.clone(),
@@ -4415,16 +4470,22 @@ fn dispatch_codec(
         ),
         CodecCommand::Probe { path } => {
             let path = session::ensure_within(&record.folder, &path)?;
-            let format = ninocut_codec::probe_path(&path).map_err(codec_error)?;
-            let label = container_label(format);
-            let info = if format == ninocut_codec::ContainerFormat::PngSequence {
-                None
-            } else {
-                match ninocut_codec::probe_media_path(&path) {
-                    Ok(info) => Some(media_info_json(&info)),
-                    Err(_) => None,
+            let (format, info) = match ninocut_codec::probe_media_path(&path) {
+                Ok(info) => {
+                    let format = info.container;
+                    let info = if format == ninocut_codec::ContainerFormat::PngSequence {
+                        None
+                    } else {
+                        Some(media_info_json(&info))
+                    };
+                    (format, info)
+                }
+                Err(_) => {
+                    let format = ninocut_codec::probe_path(&path).map_err(codec_error)?;
+                    (format, None)
                 }
             };
+            let label = container_label(format);
             let mut payload = serde_json::json!({
                 "path": path.display().to_string(),
                 "format": label,
@@ -17204,7 +17265,10 @@ fn print_plugins(plugins: &[InstalledPlugin]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{daemon_spawn_arguments, write_output_atomically};
+    use super::{
+        daemon_spawn_arguments, decode_native_audio, read_cached_native_media_bytes,
+        write_output_atomically,
+    };
     use std::path::Path;
 
     fn temp_root(label: &str) -> std::path::PathBuf {
@@ -17264,5 +17328,65 @@ mod tests {
             .file_type()
             .is_symlink());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn native_media_source_cache_reuses_bytes_and_caches_errors() {
+        let root = temp_root("native-cache");
+        let path = root.join("tone.wav");
+        let samples: Vec<i16> = (0..800).map(|index| ((index * 7) % 256) as i16).collect();
+        let audio = ninocut_codec::AudioBuffer::new(8_000, 1, samples).expect("audio");
+        let bytes = ninocut_codec::encode_wav_pcm16(&audio).expect("encode WAV");
+        std::fs::write(&path, &bytes).expect("write WAV");
+
+        let mut cache: Option<Result<Vec<u8>, String>> = None;
+        let first = read_cached_native_media_bytes(&mut cache, &path)
+            .as_ref()
+            .map(|bytes| bytes.to_vec())
+            .expect("first read");
+        assert_eq!(first, bytes);
+        std::fs::write(&path, b"changed").expect("overwrite WAV");
+        let second = read_cached_native_media_bytes(&mut cache, &path)
+            .as_ref()
+            .map(|bytes| bytes.to_vec())
+            .expect("cached read");
+        assert_eq!(second, bytes);
+        std::fs::remove_file(&path).expect("remove WAV");
+        let third = read_cached_native_media_bytes(&mut cache, &path)
+            .as_ref()
+            .map(|bytes| bytes.to_vec())
+            .expect("cached read after removal");
+        assert_eq!(third, bytes);
+
+        let missing = root.join("missing.wav");
+        let mut missing_cache: Option<Result<Vec<u8>, String>> = None;
+        let first_error = read_cached_native_media_bytes(&mut missing_cache, &missing)
+            .as_ref()
+            .err()
+            .expect("missing file")
+            .to_string();
+        std::fs::write(&missing, &bytes).expect("create missing file");
+        let second_error = read_cached_native_media_bytes(&mut missing_cache, &missing)
+            .as_ref()
+            .err()
+            .expect("cached missing file error")
+            .to_string();
+        assert_eq!(first_error, second_error);
+        assert!(first_error.contains("missing.wav"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn decode_native_audio_reuses_cached_probe_info() {
+        let samples: Vec<i16> = (0..800).map(|index| ((index * 3) % 200) as i16).collect();
+        let audio = ninocut_codec::AudioBuffer::new(8_000, 1, samples.clone()).expect("audio");
+        let bytes = ninocut_codec::encode_wav_pcm16(&audio).expect("encode WAV");
+        let info = ninocut_codec::probe_media(&bytes).expect("probe WAV");
+        let decoded = decode_native_audio(info.container, &bytes, Some(&info))
+            .expect("decode WAV")
+            .expect("WAV audio");
+        assert_eq!(decoded.sample_rate(), 8_000);
+        assert_eq!(decoded.channels(), 1);
+        assert_eq!(decoded.samples(), samples.as_slice());
     }
 }

@@ -127,29 +127,139 @@ struct DdsRgbFormat {
     mode: DdsRgbMode,
 }
 
-impl DdsRgbFormat {
-    fn sample(&self, raw: u32) -> [u8; 4] {
-        match self.mode {
-            DdsRgbMode::Rgb => {
-                let red = extract_bits(raw, self.r_mask);
-                let green = extract_bits(raw, self.g_mask);
-                let blue = extract_bits(raw, self.b_mask);
-                let alpha = if self.force_opaque || self.a_mask == 0 {
-                    255
-                } else {
-                    extract_bits(raw, self.a_mask)
-                };
-                [red, green, blue, alpha]
+const DDS_LUT_MAX_BITS: u32 = 7;
+const DDS_LUT_SIZE: usize = 1 << 7;
+const DDS_RECIP_SHIFT: u32 = 96;
+
+#[derive(Clone, Copy)]
+struct DdsLutChannel {
+    shift: u32,
+    mask: u32,
+    lut: [u8; DDS_LUT_SIZE],
+}
+
+/// Per-channel extraction and scaling precomputed once per parsed DDS format.
+/// 8-bit full masks take the direct byte fast path; narrower channels use a
+/// small lookup table; wider channels use an exact fixed-point reciprocal
+/// instead of a per-pixel 64-bit division.
+#[derive(Clone, Copy)]
+enum DdsChannelDecoder {
+    Constant(u8),
+    Direct8 { shift: u32 },
+    Lookup(DdsLutChannel),
+    Scale {
+        shift: u32,
+        mask: u32,
+        reciprocal: u128,
+        half: u32,
+    },
+}
+
+impl DdsChannelDecoder {
+    fn from_mask(mask: u32) -> Self {
+        if mask == 0 {
+            return Self::Constant(255);
+        }
+        let shift = mask.trailing_zeros();
+        let width = mask.count_ones();
+        if width == 8 {
+            return Self::Direct8 { shift };
+        }
+        let max = if width == 32 {
+            u32::MAX
+        } else {
+            (1u32 << width) - 1
+        };
+        if width <= DDS_LUT_MAX_BITS {
+            let mut lut = [0u8; DDS_LUT_SIZE];
+            let half = u64::from(max / 2);
+            let max_u64 = u64::from(max);
+            for (value, entry) in lut[..(1usize << (width as usize))].iter_mut().enumerate() {
+                *entry = ((value as u64 * 255 + half) / max_u64) as u8;
             }
-            DdsRgbMode::Luminance => {
-                let luminance = extract_bits(raw, self.r_mask);
-                [luminance, luminance, luminance, 255]
-            }
-            DdsRgbMode::Alpha => {
-                let alpha = extract_bits(raw, self.a_mask);
-                [0, 0, 0, alpha]
+            Self::Lookup(DdsLutChannel { shift, mask, lut })
+        } else {
+            let max_u128 = u128::from(max);
+            let reciprocal = ((1u128 << DDS_RECIP_SHIFT) + max_u128 - 1) / max_u128;
+            Self::Scale {
+                shift,
+                mask,
+                reciprocal,
+                half: max / 2,
             }
         }
+    }
+
+    #[inline(always)]
+    fn decode(self, raw: u32) -> u8 {
+        match self {
+            Self::Constant(value) => value,
+            Self::Direct8 { shift } => ((raw >> shift) & 0xFF) as u8,
+            Self::Lookup(channel) => {
+                let value = ((raw & channel.mask) >> channel.shift) as usize;
+                channel.lut[value]
+            }
+            Self::Scale {
+                shift,
+                mask,
+                reciprocal,
+                half,
+            } => {
+                let value = (raw & mask) >> shift;
+                let numerator = u64::from(value) * 255 + u64::from(half);
+                ((u128::from(numerator) * reciprocal) >> DDS_RECIP_SHIFT) as u8
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DdsRgbDecoder {
+    red: DdsChannelDecoder,
+    green: DdsChannelDecoder,
+    blue: DdsChannelDecoder,
+    alpha: DdsChannelDecoder,
+}
+
+impl DdsRgbDecoder {
+    fn from_format(format: &DdsRgbFormat) -> Self {
+        match format.mode {
+            DdsRgbMode::Rgb => Self {
+                red: DdsChannelDecoder::from_mask(format.r_mask),
+                green: DdsChannelDecoder::from_mask(format.g_mask),
+                blue: DdsChannelDecoder::from_mask(format.b_mask),
+                alpha: if format.force_opaque || format.a_mask == 0 {
+                    DdsChannelDecoder::Constant(255)
+                } else {
+                    DdsChannelDecoder::from_mask(format.a_mask)
+                },
+            },
+            DdsRgbMode::Luminance => {
+                let luminance = DdsChannelDecoder::from_mask(format.r_mask);
+                Self {
+                    red: luminance,
+                    green: luminance,
+                    blue: luminance,
+                    alpha: DdsChannelDecoder::Constant(255),
+                }
+            }
+            DdsRgbMode::Alpha => Self {
+                red: DdsChannelDecoder::Constant(0),
+                green: DdsChannelDecoder::Constant(0),
+                blue: DdsChannelDecoder::Constant(0),
+                alpha: DdsChannelDecoder::from_mask(format.a_mask),
+            },
+        }
+    }
+
+    #[inline(always)]
+    fn sample(&self, raw: u32) -> [u8; 4] {
+        [
+            self.red.decode(raw),
+            self.green.decode(raw),
+            self.blue.decode(raw),
+            self.alpha.decode(raw),
+        ]
     }
 }
 
@@ -536,17 +646,21 @@ fn parse_dx10_format(
 }
 
 fn parse_dds(bytes: &[u8]) -> Result<DdsHeader, CodecError> {
-    if bytes.len() > MAX_DDS_INPUT_BYTES {
+    parse_dds_with_len(bytes, bytes.len())
+}
+
+fn parse_dds_with_len(bytes: &[u8], total_len: usize) -> Result<DdsHeader, CodecError> {
+    if total_len > MAX_DDS_INPUT_BYTES {
         return Err(CodecError::Unsupported(format!(
             "DDS input exceeds the {MAX_DDS_INPUT_BYTES}-byte limit"
         )));
     }
-    if bytes.len() < 4 || !bytes.starts_with(DDS_MAGIC) {
+    if total_len < 4 || !bytes.starts_with(DDS_MAGIC) {
         return Err(CodecError::Decode(
             "not a DDS stream (missing 'DDS ' magic)".to_string(),
         ));
     }
-    if bytes.len() < DDS_BASE_HEADER_BYTES {
+    if total_len < DDS_BASE_HEADER_BYTES {
         return Err(CodecError::Decode("truncated DDS header".to_string()));
     }
     let header_size = read_u32_le(bytes, 4, "header")?;
@@ -888,8 +1002,7 @@ fn parse_dds(bytes: &[u8]) -> Result<DdsHeader, CodecError> {
             linear
         }
     };
-    let remaining = bytes
-        .len()
+    let remaining = total_len
         .checked_sub(data_offset)
         .ok_or_else(|| CodecError::Decode("truncated DDS pixel data".to_string()))?;
     if data_bytes_u64 > remaining as u64 {
@@ -907,21 +1020,6 @@ fn parse_dds(bytes: &[u8]) -> Result<DdsHeader, CodecError> {
         pixel_format_label,
         pixel_format,
     })
-}
-
-fn extract_bits(raw: u32, mask: u32) -> u8 {
-    if mask == 0 {
-        return 255;
-    }
-    let shift = mask.trailing_zeros();
-    let width = mask.count_ones();
-    let max = if width == 32 {
-        u32::MAX
-    } else {
-        (1u32 << width) - 1
-    };
-    let value = (raw & mask) >> shift;
-    ((u64::from(value) * 255 + u64::from(max) / 2) / u64::from(max)) as u8
 }
 
 fn rgb565(value: u16) -> [u8; 3] {
@@ -1096,25 +1194,37 @@ pub(crate) fn decode_blocks(
     let mut offset = 0usize;
     let mut pixels = [[0u8; 4]; 16];
     for block_y in 0..blocks_y {
+        let block_top = block_y * 4;
+        let valid_height = (height - block_top).min(4);
         for block_x in 0..blocks_x {
             let block = data
                 .get(offset..offset + block_bytes)
                 .ok_or_else(|| CodecError::Decode("truncated compressed pixel data".to_string()))?;
             offset += block_bytes;
             decode_block(codec, block, &mut pixels);
-            for pixel_y in 0..4usize {
-                let y = block_y * 4 + pixel_y;
-                if y >= height {
-                    continue;
-                }
-                for pixel_x in 0..4usize {
-                    let x = block_x * 4 + pixel_x;
-                    if x >= width {
-                        continue;
+            let block_left = block_x * 4;
+            let valid_width = (width - block_left).min(4);
+            if valid_width == 4 && valid_height == 4 {
+                for pixel_y in 0..4usize {
+                    let row_start = ((block_top + pixel_y) * width + block_left) * 4;
+                    let row = &mut rgba[row_start..row_start + 16];
+                    for (pixel_x, pixel) in pixels[pixel_y * 4..pixel_y * 4 + 4]
+                        .iter()
+                        .enumerate()
+                    {
+                        let destination = pixel_x * 4;
+                        row[destination..destination + 4].copy_from_slice(pixel);
                     }
-                    let source = pixels[pixel_y * 4 + pixel_x];
-                    let destination = (y * width + x) * 4;
-                    rgba[destination..destination + 4].copy_from_slice(&source);
+                }
+            } else {
+                for pixel_y in 0..valid_height {
+                    let y = block_top + pixel_y;
+                    let row_start = (y * width + block_left) * 4;
+                    for pixel_x in 0..valid_width {
+                        let source = pixels[pixel_y * 4 + pixel_x];
+                        let destination = row_start + pixel_x * 4;
+                        rgba[destination..destination + 4].copy_from_slice(&source);
+                    }
                 }
             }
         }
@@ -1150,6 +1260,7 @@ pub fn decode_dds(bytes: &[u8]) -> Result<Frame, CodecError> {
     let mut rgba = vec![0u8; output_bytes];
     match header.pixel_format {
         DdsPixelFormat::Uncompressed(format) => {
+            let decoder = DdsRgbDecoder::from_format(&format);
             let bytes_per_pixel = format.bytes_per_pixel;
             let row_bytes = width
                 .checked_mul(bytes_per_pixel)
@@ -1183,7 +1294,7 @@ pub fn decode_dds(bytes: &[u8]) -> Result<Frame, CodecError> {
                             ));
                         }
                     };
-                    let pixel = format.sample(raw);
+                    let pixel = decoder.sample(raw);
                     let destination = (y * width + x) * 4;
                     rgba[destination..destination + 4].copy_from_slice(&pixel);
                 }
@@ -1284,7 +1395,15 @@ pub fn encode_dds(frame: &Frame) -> Result<Vec<u8>, CodecError> {
 
 /// Probe a DDS stream without allocating its pixels.
 pub(crate) fn probe_dds(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
-    let header = parse_dds(bytes)?;
+    probe_dds_with_len(bytes, bytes.len())
+}
+
+/// Probe a DDS stream from a bounded header prefix plus the known file length.
+pub(crate) fn probe_dds_with_len(
+    bytes: &[u8],
+    total_len: usize,
+) -> Result<MediaInfo, CodecError> {
+    let header = parse_dds_with_len(bytes, total_len)?;
     let mut info = MediaInfo::empty(ContainerFormat::Dds);
     info.width = Some(header.width);
     info.height = Some(header.height);
@@ -1297,4 +1416,149 @@ pub(crate) fn probe_dds(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
     });
     info.video_pixel_format = Some(header.pixel_format_label);
     Ok(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference_channel(raw: u32, mask: u32) -> u8 {
+        if mask == 0 {
+            return 255;
+        }
+        let shift = mask.trailing_zeros();
+        let width = mask.count_ones();
+        let max = if width == 32 {
+            u32::MAX
+        } else {
+            (1u32 << width) - 1
+        };
+        let value = (raw & mask) >> shift;
+        ((u64::from(value) * 255 + u64::from(max) / 2) / u64::from(max)) as u8
+    }
+
+    #[test]
+    fn channel_decoder_matches_reference_for_all_mask_widths() {
+        for width in 1..=32u32 {
+            let shift_limit = 32 - width;
+            for shift in 0..=shift_limit {
+                let mask = if width == 32 {
+                    u32::MAX
+                } else {
+                    ((1u32 << width) - 1) << shift
+                };
+                let decoder = DdsChannelDecoder::from_mask(mask);
+                let max = if width == 32 {
+                    u32::MAX
+                } else {
+                    (1u32 << width) - 1
+                };
+                let mut samples = vec![0u32, 1, max / 2, max, max.saturating_sub(1)];
+                let mut state = (mask ^ (shift << 8))
+                    .wrapping_mul(2_654_435_761)
+                    .max(1);
+                for _ in 0..64 {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    samples.push(state & max);
+                }
+                if width == 8 {
+                    for value in 0..=max {
+                        samples.push(value);
+                    }
+                }
+                for value in samples {
+                    let raw = if width == 32 {
+                        value
+                    } else {
+                        (value << shift) | !mask
+                    };
+                    assert_eq!(
+                        decoder.decode(raw),
+                        reference_channel(raw, mask),
+                        "width {width} shift {shift} raw {raw:#010X}"
+                    );
+                }
+            }
+        }
+        assert_eq!(DdsChannelDecoder::from_mask(0).decode(0), 255);
+    }
+
+    #[test]
+    fn probe_with_len_uses_logical_file_length() {
+        let frame = Frame::new(2, 2, vec![255; 16]).expect("valid frame");
+        let bytes = encode_dds(&frame).expect("encode DDS");
+        let info = probe_dds_with_len(&bytes, 64 * 1024).expect("large padded DDS probe");
+        assert_eq!(info.width, Some(2));
+        assert_eq!(info.height, Some(2));
+        assert_eq!(info.video_pixel_format.as_deref(), Some("A8R8G8B8"));
+        let error = probe_dds_with_len(&bytes, bytes.len() - 1).unwrap_err();
+        assert_eq!(error.code(), "decode");
+    }
+
+    fn reference_decode_blocks(
+        codec: DdsBlockCodec,
+        data: &[u8],
+        width: usize,
+        height: usize,
+    ) -> Vec<u8> {
+        let block_bytes = codec.block_bytes();
+        let blocks_x = (width + 3) / 4;
+        let blocks_y = (height + 3) / 4;
+        let mut rgba = vec![0u8; width * height * 4];
+        let mut pixels = [[0u8; 4]; 16];
+        let mut offset = 0usize;
+        for block_y in 0..blocks_y {
+            for block_x in 0..blocks_x {
+                let block = &data[offset..offset + block_bytes];
+                offset += block_bytes;
+                decode_block(codec, block, &mut pixels);
+                for pixel_y in 0..4usize {
+                    let y = block_y * 4 + pixel_y;
+                    if y >= height {
+                        continue;
+                    }
+                    for pixel_x in 0..4usize {
+                        let x = block_x * 4 + pixel_x;
+                        if x >= width {
+                            continue;
+                        }
+                        let destination = (y * width + x) * 4;
+                        rgba[destination..destination + 4]
+                            .copy_from_slice(&pixels[pixel_y * 4 + pixel_x]);
+                    }
+                }
+            }
+        }
+        rgba
+    }
+
+    #[test]
+    fn decode_blocks_interior_and_cropped_matches_reference() {
+        let codecs = [
+            DdsBlockCodec::Bc1,
+            DdsBlockCodec::Bc1Opaque,
+            DdsBlockCodec::Bc2,
+            DdsBlockCodec::Bc3,
+            DdsBlockCodec::Bc4,
+            DdsBlockCodec::Bc5,
+        ];
+        let sizes = [(1usize, 1usize), (4, 4), (5, 3), (8, 8), (9, 9), (13, 7)];
+        for codec in codecs {
+            for (width, height) in sizes {
+                let blocks_x = (width + 3) / 4;
+                let blocks_y = (height + 3) / 4;
+                let data_len = blocks_x * blocks_y * codec.block_bytes();
+                let data: Vec<u8> = (0..data_len)
+                    .map(|index| (index * 73 + width * 11 + height * 7) as u8)
+                    .collect();
+                let mut actual = vec![0u8; width * height * 4];
+                decode_blocks(codec, &data, width, height, &mut actual).expect("decode blocks");
+                let expected = reference_decode_blocks(codec, &data, width, height);
+                assert_eq!(actual, expected, "codec {codec:?} size {width}x{height}");
+            }
+        }
+        let mut output = vec![0u8; 4 * 4 * 4];
+        let error = decode_blocks(DdsBlockCodec::Bc1, &[0u8; 7], 4, 4, &mut output).unwrap_err();
+        assert_eq!(error.code(), "decode");
+    }
 }

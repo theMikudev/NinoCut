@@ -917,12 +917,16 @@ fn validate_kvd(kvd: &[u8]) -> Result<(), CodecError> {
 }
 
 fn parse_ktx2(bytes: &[u8]) -> Result<Ktx2Header, CodecError> {
-    if bytes.len() > MAX_KTX2_INPUT_BYTES {
+    parse_ktx2_with_len(bytes, bytes.len())
+}
+
+fn parse_ktx2_with_len(bytes: &[u8], total_len: usize) -> Result<Ktx2Header, CodecError> {
+    if total_len > MAX_KTX2_INPUT_BYTES {
         return Err(CodecError::Unsupported(format!(
             "KTX2 input exceeds the {MAX_KTX2_INPUT_BYTES}-byte limit"
         )));
     }
-    if bytes.len() < KTX2_IDENTIFIER.len() {
+    if total_len < KTX2_IDENTIFIER.len() {
         return Err(CodecError::Decode(
             "truncated KTX2 identifier".to_string(),
         ));
@@ -932,7 +936,7 @@ fn parse_ktx2(bytes: &[u8]) -> Result<Ktx2Header, CodecError> {
             "not a KTX2 stream (invalid KTX 20 identifier)".to_string(),
         ));
     }
-    if bytes.len() < KTX2_HEADER_BYTES {
+    if total_len < KTX2_HEADER_BYTES {
         return Err(CodecError::Decode("truncated KTX2 header".to_string()));
     }
     let vk_format = read_u32_le(bytes, 12, "header")?;
@@ -1157,7 +1161,7 @@ fn parse_ktx2(bytes: &[u8]) -> Result<Ktx2Header, CodecError> {
                 "KTX2 level {level} data at offset {start} overlaps the header, level index, DFD, or metadata"
             )));
         }
-        if end > bytes.len() {
+        if end > total_len {
             return Err(CodecError::Decode(format!(
                 "KTX2 level {level} data at offset {start} length {length} is truncated or exceeds file bounds"
             )));
@@ -1360,7 +1364,15 @@ pub fn encode_ktx2(frame: &Frame) -> Result<Vec<u8>, CodecError> {
 
 /// Probe a KTX2 stream without allocating its pixels.
 pub(crate) fn probe_ktx2(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
-    let header = parse_ktx2(bytes)?;
+    probe_ktx2_with_len(bytes, bytes.len())
+}
+
+/// Probe KTX2 metadata from header/level-index/DFD/KVD bytes plus total length.
+pub(crate) fn probe_ktx2_with_len(
+    bytes: &[u8],
+    total_len: usize,
+) -> Result<MediaInfo, CodecError> {
+    let header = parse_ktx2_with_len(bytes, total_len)?;
     let mut info = MediaInfo::empty(ContainerFormat::Ktx2);
     info.width = Some(header.width);
     info.height = Some(header.height);

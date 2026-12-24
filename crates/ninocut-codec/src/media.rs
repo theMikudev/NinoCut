@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::Path;
 
 use crate::{CodecError, ContainerFormat, probe_path};
@@ -116,6 +117,10 @@ impl MediaInfo {
 pub fn probe_media(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
     let prefix_len = bytes.len().min(PROBE_PREFIX_BYTES);
     let container = crate::probe::classify_prefix(&bytes[..prefix_len]);
+    probe_classified(container, bytes)
+}
+
+fn probe_classified(container: ContainerFormat, bytes: &[u8]) -> Result<MediaInfo, CodecError> {
     match container {
         ContainerFormat::Png => probe_png(bytes),
         ContainerFormat::Gif => crate::gif_codec::probe_gif(bytes),
@@ -179,6 +184,79 @@ pub fn probe_media(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
     }
 }
 
+const PROBE_LIMIT_256_MIB: usize = 256 * 1024 * 1024;
+const PROBE_LIMIT_512_MIB: usize = 512 * 1024 * 1024;
+const PROBE_LIMIT_1_GIB: usize = 1024 * 1024 * 1024;
+
+/// Existing per-container input budgets enforced by the probe parsers.
+fn probe_input_limit(container: ContainerFormat) -> Option<(usize, String)> {
+    use ContainerFormat::*;
+    let (limit, message) = match container {
+        Gif => (PROBE_LIMIT_256_MIB, format!("GIF input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Webp => (PROBE_LIMIT_256_MIB, format!("WebP input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Jpeg => (PROBE_LIMIT_256_MIB, format!("JPEG input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Ogg => (PROBE_LIMIT_256_MIB, format!("Ogg input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        OggTheora => (PROBE_LIMIT_1_GIB, "Ogg Theora stream exceeds the native size budget".to_string()),
+        H264 => (PROBE_LIMIT_1_GIB, "H.264 bitstream exceeds the native size budget".to_string()),
+        Hevc => (PROBE_LIMIT_1_GIB, "HEVC bitstream exceeds the native size budget".to_string()),
+        ProRes => (PROBE_LIMIT_1_GIB, "QuickTime movie exceeds the native size budget".to_string()),
+        Wav => (PROBE_LIMIT_256_MIB, format!("WAV input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Aiff | Aifc => (PROBE_LIMIT_256_MIB, format!("AIFF input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Caf => (PROBE_LIMIT_256_MIB, format!("CAF input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Bmp => (PROBE_LIMIT_256_MIB, format!("BMP input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Dds => (PROBE_LIMIT_256_MIB, format!("DDS input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Ktx2 => (PROBE_LIMIT_256_MIB, format!("KTX2 input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Tga => (PROBE_LIMIT_256_MIB, format!("TGA input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Ico | Cur => (PROBE_LIMIT_256_MIB, format!("ICO input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Tiff => (PROBE_LIMIT_256_MIB, format!("TIFF input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Exr => (PROBE_LIMIT_256_MIB, format!("EXR input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Hdr => (PROBE_LIMIT_256_MIB, format!("HDR input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Icns => (PROBE_LIMIT_256_MIB, format!("ICNS input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Avif => (PROBE_LIMIT_256_MIB, format!("AVIF input exceeds the {PROBE_LIMIT_256_MIB}-byte input limit")),
+        Heif => (PROBE_LIMIT_256_MIB, format!("HEIF input exceeds the {PROBE_LIMIT_256_MIB}-byte input limit")),
+        Qoi => (PROBE_LIMIT_256_MIB, format!("QOI input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Netpbm => (PROBE_LIMIT_256_MIB, format!("Netpbm input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Pcx => (PROBE_LIMIT_256_MIB, format!("PCX input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        SunRaster => (PROBE_LIMIT_256_MIB, format!("Sun Raster input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        SgiRgb => (PROBE_LIMIT_256_MIB, format!("SGI RGB input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Xwd => (PROBE_LIMIT_256_MIB, format!("XWD input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Xbm => (PROBE_LIMIT_256_MIB, format!("XBM input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Xpm => (PROBE_LIMIT_256_MIB, format!("XPM input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Psd => (PROBE_LIMIT_256_MIB, format!("PSD input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        MpegTs => (PROBE_LIMIT_256_MIB, format!("MPEG-TS input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Mp3 => (PROBE_LIMIT_256_MIB, format!("MP3 input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        AacAdts => (PROBE_LIMIT_256_MIB, format!("HE-AAC ADTS input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Flac => (PROBE_LIMIT_256_MIB, format!("FLAC input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Flv => (PROBE_LIMIT_512_MIB, format!("FLV input exceeds the {PROBE_LIMIT_512_MIB}-byte limit")),
+        IvfVp8 | IvfAv1 => (PROBE_LIMIT_512_MIB, "IVF input exceeds the native 512 MiB size budget".to_string()),
+        Matroska => (PROBE_LIMIT_512_MIB, format!("Matroska input exceeds the {PROBE_LIMIT_512_MIB} byte native size budget")),
+        Webm => (PROBE_LIMIT_512_MIB, format!("WebM input exceeds the {PROBE_LIMIT_512_MIB} byte native size budget")),
+        Avi | Mp4 => (PROBE_LIMIT_1_GIB, format!("media file exceeds the {PROBE_LIMIT_1_GIB}-byte probe limit")),
+        _ => return None,
+    };
+    Some((limit, message))
+}
+
+fn read_file_to_len(
+    file: &mut std::fs::File,
+    mut bytes: Vec<u8>,
+    target_len: usize,
+    path: &Path,
+) -> Result<Vec<u8>, CodecError> {
+    let remaining = target_len.saturating_sub(bytes.len());
+    bytes.try_reserve_exact(remaining).map_err(|_| {
+        CodecError::Io(format!(
+            "read {}: unable to allocate {remaining} byte(s)",
+            path.display()
+        ))
+    })?;
+    let mut limited = (&mut *file).take(remaining as u64);
+    limited
+        .read_to_end(&mut bytes)
+        .map_err(|error| CodecError::Io(format!("read {}: {error}", path.display())))?;
+    Ok(bytes)
+}
+
 /// Probe a media file by container magic bytes.
 pub fn probe_media_path(path: &Path) -> Result<MediaInfo, CodecError> {
     if path.is_dir() {
@@ -191,9 +269,122 @@ pub fn probe_media_path(path: &Path) -> Result<MediaInfo, CodecError> {
             path.display()
         )));
     }
-    let bytes = std::fs::read(path)
+    let mut file = std::fs::File::open(path)
         .map_err(|error| CodecError::Io(format!("read {}: {error}", path.display())))?;
-    probe_media(&bytes)
+    let metadata = file
+        .metadata()
+        .map_err(|error| CodecError::Io(format!("read {}: {error}", path.display())))?;
+    let mut total_len = usize::try_from(metadata.len()).map_err(|_| {
+        CodecError::Io(format!(
+            "read {}: media file is too large to probe",
+            path.display()
+        ))
+    })?;
+    let prefix_len = total_len.min(PROBE_PREFIX_BYTES);
+    let mut prefix = vec![0u8; prefix_len];
+    let mut read = 0usize;
+    while read < prefix_len {
+        match file.read(&mut prefix[read..]) {
+            Ok(0) => break,
+            Ok(count) => read += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                return Err(CodecError::Io(format!(
+                    "read {}: {error}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    if read < prefix_len {
+        total_len = read;
+    }
+    prefix.truncate(read);
+    let container = crate::probe::classify_prefix(&prefix);
+    if container == ContainerFormat::Unknown {
+        return Err(CodecError::Unsupported(
+            "media container is not supported natively".to_string(),
+        ));
+    }
+    if prefix.len() == total_len {
+        return probe_classified(container, &prefix);
+    }
+    if let Some((limit, message)) = probe_input_limit(container) {
+        if total_len > limit {
+            return Err(CodecError::Unsupported(message));
+        }
+    }
+    match container {
+        ContainerFormat::Png
+        | ContainerFormat::Pcx
+        | ContainerFormat::Qoi => return probe_classified(container, &prefix),
+        ContainerFormat::Dds => {
+            return crate::dds::probe_dds_with_len(&prefix, total_len);
+        }
+        ContainerFormat::SunRaster => {
+            return crate::sunraster::probe_sunraster_with_len(&prefix, total_len);
+        }
+        ContainerFormat::Tga => {
+            return crate::tga::probe_tga_with_len(&prefix, total_len);
+        }
+        ContainerFormat::Bmp => {
+            return crate::bmp::probe_bmp_with_len(&prefix, total_len);
+        }
+        ContainerFormat::Ktx2 => {
+            let mut target = prefix.len();
+            if prefix.len() >= 80 {
+                let level_count =
+                    u32::from_le_bytes([prefix[40], prefix[41], prefix[42], prefix[43]]);
+                let mip_levels = level_count.max(1);
+                if mip_levels <= 32 {
+                    let level_index_end = 80usize.saturating_add(mip_levels as usize * 24);
+                    target = target.max(level_index_end);
+                    let dfd_offset =
+                        u32::from_le_bytes([prefix[48], prefix[49], prefix[50], prefix[51]])
+                            as usize;
+                    let dfd_length =
+                        u32::from_le_bytes([prefix[52], prefix[53], prefix[54], prefix[55]])
+                            as usize;
+                    let kvd_offset =
+                        u32::from_le_bytes([prefix[56], prefix[57], prefix[58], prefix[59]])
+                            as usize;
+                    let kvd_length =
+                        u32::from_le_bytes([prefix[60], prefix[61], prefix[62], prefix[63]])
+                            as usize;
+                    if dfd_offset == level_index_end && dfd_length >= 4 {
+                        if let Some(dfd_end) = level_index_end.checked_add(dfd_length) {
+                            if dfd_end <= total_len {
+                                target = target.max(dfd_end);
+                                if kvd_length != 0 && kvd_offset == dfd_end {
+                                    if let Some(kvd_end) = dfd_end.checked_add(kvd_length) {
+                                        if kvd_end <= total_len {
+                                            target = target.max(kvd_end);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let bytes = if target > prefix.len() {
+                read_file_to_len(&mut file, prefix, target, path)?
+            } else {
+                prefix
+            };
+            return crate::ktx2::probe_ktx2_with_len(&bytes, total_len);
+        }
+        ContainerFormat::Hdr
+        | ContainerFormat::Netpbm
+        | ContainerFormat::Jpeg => {
+            if let Ok(info) = probe_classified(container, &prefix) {
+                return Ok(info);
+            }
+        }
+        _ => {}
+    }
+    let bytes = read_file_to_len(&mut file, prefix, total_len, path)?;
+    probe_classified(container, &bytes)
 }
 
 fn probe_png(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
@@ -383,8 +574,29 @@ pub(crate) fn ticks_to_audio_frames(
 
 #[cfg(test)]
 mod tests {
-    use super::{bounded_rate, reduce_rate};
+    use super::{bounded_rate, probe_input_limit, probe_media_path, reduce_rate};
     use crate::{ContainerFormat, probe_media};
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn probe_temp_root(label: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after 1970")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ninocut-codec-probe-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("create probe temp root");
+        root
+    }
+
+    fn write_probe_file(root: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = root.join(name);
+        std::fs::write(&path, bytes).expect("write probe fixture");
+        path
+    }
 
     #[test]
     fn rates_reduce_and_approximate_rounded_nanoseconds() {
@@ -491,5 +703,124 @@ mod tests {
         assert_eq!(info.audio_sample_rate, Some(48_000));
         assert_eq!(info.audio_channels, Some(1));
         assert_eq!(info.audio_duration_ms, Some(200));
+    }
+
+    #[test]
+    fn probe_media_path_matches_bytes_probe_for_large_header_formats() {
+        let root = probe_temp_root("large-headers");
+        let small_frame = crate::Frame::black(2, 2).expect("small frame");
+        let padded = |mut bytes: Vec<u8>| {
+            assert!(bytes.len() < 8192);
+            bytes.resize(8192, 0);
+            bytes
+        };
+        let cases = [
+            (
+                "image.png",
+                padded(crate::encode_png(&small_frame).expect("encode PNG")),
+                ContainerFormat::Png,
+            ),
+            (
+                "image.qoi",
+                padded(crate::encode_qoi(&small_frame).expect("encode QOI")),
+                ContainerFormat::Qoi,
+            ),
+            (
+                "image.pcx",
+                padded(crate::encode_pcx(&small_frame).expect("encode PCX")),
+                ContainerFormat::Pcx,
+            ),
+            (
+                "image.bmp",
+                padded(crate::encode_bmp(&small_frame).expect("encode BMP")),
+                ContainerFormat::Bmp,
+            ),
+            (
+                "image.tga",
+                padded(crate::encode_tga(&small_frame).expect("encode TGA")),
+                ContainerFormat::Tga,
+            ),
+            (
+                "image.dds",
+                padded(crate::encode_dds(&small_frame).expect("encode DDS")),
+                ContainerFormat::Dds,
+            ),
+            (
+                "image.ras",
+                crate::encode_sunraster(&crate::Frame::black(64, 32).expect("sun frame"))
+                    .expect("encode Sun Raster"),
+                ContainerFormat::SunRaster,
+            ),
+            (
+                "image.ktx2",
+                crate::encode_ktx2(&crate::Frame::black(64, 64).expect("ktx2 frame"))
+                    .expect("encode KTX2"),
+                ContainerFormat::Ktx2,
+            ),
+        ];
+        for (name, bytes, expected_container) in cases {
+            assert!(bytes.len() > super::PROBE_PREFIX_BYTES, "{name} must exceed prefix");
+            let path = write_probe_file(&root, name, &bytes);
+            let from_bytes = probe_media(&bytes).expect("probe bytes");
+            assert_eq!(from_bytes.container, expected_container, "{name}");
+            let from_path = probe_media_path(&path).expect("probe path");
+            assert_eq!(from_path, from_bytes, "{name} path probe mismatch");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn probe_media_path_rejects_large_unknown_and_skips_prefix_only_errors() {
+        let root = probe_temp_root("unknown-large");
+        let mut unknown = vec![0u8; 16 * 1024];
+        unknown[..21].copy_from_slice(b"not a media container");
+        let path = write_probe_file(&root, "unknown.bin", &unknown);
+        let error = probe_media_path(&path).unwrap_err();
+        assert_eq!(error.code(), "unsupported");
+        assert_eq!(error.to_string(), "unsupported: media container is not supported natively");
+        let bytes_error = probe_media(&unknown).unwrap_err();
+        assert_eq!(error.to_string(), bytes_error.to_string());
+
+        let mut bad_png = crate::encode_png(&crate::Frame::black(2, 2).expect("frame"))
+            .expect("encode PNG");
+        bad_png[25] = 9;
+        bad_png.resize(8192, 0);
+        let path = write_probe_file(&root, "bad.png", &bad_png);
+        let error = probe_media_path(&path).unwrap_err();
+        let bytes_error = probe_media(&bad_png).unwrap_err();
+        assert_eq!(error.to_string(), bytes_error.to_string());
+        assert_eq!(error.code(), "decode");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn probe_input_limits_match_existing_parser_budgets() {
+        assert!(probe_input_limit(ContainerFormat::Png).is_none());
+        assert!(probe_input_limit(ContainerFormat::Unknown).is_none());
+        assert_eq!(
+            probe_input_limit(ContainerFormat::Pcx),
+            Some((
+                crate::MAX_PCX_INPUT_BYTES,
+                "PCX input exceeds the 268435456-byte limit".to_string()
+            ))
+        );
+        assert_eq!(
+            probe_input_limit(ContainerFormat::Ogg),
+            Some((
+                super::PROBE_LIMIT_256_MIB,
+                "Ogg input exceeds the 268435456-byte limit".to_string()
+            ))
+        );
+        assert_eq!(
+            probe_input_limit(ContainerFormat::Dds),
+            Some((
+                crate::MAX_DDS_INPUT_BYTES,
+                "DDS input exceeds the 268435456-byte limit".to_string()
+            ))
+        );
+        assert_eq!(
+            probe_input_limit(ContainerFormat::Avi).map(|(limit, _)| limit),
+            Some(super::PROBE_LIMIT_1_GIB)
+        );
     }
 }

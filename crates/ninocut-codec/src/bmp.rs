@@ -169,12 +169,16 @@ fn validate_masks(masks: &ChannelMasks, bits_per_pixel: u16) -> Result<(), Codec
 }
 
 fn parse_bmp(bytes: &[u8]) -> Result<BmpHeader, CodecError> {
-    if bytes.len() > MAX_BMP_INPUT_BYTES {
+    parse_bmp_with_len(bytes, bytes.len())
+}
+
+fn parse_bmp_with_len(bytes: &[u8], total_len: usize) -> Result<BmpHeader, CodecError> {
+    if total_len > MAX_BMP_INPUT_BYTES {
         return Err(CodecError::Unsupported(format!(
             "BMP input exceeds the {MAX_BMP_INPUT_BYTES}-byte limit"
         )));
     }
-    if bytes.len() < FILE_HEADER_SIZE + CORE_HEADER_SIZE as usize || &bytes[0..2] != b"BM" {
+    if total_len < FILE_HEADER_SIZE + CORE_HEADER_SIZE as usize || !bytes.starts_with(b"BM") {
         return Err(CodecError::Decode("not a BMP stream".to_string()));
     }
     let file_size = usize::try_from(read_u32_le(bytes, 2)?)
@@ -184,7 +188,7 @@ fn parse_bmp(bytes: &[u8]) -> Result<BmpHeader, CodecError> {
             "BMP file size is smaller than the headers".to_string(),
         ));
     }
-    if file_size > bytes.len() {
+    if file_size > total_len {
         return Err(CodecError::Decode(
             "truncated BMP: file size exceeds input".to_string(),
         ));
@@ -639,7 +643,15 @@ pub fn encode_bmp(frame: &Frame) -> Result<Vec<u8>, CodecError> {
 
 /// Probe an uncompressed BMP stream without allocating its pixels.
 pub(crate) fn probe_bmp(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
-    let header = parse_bmp(bytes)?;
+    probe_bmp_with_len(bytes, bytes.len())
+}
+
+/// Probe BMP metadata from a bounded header prefix plus total file length.
+pub(crate) fn probe_bmp_with_len(
+    bytes: &[u8],
+    total_len: usize,
+) -> Result<MediaInfo, CodecError> {
+    let header = parse_bmp_with_len(bytes, total_len)?;
     let mut info = MediaInfo::empty(ContainerFormat::Bmp);
     info.width = Some(header.width);
     info.height = Some(header.height);

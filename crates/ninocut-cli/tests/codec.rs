@@ -383,3 +383,50 @@ fn codec_webm_encodes_and_decodes_native_vp9_opus() {
     assert!(std::fs::read(&wav_path).unwrap().starts_with(b"RIFF"));
 }
 
+#[test]
+fn codec_probe_handles_large_header_only_unknown_and_truncated_files() {
+    let session = common::TestSession::new("codec-probe-large");
+    let root = session.root.clone();
+    let frame = ninocut_codec::Frame::black(2, 2).unwrap();
+    let mut png = ninocut_codec::encode_png(&frame).unwrap();
+    png.resize(8192, 0);
+    let png_path = root.join("large.png");
+    std::fs::write(&png_path, &png).unwrap();
+    let probed = ok(&run(&session, &[
+        "codec",
+        "probe",
+        png_path.to_str().unwrap(),
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(probed["format"], "png");
+    assert_eq!(probed["info"]["width"], 2);
+    assert_eq!(probed["info"]["height"], 2);
+
+    let mut unknown = vec![0u8; 16 * 1024];
+    unknown[..21].copy_from_slice(b"not a media container");
+    let unknown_path = root.join("unknown.bin");
+    std::fs::write(&unknown_path, &unknown).unwrap();
+    let probed = ok(&run(&session, &[
+        "codec",
+        "probe",
+        unknown_path.to_str().unwrap(),
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(probed["format"], "unknown");
+    assert!(probed["info"].is_null());
+
+    let truncated_path = root.join("truncated.png");
+    std::fs::write(&truncated_path, &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]).unwrap();
+    let probed = ok(&run(&session, &[
+        "codec",
+        "probe",
+        truncated_path.to_str().unwrap(),
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(probed["format"], "png");
+    assert!(probed["info"].is_null());
+}
+
