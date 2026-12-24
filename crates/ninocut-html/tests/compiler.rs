@@ -1583,7 +1583,7 @@ fn white_space_pre_wrap_wraps_overflowing_word_after_leading_spaces() {
     approx(layout_box(&compilation, "leading").content.height, 24.0);
 
     let item = layout_box(&compilation, "item");
-    let item_run = item.text.as_ref().expect("flex item text run");
+    let item_run = text_run(&compilation, "item");
     assert_eq!(item_run.lines.len(), 2);
     assert_eq!(item_run.lines[0].text, "    ");
     assert_eq!(item_run.lines[1].text, "abc");

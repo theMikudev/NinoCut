@@ -1462,7 +1462,7 @@ pub fn qa(
                     }
                     ContrastOutcome::NotEvaluated(reason) => {
                         let details = json!({
-                            "reason": reason,
+                            "reason": reason.clone(),
                             "last_sampled_frame": frame,
                         });
                         let accumulator = record_event(
