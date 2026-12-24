@@ -214,7 +214,7 @@ fn asset_import_capability_lists_all_supported_extensions() {
     let help = source["help"].as_str().expect("asset.import source help");
     let list = help
         .strip_prefix("Source file to copy (")
-        .and_then(|rest| rest.strip_suffix(")."))
+        .and_then(|rest| rest.strip_suffix(')'))
         .unwrap_or_else(|| panic!("unexpected asset.import source help: {help}"));
     let listed: Vec<&str> = list
         .split(", ")
