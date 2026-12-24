@@ -467,16 +467,11 @@ fn codec_cineon_convert_probe_frames_errors_assets_and_capabilities() {
     let message = failure["error"]["message"].as_str().unwrap().to_lowercase();
     assert!(message.contains("bit size") || message.contains("unsupported"), "{failure}");
     assert!(!eight_bit_out.exists());
-    let bad_probe = err(
-        &session,
-        &["codec", "probe", &path_str(&eight_bit)],
-        "not_implemented",
-    );
-    assert!(bad_probe["error"]["message"]
-        .as_str()
-        .unwrap()
-        .to_lowercase()
-        .contains("bit size"));
+    // codec probe falls back to magic classification without info metadata
+    // when the detailed probe parser rejects an unsupported payload.
+    let fallback_probe = ok(&session, &["codec", "probe", &path_str(&eight_bit)]);
+    assert_eq!(fallback_probe["format"], "cineon");
+    assert!(fallback_probe["info"].is_null());
     let bad_packing = root.join("bad-packing.cin");
     std::fs::write(
         &bad_packing,
