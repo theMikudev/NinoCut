@@ -138,6 +138,31 @@ impl Harness {
         let value: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
         value["seq"].as_u64().unwrap_or(0)
     }
+
+    /// Wait until the background watcher has persisted the current project hash
+    /// and the state document is stable, so no pending autosave can race the
+    /// no-write/no-notification assertions.
+    fn settle_watcher(&self, project: &Path) -> String {
+        let expected = sha256_file(project);
+        let deadline = std::time::Instant::now() + Duration::from_secs(12);
+        loop {
+            let raw = std::fs::read_to_string(self.state_path()).unwrap_or_default();
+            if let Ok(value) = serde_json::from_str::<Value>(&raw) {
+                if value["project_hash"].as_str() == Some(expected.as_str()) {
+                    std::thread::sleep(Duration::from_millis(250));
+                    let again = std::fs::read_to_string(self.state_path()).unwrap_or_default();
+                    if again == raw {
+                        return raw;
+                    }
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "session watcher did not settle for {expected}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
 }
 
 fn sv(items: &[&str]) -> Vec<String> {
@@ -406,6 +431,7 @@ fn audio_react_bakes_deterministic_opacity_keys_from_file_and_asset() {
         &["--frame-range", "0:12", "--key-step", "1"],
     );
     let raw_before = std::fs::read(&project).expect("project bytes");
+    h.settle_watcher(&project);
     let seq_before = h.state_seq();
 
     let first = h.raw(&args);
@@ -456,8 +482,8 @@ fn audio_react_bakes_deterministic_opacity_keys_from_file_and_asset() {
     assert_eq!(dry["response"]["curve"], "linear");
     assert_eq!(dry["response"]["smoothing"], 0.0);
     assert_eq!(dry["response"]["threshold"], 0.0);
-    assert_eq!(dry["response"]["from"], 0.2);
-    assert_eq!(dry["response"]["to"], 1.0);
+    assert!((f64_value(&dry["response"]["from"]) - 0.2).abs() < 1e-6);
+    assert!((f64_value(&dry["response"]["to"]) - 1.0).abs() < 1e-6);
     assert_eq!(dry["keyframes"]["count"], 13);
     assert_eq!(dry["keyframes"]["stepped_count"], 12);
     assert_eq!(dry["keyframes"]["first_frame"], 0);
@@ -1083,7 +1109,7 @@ fn audio_react_feature_fixtures_normalization_and_silence() {
     assert_eq!(silent["feature_stats"]["normalized_max"], 0.0);
     assert_eq!(silent["feature_stats"]["scale"], 0.0);
     assert_eq!(silent["response"]["processed_max"], 0.0);
-    assert_eq!(silent["keyframes"]["preview"][0]["value"]["value"], 0.1);
+    assert!((f64_value(&silent["keyframes"]["preview"][0]["value"]["value"]) - 0.1).abs() < 1e-6);
     assert!(silent["warnings"]
         .as_array()
         .expect("warnings")
@@ -1216,7 +1242,7 @@ fn audio_react_typed_errors_leave_project_and_watcher_untouched() {
     ));
     write_pcm16_wav(&outside, 16_000, 1, &sine_pcm16(16_000, 1600, 440.0, 0.8));
     let raw_before = std::fs::read(&project).expect("project bytes");
-    let state_before = std::fs::read_to_string(h.state_path()).unwrap_or_default();
+    let state_before = h.settle_watcher(&project);
     let seq_before = h.state_seq();
 
     let missing_node = h.err(

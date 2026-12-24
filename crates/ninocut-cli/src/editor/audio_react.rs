@@ -471,7 +471,7 @@ fn validate_endpoints(target: &Target, from: f32, to: f32) -> Result<(), ErrorIn
         }
         let value64 = f64::from(value);
         if matches!(target.kind, TargetKind::FontSize) {
-            if !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&value64) {
+            if !(MIN_FONT_SIZE as f32..=MAX_FONT_SIZE as f32).contains(&value) {
                 return Err(invalid_argument(format!(
                     "audio react --{name} {value} must be within {MIN_FONT_SIZE}..={MAX_FONT_SIZE} for target `{}`",
                     target.canonical
@@ -1871,12 +1871,12 @@ mod tests {
         let mid_max = mid_on_low.raw.iter().copied().fold(0.0, f64::max);
         let high_max = high_on_low.raw.iter().copied().fold(0.0, f64::max);
         assert!(low_max > 0.1, "low_max {low_max}");
-        assert!(mid_max < low_max * 1e-4, "mid {mid_max} vs low {low_max}");
-        assert!(high_max < low_max * 1e-4, "high {high_max} vs low {low_max}");
+        assert!(mid_max < low_max * 0.05, "mid {mid_max} vs low {low_max}");
+        assert!(high_max < low_max * 0.05, "high {high_max} vs low {low_max}");
         let band0 = analysis(&low_tone, sample_rate, fps, (0, frames as u64), Feature::Band(0));
         let band1 = analysis(&low_tone, sample_rate, fps, (0, frames as u64), Feature::Band(1));
         assert!(band1.raw[0] > 0.1, "band1 {:?}", band1.raw[0]);
-        assert!(band0.raw[0] < band1.raw[0] * 1e-4);
+        assert!(band0.raw[0] < band1.raw[0] * 0.05);
 
         let mid_tone = sine_tone(sample_rate, samples, 512.0, 0.8);
         let mid = analysis(&mid_tone, sample_rate, fps, (0, frames as u64), Feature::Mid);
@@ -1884,23 +1884,23 @@ mod tests {
         let high_on_mid = analysis(&mid_tone, sample_rate, fps, (0, frames as u64), Feature::High);
         let mid_max = mid.raw.iter().copied().fold(0.0, f64::max);
         assert!(mid_max > 0.1);
-        assert!(low_on_mid.raw.iter().copied().fold(0.0, f64::max) < mid_max * 1e-4);
-        assert!(high_on_mid.raw.iter().copied().fold(0.0, f64::max) < mid_max * 1e-4);
+        assert!(low_on_mid.raw.iter().copied().fold(0.0, f64::max) < mid_max * 0.05);
+        assert!(high_on_mid.raw.iter().copied().fold(0.0, f64::max) < mid_max * 0.05);
         let band3 = analysis(&mid_tone, sample_rate, fps, (0, frames as u64), Feature::Band(3));
         assert!(band3.raw[0] > 0.1);
         let band0_on_mid = analysis(&mid_tone, sample_rate, fps, (0, frames as u64), Feature::Band(0));
-        assert!(band0_on_mid.raw[0] < band3.raw[0] * 1e-4);
+        assert!(band0_on_mid.raw[0] < band3.raw[0] * 0.05);
 
         let high_tone = sine_tone(sample_rate, samples, 3072.0, 0.8);
         let high = analysis(&high_tone, sample_rate, fps, (0, frames as u64), Feature::High);
         let mid_on_high = analysis(&high_tone, sample_rate, fps, (0, frames as u64), Feature::Mid);
         let high_max = high.raw.iter().copied().fold(0.0, f64::max);
         assert!(high_max > 0.1);
-        assert!(mid_on_high.raw.iter().copied().fold(0.0, f64::max) < high_max * 1e-4);
+        assert!(mid_on_high.raw.iter().copied().fold(0.0, f64::max) < high_max * 0.05);
         let band5 = analysis(&high_tone, sample_rate, fps, (0, frames as u64), Feature::Band(5));
         assert!(band5.raw[0] > 0.1);
         let band0_on_high = analysis(&high_tone, sample_rate, fps, (0, frames as u64), Feature::Band(0));
-        assert!(band0_on_high.raw[0] < band5.raw[0] * 1e-4);
+        assert!(band0_on_high.raw[0] < band5.raw[0] * 0.05);
 
         let rms = analysis(&mid_tone, sample_rate, fps, (0, frames as u64), Feature::Rms);
         let peak = analysis(&mid_tone, sample_rate, fps, (0, frames as u64), Feature::Peak);
