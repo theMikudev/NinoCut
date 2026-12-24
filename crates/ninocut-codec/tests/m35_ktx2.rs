@@ -685,6 +685,63 @@ fn ktx2_handles_level_count_zero_trailing_mips_and_kvd() {
 }
 
 #[test]
+fn ktx2_validates_trailing_mip_dimensions_and_sizes() {
+    // Valid uncompressed levels: 8x8 RGBA (256), 4x4 (64), 2x2 (16), 1x1 (4).
+    let base = varied_frame(8, 8);
+    let trailing_rgba = [vec![0x11u8; 64], vec![0x22u8; 16], vec![0x33u8; 4]];
+    let trailing_refs: Vec<&[u8]> = trailing_rgba.iter().map(|data| data.as_slice()).collect();
+    let multi = build_ktx2_with_metadata(37, 8, 8, base.rgba(), &[], &trailing_refs);
+    assert_eq!(decode_ktx2(&multi).unwrap(), base);
+    assert_eq!(probe_media(&multi).unwrap().image_mip_levels, Some(4));
+
+    // Short and overlong uncompressed trailing mip sizes are typed Decode.
+    let short_trailing = vec![0u8; 8];
+    let short = build_ktx2_with_metadata(
+        37,
+        4,
+        4,
+        varied_frame(4, 4).rgba(),
+        &[],
+        &[short_trailing.as_slice()],
+    );
+    expect_decode(decode_ktx2(&short), "level 1 data size");
+    expect_decode(probe_media(&short), "level 1 data size");
+    let wrong_trailing = vec![0u8; 20];
+    let wrong = build_ktx2_with_metadata(
+        37,
+        4,
+        4,
+        varied_frame(4, 4).rgba(),
+        &[],
+        &[wrong_trailing.as_slice()],
+    );
+    expect_decode(decode_ktx2(&wrong), "level 1 data size");
+
+    // Valid block-compressed levels: 8x8 BC1 (32), 4x4/2x2/1x1 (8 each).
+    let bc1_base = bc1_block(0xF800, 0x001F, &[0; 16]).repeat(4);
+    let trailing_blocks = [vec![0xAAu8; 8], vec![0xBBu8; 8], vec![0xCCu8; 8]];
+    let trailing_block_refs: Vec<&[u8]> =
+        trailing_blocks.iter().map(|data| data.as_slice()).collect();
+    let compressed =
+        build_ktx2_with_metadata(133, 8, 8, &bc1_base, &[], &trailing_block_refs);
+    let frame = decode_ktx2(&compressed).unwrap();
+    assert_eq!((frame.width(), frame.height()), (8, 8));
+    assert_eq!(probe_media(&compressed).unwrap().image_mip_levels, Some(4));
+
+    // A block-multiple-sized but wrong compressed trailing mip is typed Decode.
+    let wrong_compressed_trailing = vec![0xAAu8; 16];
+    let wrong_compressed = build_ktx2_with_metadata(
+        133,
+        4,
+        4,
+        &bc1_base[..8],
+        &[],
+        &[wrong_compressed_trailing.as_slice()],
+    );
+    expect_decode(decode_ktx2(&wrong_compressed), "level 1 data size");
+}
+
+#[test]
 fn ktx2_rejects_malformed_and_truncated_input() {
     let valid = encode_ktx2(&varied_frame(5, 3)).unwrap();
 

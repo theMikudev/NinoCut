@@ -15,7 +15,8 @@
 //!   masks). Missing alpha mask is opaque (255). Channels are scaled to 8 bits
 //!   with deterministic integer rounding: `(value * 255 + max / 2) / max`.
 //! - `DDPF_LUMINANCE` 8-bit L8 (expanded to opaque gray RGBA).
-//! - `DDPF_ALPHA` 8-bit A8 (decoded to RGBA `[0, 0, 0, a]`).
+//! - `DDPF_ALPHA` 8-bit A8 (decoded to RGBA `[0, 0, 0, a]`; accepts
+//!   either A mask `0xFF` or all-zero masks, where the low byte is alpha).
 //! - FourCC `DXT1` (BC1, 4 bpp, including the 1-bit transparent mode),
 //!   `DXT3` (BC2, 8 bpp, explicit 4-bit alpha), `DXT5` (BC3, 8 bpp,
 //!   interpolated alpha), `ATI1`/`BC4U` (BC4 UNORM, 4 bpp, one 8-byte block
@@ -32,7 +33,9 @@
 //!   `BC3_UNORM_SRGB` (78), `BC4_UNORM` (80), and `BC5_UNORM` (83). Signed
 //!   `BC4_SNORM` (81) and `BC5_SNORM` (84) are rejected as unsupported.
 //!   DX10 resource dimension must be `TEXTURE2D` (3), array size must be 1,
-//!   cubemaps are rejected, and alpha mode `OPAQUE` forces alpha 255.
+//!   cubemaps are rejected, and alpha mode `OPAQUE` forces output alpha 255
+//!   for uncompressed formats and BC1/BC2/BC3 block formats (BC4/BC5 are
+//!   already opaque).
 //!
 //! Encoding writes a deterministic uncompressed 128-byte-header DDS with
 //! A8R8G8B8 masks (R 0x00FF0000, G 0x0000FF00, B 0x000000FF, A 0xFF000000),
@@ -189,7 +192,10 @@ impl DdsBlockCodec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DdsPixelFormat {
     Uncompressed(DdsRgbFormat),
-    Blocks(DdsBlockCodec),
+    Blocks {
+        codec: DdsBlockCodec,
+        force_opaque: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -421,7 +427,10 @@ fn parse_dx10_format(
             },
         ),
         71 | 72 => (
-            DdsPixelFormat::Blocks(DdsBlockCodec::Bc1),
+            DdsPixelFormat::Blocks {
+                codec: DdsBlockCodec::Bc1,
+                force_opaque,
+            },
             4,
             if dxgi_format == 71 {
                 "BC1_UNORM"
@@ -430,7 +439,10 @@ fn parse_dx10_format(
             },
         ),
         74 | 75 => (
-            DdsPixelFormat::Blocks(DdsBlockCodec::Bc2),
+            DdsPixelFormat::Blocks {
+                codec: DdsBlockCodec::Bc2,
+                force_opaque,
+            },
             8,
             if dxgi_format == 74 {
                 "BC2_UNORM"
@@ -439,7 +451,10 @@ fn parse_dx10_format(
             },
         ),
         77 | 78 => (
-            DdsPixelFormat::Blocks(DdsBlockCodec::Bc3),
+            DdsPixelFormat::Blocks {
+                codec: DdsBlockCodec::Bc3,
+                force_opaque,
+            },
             8,
             if dxgi_format == 77 {
                 "BC3_UNORM"
@@ -448,7 +463,10 @@ fn parse_dx10_format(
             },
         ),
         80 => (
-            DdsPixelFormat::Blocks(DdsBlockCodec::Bc4),
+            DdsPixelFormat::Blocks {
+                codec: DdsBlockCodec::Bc4,
+                force_opaque,
+            },
             4,
             "BC4_UNORM",
         ),
@@ -459,7 +477,10 @@ fn parse_dx10_format(
             ));
         }
         83 => (
-            DdsPixelFormat::Blocks(DdsBlockCodec::Bc5),
+            DdsPixelFormat::Blocks {
+                codec: DdsBlockCodec::Bc5,
+                force_opaque,
+            },
             8,
             "BC5_UNORM",
         ),
@@ -658,31 +679,46 @@ fn parse_dds(bytes: &[u8]) -> Result<DdsHeader, CodecError> {
                 match fourcc {
                     FOURCC_DXT1 => (
                         DDS_BASE_HEADER_BYTES,
-                        DdsPixelFormat::Blocks(DdsBlockCodec::Bc1),
+                        DdsPixelFormat::Blocks {
+                            codec: DdsBlockCodec::Bc1,
+                            force_opaque: false,
+                        },
                         4,
                         "DXT1".to_string(),
                     ),
                     FOURCC_DXT3 => (
                         DDS_BASE_HEADER_BYTES,
-                        DdsPixelFormat::Blocks(DdsBlockCodec::Bc2),
+                        DdsPixelFormat::Blocks {
+                            codec: DdsBlockCodec::Bc2,
+                            force_opaque: false,
+                        },
                         8,
                         "DXT3".to_string(),
                     ),
                     FOURCC_DXT5 => (
                         DDS_BASE_HEADER_BYTES,
-                        DdsPixelFormat::Blocks(DdsBlockCodec::Bc3),
+                        DdsPixelFormat::Blocks {
+                            codec: DdsBlockCodec::Bc3,
+                            force_opaque: false,
+                        },
                         8,
                         "DXT5".to_string(),
                     ),
                     FOURCC_ATI1 => (
                         DDS_BASE_HEADER_BYTES,
-                        DdsPixelFormat::Blocks(DdsBlockCodec::Bc4),
+                        DdsPixelFormat::Blocks {
+                            codec: DdsBlockCodec::Bc4,
+                            force_opaque: false,
+                        },
                         4,
                         "ATI1".to_string(),
                     ),
                     FOURCC_BC4U => (
                         DDS_BASE_HEADER_BYTES,
-                        DdsPixelFormat::Blocks(DdsBlockCodec::Bc4),
+                        DdsPixelFormat::Blocks {
+                            codec: DdsBlockCodec::Bc4,
+                            force_opaque: false,
+                        },
                         4,
                         "BC4U".to_string(),
                     ),
@@ -694,13 +730,19 @@ fn parse_dds(bytes: &[u8]) -> Result<DdsHeader, CodecError> {
                     }
                     FOURCC_ATI2 => (
                         DDS_BASE_HEADER_BYTES,
-                        DdsPixelFormat::Blocks(DdsBlockCodec::Bc5),
+                        DdsPixelFormat::Blocks {
+                            codec: DdsBlockCodec::Bc5,
+                            force_opaque: false,
+                        },
                         8,
                         "ATI2".to_string(),
                     ),
                     FOURCC_BC5U => (
                         DDS_BASE_HEADER_BYTES,
-                        DdsPixelFormat::Blocks(DdsBlockCodec::Bc5),
+                        DdsPixelFormat::Blocks {
+                            codec: DdsBlockCodec::Bc5,
+                            force_opaque: false,
+                        },
                         8,
                         "BC5U".to_string(),
                     ),
@@ -789,18 +831,20 @@ fn parse_dds(bytes: &[u8]) -> Result<DdsHeader, CodecError> {
                     "DDS alpha pixel depth {bit_count} bits is not supported; only 8-bit A8 is supported"
                 )));
             }
-            if r_mask != 0 || g_mask != 0 || b_mask != 0 || a_mask != 0xFF {
+            if r_mask != 0 || g_mask != 0 || b_mask != 0 || !matches!(a_mask, 0 | 0xFF) {
                 return Err(CodecError::Decode(
-                    "DDS A8 pixel format requires A mask 0xFF and zero R/G/B masks".to_string(),
+                    "DDS A8 pixel format requires zero R/G/B masks and A mask 0xFF or all-zero masks"
+                        .to_string(),
                 ));
             }
+            let effective_a_mask = if a_mask == 0 { 0xFF } else { a_mask };
             (
                 DDS_BASE_HEADER_BYTES,
                 DdsPixelFormat::Uncompressed(DdsRgbFormat {
                     r_mask,
                     g_mask,
                     b_mask,
-                    a_mask,
+                    a_mask: effective_a_mask,
                     bit_count,
                     bytes_per_pixel: 1,
                     force_opaque: false,
@@ -826,7 +870,7 @@ fn parse_dds(bytes: &[u8]) -> Result<DdsHeader, CodecError> {
                 .checked_mul(u64::from(height))
                 .ok_or_else(|| CodecError::Unsupported("DDS pixel data size overflows".to_string()))?
         }
-        DdsPixelFormat::Blocks(codec) => {
+        DdsPixelFormat::Blocks { codec, .. } => {
             let blocks_x = (u64::from(width) + 3) / 4;
             let blocks_y = (u64::from(height) + 3) / 4;
             let linear = blocks_x
@@ -1145,8 +1189,16 @@ pub fn decode_dds(bytes: &[u8]) -> Result<Frame, CodecError> {
                 }
             }
         }
-        DdsPixelFormat::Blocks(codec) => {
+        DdsPixelFormat::Blocks {
+            codec,
+            force_opaque,
+        } => {
             decode_blocks(codec, data, width, height, &mut rgba)?;
+            if force_opaque {
+                for pixel in rgba.chunks_exact_mut(4) {
+                    pixel[3] = 255;
+                }
+            }
         }
     }
     Frame::new(header.width, header.height, rgba).map_err(|error| CodecError::Decode(error.to_string()))
@@ -1241,7 +1293,7 @@ pub(crate) fn probe_dds(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
     info.video_bits_per_pixel = Some(header.bits_per_pixel);
     info.image_compression = Some(match header.pixel_format {
         DdsPixelFormat::Uncompressed(_) => "raw".to_string(),
-        DdsPixelFormat::Blocks(codec) => codec.compression_label().to_string(),
+        DdsPixelFormat::Blocks { codec, .. } => codec.compression_label().to_string(),
     });
     info.video_pixel_format = Some(header.pixel_format_label);
     Ok(info)

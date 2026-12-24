@@ -246,13 +246,17 @@ Unknown Ogg codecs return typed `unsupported`.
   (133/134), BC3_UNORM/SRGB (137/138), BC4_UNORM (139), and BC5_UNORM (141)
   with `typeSize` 1; other `vkFormat` values (including BC4_SNORM/BC5_SNORM
   140/142, BC6H, BC7, ETC, ASTC) and `VK_FORMAT_UNDEFINED` (0) return typed
-  `unsupported`. Only level 0 (the base mip) is decoded; trailing mip levels
-  are ignored after level-index range/alignment/non-overlap validation.
+  `unsupported`. Only level 0 (the base mip) is decoded into the output frame;
+  every trailing mip entry is still validated for expected level dimensions
+  `max(1, base >> level)`, exact uncompressed byte size
+  `level_width*level_height*texel_bytes` or block-compressed size
+  `ceil(level_width/4)*ceil(level_height/4)*block_bytes` (with
+  `byteLength == uncompressedByteLength` and block-multiple lengths), plus
+  level-index alignment, file bounds, and non-overlap, then ignored.
   Block-compressed textures require BC1A/BC3/BC4/BC5 DFD color models, 4x4x1
   texel blocks, 8/16-byte bytesPlane, 64-bit samples with 0..=UINT32_MAX range,
-  `levelCount >= 1`, level 0 size
-  `ceil(width/4)*ceil(height/4)*block_bytes`, block-aligned offsets/lengths,
-  and crop partial blocks for non-multiple-of-4 dimensions. The DFD must
+  `levelCount >= 1`, block-aligned offsets/lengths, and crop partial blocks for
+  non-multiple-of-4 dimensions. The DFD must
   contain a Khronos basic block matching bytesPlane and all samples (straight
   alpha only; premultiplied alpha is `unsupported`), and KVD entries are
   bounds-validated but otherwise ignored. Missing channels decode as 0 and
@@ -272,9 +276,10 @@ Unknown Ogg codecs return typed `unsupported`.
   alpha and decode rejects alpha auxiliary items (native HEVC monochrome
   alpha is unsupported). ProRes 4444 and 4444 XQ preserve alpha. PNG/APNG, GIF,
   WebP, JPEG (no alpha in JPEG), BMP, DDS (32-bit masks preserve straight
-  alpha; X8 formats and L8 opaque; A8 `[0,0,0,a]`; DXT1 1-bit transparent
-  mode; DXT3 explicit and DXT5 interpolated alpha; BC4 opaque R only G/B=0/A=255;
-  BC5 opaque B=0/A=255; DX10 OPAQUE alpha mode forces opaque), TGA (32-bit when descriptor alpha bits
+  alpha; X8 formats and L8 opaque; A8 `[0,0,0,a]` with A mask 0xFF or all-zero
+  masks; DXT1 1-bit transparent mode; DXT3 explicit and DXT5 interpolated alpha;
+  BC4 opaque R only G/B=0/A=255; BC5 opaque B=0/A=255; DX10 OPAQUE alpha mode
+  forces alpha 255 for uncompressed and BC1/BC2/BC3 block formats), TGA (32-bit when descriptor alpha bits
   are non-zero or 32-bit palette entries), ICO/CUR (32-bit DIB alpha/AND mask and
   PNG entries), XBM (bit 1 opaque black, bit 0 transparent; encode thresholds
   alpha at 128 while discarding RGB), XPM (straight alpha via `#RRGGBBAA`,
@@ -1055,7 +1060,8 @@ optional AAC-LC/HE-AAC v1 audio metadata.
   R8G8B8/B8G8R8 (24-bit), R5G6B5/A1R5G5B5/X1R5G5B5/A4R4G4B4/X4R4G4B4
   (16-bit), and generic contiguous masks; a missing alpha mask is opaque and
   channels scale as `(value*255 + max/2)/max`; 8-bit L8 (opaque gray) and A8
-  (`[0,0,0,a]`). FourCC: DXT1/BC1 (4 bpp, 4-color or 3-color+transparent
+  (`[0,0,0,a]`, accepting A mask 0xFF or all-zero masks where the low byte is
+  alpha). FourCC: DXT1/BC1 (4 bpp, 4-color or 3-color+transparent
   mode), DXT3/BC2 (explicit 4-bit alpha low nibble first, always 4-color color
   block), DXT5/BC3 (6/8-value interpolated alpha + 4-color color block),
   ATI1/BC4U (BC4 UNORM, 8-byte block decoded to R only with G/B=0/A=255),
@@ -1069,7 +1075,8 @@ optional AAC-LC/HE-AAC v1 audio metadata.
   (77/78), BC4_UNORM (80), and BC5_UNORM (83), requiring `TEXTURE2D`
   resource dimension, arraySize 1, no cubemap/misc flags, and rejecting
   premultiplied alpha; signed BC4_SNORM (81) and BC5_SNORM (84) are
-  `unsupported`; `OPAQUE` alpha mode forces alpha 255. Encode writes a deterministic
+  `unsupported`; `OPAQUE` alpha mode forces output alpha 255 for uncompressed
+  and BC1/BC2/BC3 block formats (BC4/BC5 are already opaque). Encode writes a deterministic
   uncompressed A8R8G8B8 DDS with 32-bit BGRA pixels, pitch `width*4`,
   mipMapCount 1, and `DDSCAPS_TEXTURE`, preserving straight alpha exactly.
   Bounds: input/output <=256 MiB (encode total includes the 128-byte header),
@@ -1089,7 +1096,8 @@ optional AAC-LC/HE-AAC v1 audio metadata.
   1, `levelCount >= 1` for block formats, the level index (overflow, file
   bounds, alignment `lcm(texel_size,4)` = 4/12/8/16, non-overlap,
   `byteLength == uncompressedByteLength`, block-multiple byteLength, exact
-  level 0 size), DFD total size/offset, Khronos basic DFD block (version <= 2,
+  expected size for every level using `max(1, base >> level)` dimensions),
+  DFD total size/offset, Khronos basic DFD block (version <= 2,
   format-matching RGBSDA or BC1A/BC3/BC4/BC5 color model, 1x1x1x1 or 4x4x1
   texel blocks, bytesPlane matching 1..4-byte texels or 8/16-byte blocks,
   exact 8-bit or 64-bit sample descriptors with channel IDs/offsets/range
@@ -1100,7 +1108,10 @@ optional AAC-LC/HE-AAC v1 audio metadata.
   R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50),
   BC1_RGB_UNORM/SRGB (131/132), BC1_RGBA_UNORM/SRGB (133/134),
   BC3_UNORM/SRGB (137/138), BC4_UNORM (139), BC5_UNORM (141). Only level 0 is
-  decoded; trailing mips are bounds/alignment/overlap-checked but ignored.
+  decoded into the output frame; trailing mips are validated for expected
+  level dimensions `max(1, base >> level)` and exact uncompressed or
+  block-compressed byte size, and are bounds/alignment/overlap-checked before
+  being ignored.
   Non-multiple-of-4 block dimensions crop partial blocks; BC1_RGB special
   value is opaque black while BC1_RGBA is 1-bit transparent; BC3 decodes
   color + interpolated alpha; BC4 outputs R only (`[r,0,0,255]`); BC5
@@ -1282,7 +1293,7 @@ optional AAC-LC/HE-AAC v1 audio metadata.
 | Sun Raster | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB; scanline working data <=256 MiB; colormap <=256 entries | Big-endian 32-byte header (magic 0x59a66a95, width/height, depth 1/8/24/32, length, type 0 RT_OLD/1 RT_STANDARD raw BGR/2 RT_BYTE_ENCODED continuous byte-run RLE/3 RT_FORMAT_RGB raw RGB, maptype 0 none/1 equal-RGB three planes/2 raw unsupported); 16-bit padded rows with ignored padding; RLE escape 0x80 with 0x00 = literal 0x80 and count 1..=255 repeating count+1 bytes, runs may cross rows, strict no overrun/trailing; maptype 1 depth 1 exact 2 entries, depth 8 1..=256 entries (out-of-range index `decode`), truecolor colormap unsupported; depth 1 MSB-first 0 black/1 white without map, depth 8 grayscale without map, depth 32 leading pad ignored opaque alpha 255; truncated/malformed/trailing/length mismatch `decode`; types 4/5/0xFFFF/other, depths other than 1/8/24/32, raw/unknown colormap, RGB type on 1/8-bit, limits `unsupported`; deterministic RT_STANDARD type 1 24-bit BGR raw encode (maptype 0, exact length, zero odd-width padding, alpha dropped opaque); probe container/format/codec `sunraster`, bits 1/8, channels 1/3/4, color type blackandwhite/grayscale/indexed/rgb/rgba, compression raw/rle, video_bits_per_pixel 1/8/24/32 |
 | SGI RGB | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA output/planar working data <=256 MiB | Strict big-endian 512-byte header (magic 474, storage 0 verbatim/1 RLE, bpc 1 only with bpc=2 typed unsupported, dimension 1/2/3 requiring dimension 1 ysize=1/zsize=1 and dimension 2 zsize=1, positive xsize/ysize, zsize 1..=4 with >4 unsupported, colormap 0 only with IDs 1..=3 unsupported, pixmin/pixmax/dummy/imagename ignored); planar channels stored bottom-to-top (SGI lower-left origin) with exactly xsize bytes per scanline and no row padding; zsize 1 grayscale opaque, 2 on dimension 3 grayscale+straight alpha, 3 RGB opaque, 4 straight RGBA; verbatim exact data with no truncation/trailing; RLE ysize*zsize BE STARTTAB/LENGTHTAB absolute offsets after tables, nonzero length, start after tables, range inside file, no trailing after furthest end, shared/non-monotonic rows accepted; per-row packets 0x00 terminator, 0x80|count literal 1..=127, count 1..=127 run value, 0x80 rejected, exact width and no early terminator/overrun/truncation/trailing; malformed/truncated/trailing/overflow/table/packet/invalid dimension combos `decode`; bpc=2, zsize>4, colormap IDs 1..=3, limits `unsupported`; deterministic verbatim storage 0 bpc=1 dimension 3 zsize=3 RGB planar bottom-to-top encode (pixmin 0/pixmax 255, zeroed dummy/imagename/colormap, alpha dropped opaque); encode targets .sgi/.rgb while .bw/.rgba are decode/asset extensions; probe container/format/codec `sgi`, bits 8, channels 1/2/3/4, color type grayscale/grayscale_alpha/rgb/rgba, compression raw/rle, video_bits_per_pixel 8/16/24/32 |
 | DDS | Input/output <=256 MiB (encode includes 128-byte header); side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB | Top-level mip only; legacy DDPF_RGB 8/16/24/32-bit masks (A8R8G8B8/X8R8G8B8/A8B8G8R8/X8B8G8R8/R8G8B8/B8G8R8/R5G6B5/A1R5G5B5/A4R4G4B4/generic), L8, A8; FourCC DXT1/BC1, DXT3/BC2, DXT5/BC3, ATI1/BC4U, ATI2/BC5U; DX10 basics R8G8B8A8/B8G8R8A8/B8G8R8X8 UNORM/SRGB, BC1/BC2/BC3 UNORM/SRGB, BC4_UNORM, BC5_UNORM; strict block bounds/odd crop; encode deterministic uncompressed A8R8G8B8 BGRA preserving straight alpha; signed BC4S/BC4_SNORM/BC5_SNORM, cubemaps/volume/arrays/premultiplied/unsupported formats `unsupported`, malformed/truncated `decode`; probe dimensions/codec `dds` + `video_bits_per_pixel`/`video_pixel_format`/`image_compression` |
-| KTX2 | Input/output <=256 MiB (encode includes 196-byte prefix); side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB | Uncompressed 2D single-face non-array non-3D `typeSize` 1 textures: R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50); block-compressed BC1_RGB_UNORM/SRGB (131/132), BC1_RGBA_UNORM/SRGB (133/134), BC3_UNORM/SRGB (137/138), BC4_UNORM (139), BC5_UNORM (141) with BC1A/BC3/BC4/BC5 DFD color models, 4x4x1 blocks, 64-bit samples, 8/16-byte planes, block-aligned level 0 and partial-block crop; strict identifier/header/level-index/DFD/KVD validation; level 0 only (trailing mip entries bounds-checked, ignored); SRGB formats require SRGB transfer + linear alpha samples; straight alpha; missing channels 0/alpha 255; encode deterministic uncompressed VK_FORMAT_R8G8B8A8_UNORM (37) preserving straight alpha; BasisLZ/Zstandard/ZLIB/other supercompression, vkFormat 0/other (BC4_SNORM/BC5_SNORM/BC6H/BC7/ETC/ASTC), premultiplied alpha, 1D/3D/array/cubemaps/limits `unsupported`; malformed/truncated/DFD/level-index/KVD errors `decode`; probe dimensions/codec `ktx2` + `image_vk_format`/`image_type_size`/`image_mip_levels`/`video_bits_per_pixel`/`video_pixel_format`/`image_compression` |
+| KTX2 | Input/output <=256 MiB (encode includes 196-byte prefix); side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB | Uncompressed 2D single-face non-array non-3D `typeSize` 1 textures: R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50); block-compressed BC1_RGB_UNORM/SRGB (131/132), BC1_RGBA_UNORM/SRGB (133/134), BC3_UNORM/SRGB (137/138), BC4_UNORM (139), BC5_UNORM (141) with BC1A/BC3/BC4/BC5 DFD color models, 4x4x1 blocks, 64-bit samples, 8/16-byte planes, per-level expected sizes with level dimensions max(1, base >> level), block-aligned levels and partial-block crop; strict identifier/header/level-index/DFD/KVD validation; level 0 output only (trailing mip entries dimension/size/bounds/alignment/overlap-validated, ignored); SRGB formats require SRGB transfer + linear alpha samples; straight alpha; missing channels 0/alpha 255; encode deterministic uncompressed VK_FORMAT_R8G8B8A8_UNORM (37) preserving straight alpha; BasisLZ/Zstandard/ZLIB/other supercompression, vkFormat 0/other (BC4_SNORM/BC5_SNORM/BC6H/BC7/ETC/ASTC), premultiplied alpha, 1D/3D/array/cubemaps/limits `unsupported`; malformed/truncated/DFD/level-index/KVD errors `decode`; probe dimensions/codec `ktx2` + `image_vk_format`/`image_type_size`/`image_mip_levels`/`video_bits_per_pixel`/`video_pixel_format`/`image_compression` |
 | Radiance HDR | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; linear RGBA f32 working buffer <=256 MiB (<=16,777,216 px); RGBA8 output <=256 MiB | RGBE/XYZE headers, signed X/Y order normalization, new-style RLE and old-style/raw; RGBE/XYZE -> linear f32 RGBA (alpha 1.0); RGBA8 clamp + sRGB OETF + alpha=1; deterministic RGBE encode (RLE widths 8..=32767 else raw), alpha discarded; malformed/truncated/trailing `decode`, unsupported FORMAT/limits `unsupported`; probe dimensions/codec `hdr` |
 | ICNS | Input/output <=256 MiB; <=256 entries; side <=16,384 px; pixels <=64 Mi; RGBA8 output <=256 MiB | PNG entries `icp4`..`ic14`; legacy ARGB (`ic04`/`ic05`), RGB RLE (`is32`/`il32`/`ih32`/`it32`, legacy `icp4`/`icp5`), masks (`s8mk`/`l8mk`/`h8mk`/`t8mk`); selection largest area, highest depth (PNG/ARGB=32, RGB=24), lowest index; encode single PNG entry for square sides 16..=1024; malformed/truncated/trailing `decode`, JPEG 2000/unsupported entries/limits `unsupported`; probe selected dimensions/codec `icns` |
 | AVIF | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA8 output <=256 MiB; <=4096 items/properties/extents | Single primary `av01` still item (8-bit 4:2:0; `colr` nclx BT.709/BT.601 limited/full, default BT.709 limited) plus optional monochrome full-range alpha auxiliary item; encode deterministic still AVIF (primary BT.709 limited 4:2:0 + optional alpha, quality 1..=100); animated `avis`/tracks, HEIF/HEIC (separate heif codec), 10/12-bit, HDR transfer/primaries, 4:2:2/4:4:4/identity, monochrome primary, grid/overlay/derived items, external/idat storage, unknown essential properties `unsupported`; malformed/truncated/trailing/outside-mdat `decode`; probe dimensions/codec `avif` |
