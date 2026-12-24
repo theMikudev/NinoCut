@@ -1598,9 +1598,26 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   DirectColor/unknown visual/unsupported bpp/indexed>8-bit/TrueColor color
   tables/>8-bit grayscale tables typed unsupported, encode only 32bpp
   truecolor no alpha/animation/multi-image, XYPixmap >8-bit truecolor/
-  grayscale only), **DPX planned/started** (`.dpx`, codec search 2026-12-24:
-  SDPX/XPDS endianness, 8/10/16-bit RGB/RGBA/luminance packed/fill, deterministic
-  raw encoder), PICT/WMF/EMF, Cineon, and PCX-adjacent legacy image formats;
+  grayscale only), **DPX implemented** (branch CI 51660867715; `.dpx`,
+  pure-Rust no deps, BE SDPX/LE XPDS, strict 768-byte file + 640-byte image
+  headers V1.0/V2.0, header/offset/encryption(0 or FFFFFFFF) validation, single
+  element orientation 0, descriptors Luma 6 opaque gray/RGB 50 opaque/RGBA 51
+  straight alpha/ABGR 52; bit sizes 8/10/16 with 8/16 packing 0 contiguous
+  header-endian samples, 10-bit packing 0 packed LSB-first word-aligned rows,
+  packing 1 filled Method A, packing 2 filled Method B; round-to-nearest
+  10/16->8 scaling; encoding 0 raw only, element data_offset 0/FFFFFFFF/equal
+  file offset, EOL/EIA padding exact span validated; truncation/trailing/offset
+  mismatch typed decode; multi-element/nonzero orientation/RLE/unsupported
+  descriptors/bpp/packing/encryption/limits typed unsupported; deterministic
+  BE SDPX V2.0 2048-byte prefix 10-bit RGB filled Method A raw encoder with
+  generic 1664/industry 384/user 0, ditto 1, encryption FFFFFFFF, zeroed
+  text/reserved/orientation/industry headers, words (R<<22)|(G<<12)|(B<<2)
+  big-endian, alpha dropped opaque; bounds 16,384 side/64M pixels/256 MiB;
+  probe `dpx` dims/bits/channels/color_type/compression; CLI convert/probe/
+  frames/capabilities, `.dpx` engine asset `image_dpx`, docs/skills/tests;
+  limits no Cineon/log conversion/multi-element/subimages/RLE/YCbCr/planar/
+  alpha encode/animation), PICT/WMF/EMF, Cineon, and PCX-adjacent legacy image
+  formats;
   **CUR cursors and XBM/XPM implemented** (branch CI 50832345494; CUR ICO
   type 2 decode with validated in-bounds hotspots + deterministic single-entry
   PNG CUR encode + CLI --hotspot, XBM strict parser 1=opaque black/0=transparent

@@ -9,6 +9,17 @@ may contain breaking changes.
 
 ### Added
 
+- **DPX image codec (M35, branch CI 51660867715):** pure-Rust bounded `.dpx`
+  decode for big-endian SDPX/little-endian XPDS V1.0/V2.0 with strict 768/640
+  headers, single-element orientation 0 descriptors Luma/RGB/RGBA/ABGR,
+  8/10/16-bit (10-bit packed + fill Methods A/B) to opaque/straight-alpha RGBA8
+  with round-to-nearest scaling and strict offset/padding/truncation/trailing
+  errors; deterministic big-endian SDPX V2.0 10-bit RGB fill Method A raw
+  encoder (2048-byte prefix, alpha dropped). Wired through probe/convert/
+  frames/capabilities, `.dpx` engine asset (`image_dpx`), docs/skills/tests.
+  Limits: bounds 16,384/64M/256 MiB; no Cineon/log conversion, multi-element/
+  subimages, RLE, YCbCr, planar, alpha encode or animation.
+
 - **CSS inset box-shadow v1 (M40, branch CI 51645907165):** HTML/CSS now
   paints `box-shadow ... inset` (and mixed/multiple lists) above background
   and below borders/content clipped to the border box with offset/spread/blur
