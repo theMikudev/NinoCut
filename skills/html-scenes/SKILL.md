@@ -85,7 +85,7 @@ ninocut node update html-card --markup-file scene.html --size 640,360 --session-
 Supported subset: HTML parsing; type/class/id/attribute selectors,
 combinators, basic pseudo-classes; cascade, specificity, inheritance,
 `!important`, variables; block/inline/flex/grid/absolute/relative layout; colors,
-backgrounds, typography, radius, opacity, overflow; linear/radial
+backgrounds, typography, radius, borders, opacity, overflow; linear/radial
 backgrounds, box/text shadows, and CSS transforms painted around the element
 center. Text is shaped and rasterized natively.
 
@@ -170,6 +170,30 @@ rules), final shaping/kerning is an approximation of browser text layout, and
 preserved whitespace at a pre-wrap line end may remain/hang rather than being
 trimmed as in a full browser text engine.
 
+**CSS borders v1:** `border`, `border-top/right/bottom/left`,
+`border-width/style/color` shorthands and all per-side longhands are
+supported with `solid`, `dashed`, `dotted`, `none`, and `hidden`
+(`hidden` behaves as `none`; borders are not inherited; initial width is
+`medium` = 3px, initial style `none`, initial color `currentColor`).
+Unsupported styles `double`, `groove`, `ridge`, `inset`, and `outset`
+emit `html_unsupported_value`; invalid/negative widths emit
+`html_invalid_value` and fall back. Differing per-side widths, styles, and
+colors are painted and included in layout/`box-sizing`. Geometry: top and
+bottom bands span the full border-box width (they own the rectangular
+corners), left and right bands span between them. Pattern phase starts at
+each side's start edge: dashed uses dash = 3w, gap = w (period 4w); dotted
+uses square dots w x w with gap = w (period 2w); the last segment is clipped
+to the side length. At most 256 segments are emitted per side; longer
+dashed/dotted sides scale their period to side_length/256 while preserving
+the duty ratio and emit `html_border`. Uniform solid borders (including
+uniform `border-radius`) paint as an exact inside stroke. Dashed/dotted or
+per-side borders with `border-radius > 0` clip the straight side bands and
+patterns to the rounded outer rectangle (patterns do not follow the corner
+arc; inner corner radii are not rounded) and emit `html_border`. Borders
+apply to appended rendering, forced states, materialization, and HTML frame
+semantic export (per-side `border-*` CSS with approximate `html.border` and
+`html.border_pattern` parity).
+
 **Text stroke:** native text nodes do not render `material.stroke` or
 `material.stroke_gradient`. Setting a stroke is accepted by the editor but
 paints without it and emits deterministic `unsupported_stroke_on_text` on CPU
@@ -208,11 +232,11 @@ signs, 72 CSS component/block levels) with typed `html_malformed_css`/
 Unsupported/unpainted: `@media`, `@import`, `@font-face`, tables,
 floats, pseudo-elements, URL images, multiple background image layers (more
 than one gradient; the shorthand supports one gradient plus the final color
-layer only), background positions/repeats, inset box shadows, dashed/dotted
-borders, and borders whose four sides differ, full bidi and line-breaking
-rules. A background color outside the final shorthand layer is invalid CSS and
-is diagnosed. Uniform solid borders are painted (including rounded borders);
-nested descendant transforms and inherited text shadows are approximations.
+layer only), background positions/repeats, inset box shadows, `double`/
+`groove`/`ridge`/`inset`/`outset` border styles, full bidi and
+line-breaking rules. A background color outside the final shorthand layer is
+invalid CSS and is diagnosed. Nested descendant transforms and inherited text
+shadows are approximations.
 Extracted CSS transitions and keyframes are not sampled by the renderer; HTML
 nodes paint their static compiled state. `html` nodes are static compiled
 layers (not full browsers); forced interaction states are the supported way to
@@ -222,7 +246,14 @@ change compiled state.
 ## Materialize and force interaction states
 
 Turn every HTML box into an addressable native scene node (group + background
-rect + text nodes with `html:<id>` IDs). After materialization the `html`
+rect + border node(s) + text nodes with `html:<id>` IDs). Uniform solid
+borders materialize as one `html:<id>:border` rect with a native inside stroke
+(including uniform border-radius); per-side/dashed/dotted borders with zero
+radius materialize as `html:<id>:border-<n>` fill rects in deterministic top,
+right, bottom, left order (same 256-segment cap). Rounded per-side or
+dashed/dotted materialized borders are skipped with
+`html_materialized_border_unsupported` (render the HTML node statically).
+After materialization the `html`
 node is a container: its own markup is ignored, and its node opacity/blend
 compose the materialized child subtree as one isolated group, with each
 materialized element group also flattening its own opacity/blend once:

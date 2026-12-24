@@ -694,6 +694,10 @@ fn compute_with_root(
             }
         }
         style.color = final_color;
+        // CSS initial border-color is currentColor: when no border-color or
+        // border shorthand declaration overrides it, borders use the
+        // element's final cascaded color.
+        style.border_color = crate::style::Edges::all(final_color);
         let mut pending = PendingAnimation::default();
         for item in &matched {
             let declaration = item.declaration;
