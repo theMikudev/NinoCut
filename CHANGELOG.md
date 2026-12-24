@@ -9,6 +9,17 @@ may contain breaking changes.
 
 ### Added
 
+- **CSS border styles v1 (M40, branch CI 51636154931):** HTML/CSS now supports
+  per-side border styles/widths/colors and border shorthands with
+  solid/dashed/dotted/none/hidden, CSS initial medium width 3px and
+  `currentColor` initial border color. Deterministic dashed (3w dash + w gap)
+  and dotted (w square + w gap) patterns, per-side painting, 256-segment cap
+  with scaled period + warning, rounded mixed-style clipping + warning, forced
+  states, materialization (uniform solid as one stroked rect; zero-radius
+  per-side/pattern as fill rects; rounded pattern unsupported warning), and
+  semantic export per-side CSS with approximate parity metadata. Uniform solid
+  borders remain pixel-identical. Docs/skills/tests updated.
+
 - **XWD image codec (M35, branch CI 51569552123):** pure-Rust `.xwd` decode
   for strict v7 headers (LE/BE by byte_order), ZPixmap 1/8/16/24/32-bit
   truecolor masks, indexed PseudoColor/StaticColor palettes, StaticGray/

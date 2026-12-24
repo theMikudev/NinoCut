@@ -2233,8 +2233,29 @@ Progress:
   opacity/flex-grow/shrink/outside listed properties, negative values rejected
   for non-negative properties, mixed length+percentage uses existing layout
   clamping; remaining UAX #14/CJK/bidi line-breaking limits. Tests/docs/
-  html-scenes skill updated. Remaining M40 scope: further HTML import subset
-  gaps and special export improvements (precomp/export limitations).
+  html-scenes skill updated.
+- **CSS border styles v1 (implemented, branch CI 51636154931):** per-side
+  border longhands and border/border-top/right/bottom/left/border-width/style/
+  color shorthands with solid/dashed/dotted/none/hidden (hidden->none,
+  non-inherited); initial border width CSS medium 3px, initial color resolves
+  to final element color (currentColor); unsupported double/groove/ridge/inset/
+  outset and invalid/negative values emit typed diagnostics with fallback.
+  Rendering paints per-side widths/styles/colors (top/bottom own rectangular
+  corners, left/right between) with deterministic patterns: dashed=3w dash+w
+  gap (period 4w), dotted=w square+w gap (period 2w), phase at side start,
+  trailing clipped; uniform solid borders keep pixel-identical single stroke;
+  uniform solid rounded exact. Cap 256 segments/side; longer sides scale period
+  preserving duty ratio + emit html_border; dashed/dotted or differing sides
+  with border-radius>0 clip straight bands/patterns to rounded outer rect (no
+  corner-curve following, inner corners unrounded) + html_border warning.
+  Materialization: uniform solid -> one html:<id>:border rect with inside
+  stroke (incl rounded); zero-radius per-side/pattern -> html:<id>:border-<n>
+  fill rects; rounded per-side/pattern skipped with
+  html_materialized_border_unsupported. Semantic export emits per-side border
+  CSS and marks html.border/html.border_pattern approximate; forced states work.
+  Tests/docs/skills/warnings tables updated. Remaining M40 scope: further HTML
+  import subset gaps and special export improvements (precomp/export
+  limitations).
 
 ### Cross-milestone audit hardening (implemented 2026-12-24)
 
