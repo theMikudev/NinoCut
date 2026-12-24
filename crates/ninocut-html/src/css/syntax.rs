@@ -149,10 +149,14 @@ fn parse_nested_list(
     });
     match parsed {
         Ok(()) => match inner_result {
-            Some(result) => result.map(Some),
+            Some(Ok(inner)) => Ok(Some(inner)),
+            Some(Err(error)) => Err(error),
             None => Ok(None),
         },
-        Err(_) => Ok(None),
+        Err(_) => match inner_result {
+            Some(Err(error)) => Err(error),
+            _ => Ok(None),
+        },
     }
 }
 
