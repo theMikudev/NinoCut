@@ -1138,7 +1138,7 @@ impl SceneRenderer {
         height: u32,
         time: Time,
         center_time: Time,
-        text_raster_cache: Option<&mut Vec<CachedTextRaster>>,
+        mut text_raster_cache: Option<&mut Vec<CachedTextRaster>>,
     ) -> EngineResult<(DisplayList, Vec<RenderWarning>)> {
         let samples = evaluate_scene_samples_at(scene, time, center_time)?;
         let mut display = DisplayList::new(width, height)
