@@ -1,6 +1,7 @@
 //! CSS parsing: stylesheets, rules, declarations, selectors, keyframes.
 
 pub(crate) mod syntax;
+pub(crate) mod calc;
 pub(crate) mod cascade;
 pub mod selector;
 pub mod values;
@@ -436,6 +437,8 @@ fn parse_keyframes_block(
                         parent_font_size: 16.0,
                         root_font_size: 16.0,
                         current_color: ninocut_core::Color::BLACK,
+                        viewport_width: 800.0,
+                        viewport_height: 600.0,
                     },
                 ) {
                     Ok(values::PropertyValue::EasingList(mut list)) => {

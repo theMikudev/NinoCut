@@ -125,6 +125,13 @@ pub enum Dimension {
     Px(f32),
     /// Fraction of the corresponding containing-block dimension (0.5 = 50%).
     Percent(f32),
+    /// Deferred `calc()` length-percentage: `px + percent * base`.
+    Calc {
+        /// Absolute pixel component.
+        px: f32,
+        /// Percentage fraction component (0.5 = 50%).
+        percent: f32,
+    },
 }
 
 impl Dimension {
@@ -149,6 +156,18 @@ impl Dimension {
         match self {
             Self::Px(value) => Some(value),
             Self::Percent(fraction) => Some(base * fraction),
+            Self::Calc { px, percent } => {
+                let value = f64::from(px) + f64::from(base) * f64::from(percent);
+                if value.is_nan() {
+                    None
+                } else if value > f64::from(f32::MAX) {
+                    Some(f32::MAX)
+                } else if value < f64::from(f32::MIN) {
+                    Some(f32::MIN)
+                } else {
+                    Some(value as f32)
+                }
+            }
             Self::Auto | Self::None => None,
         }
     }
@@ -165,7 +184,22 @@ impl Dimension {
         match self {
             Self::Px(value) => Self::Px(value.max(0.0)),
             Self::Percent(fraction) => Self::Percent(fraction.max(0.0)),
+            Self::Calc { px, percent } => Self::Calc {
+                px: px.max(0.0),
+                percent: percent.max(0.0),
+            },
             other => other,
+        }
+    }
+
+    /// Whether this dimension is negative for every non-negative base.
+    #[must_use]
+    pub(crate) fn is_definitely_negative(self) -> bool {
+        match self {
+            Self::Px(value) => value < 0.0,
+            Self::Percent(fraction) => fraction < 0.0,
+            Self::Calc { px, percent } => px <= 0.0 && percent <= 0.0 && (px < 0.0 || percent < 0.0),
+            Self::Auto | Self::None => false,
         }
     }
 }
@@ -183,6 +217,7 @@ enum DimensionRepr {
     None,
     Px { value: f32 },
     Percent { fraction: f32 },
+    Calc { px: f32, percent: f32 },
 }
 
 impl Serialize for Dimension {
@@ -192,6 +227,7 @@ impl Serialize for Dimension {
             Self::None => DimensionRepr::None,
             Self::Px(value) => DimensionRepr::Px { value },
             Self::Percent(fraction) => DimensionRepr::Percent { fraction },
+            Self::Calc { px, percent } => DimensionRepr::Calc { px, percent },
         };
         repr.serialize(serializer)
     }
@@ -205,6 +241,7 @@ impl<'de> Deserialize<'de> for Dimension {
             DimensionRepr::None => Self::None,
             DimensionRepr::Px { value } => Self::Px(value),
             DimensionRepr::Percent { fraction } => Self::Percent(fraction),
+            DimensionRepr::Calc { px, percent } => Self::Calc { px, percent },
         })
     }
 }

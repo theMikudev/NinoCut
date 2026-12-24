@@ -241,6 +241,18 @@ fn resolve(dimension: Dimension, base: f32) -> Option<f32> {
     match dimension {
         Dimension::Px(value) => Some(value),
         Dimension::Percent(fraction) => Some(base * fraction),
+        Dimension::Calc { px, percent } => {
+            let value = f64::from(px) + f64::from(base) * f64::from(percent);
+            if value.is_nan() {
+                None
+            } else if value > f64::from(f32::MAX) {
+                Some(f32::MAX)
+            } else if value < f64::from(f32::MIN) {
+                Some(f32::MIN)
+            } else {
+                Some(value as f32)
+            }
+        }
         Dimension::Auto | Dimension::None => None,
     }
 }
@@ -251,6 +263,24 @@ fn resolve_inset(dimension: Dimension, base: Option<f32>) -> Option<f32> {
     match dimension {
         Dimension::Px(value) => Some(value),
         Dimension::Percent(fraction) => base.map(|base| base * fraction),
+        Dimension::Calc { px, percent } => {
+            if percent == 0.0 {
+                Some(px)
+            } else {
+                base.map(|base| {
+                    let value = f64::from(px) + f64::from(base) * f64::from(percent);
+                    if value.is_nan() {
+                        0.0
+                    } else if value > f64::from(f32::MAX) {
+                        f32::MAX
+                    } else if value < f64::from(f32::MIN) {
+                        f32::MIN
+                    } else {
+                        value as f32
+                    }
+                })
+            }
+        }
         Dimension::Auto | Dimension::None => None,
     }
 }
@@ -1177,6 +1207,7 @@ impl<'a> Engine<'a> {
             || match style.height {
                 Dimension::Px(_) => true,
                 Dimension::Percent(_) => available_height.is_some(),
+                Dimension::Calc { percent, .. } => percent == 0.0 || available_height.is_some(),
                 Dimension::Auto | Dimension::None => false,
             };
         if let Some(entry) = self.definite_heights.get_mut(id.index()) {

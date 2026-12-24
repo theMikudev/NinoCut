@@ -176,7 +176,34 @@ paints without it and emits deterministic `unsupported_stroke_on_text` on CPU
 and GPU (fails `--strict-warnings`); build outlined lettering from path
 contours with `stroke.width`/`stroke.color` if needed.
 
-Unsupported/unpainted: `@media`, `@import`, `@font-face`, `calc()`, tables,
+**CSS `calc()` v1:** case-insensitive `calc()` with nested `calc()`/parentheses,
+unary `+`/`-`, binary `+`/`-`/`*`/`/` (standard precedence; binary `+`/`-` need
+whitespace around them), decimal/exponent numbers, and operands `px`, `%`, `em`, `rem`,
+`vw`, `vh` (plus unitless numbers where valid). `vw`/`vh` use the HTML
+node viewport, `em`/`rem` use computed font context; length+percentage results
+defer to layout (`Dimension::Calc`). Supported properties: `width`, `height`,
+`min-width`, `max-width`, `min-height`, `max-height`, `margin`/`padding`
+longhands and shorthand, `top`/`right`/`bottom`/`left`, `font-size`,
+`line-height` (length/number), border-radius longhands/shorthand,
+`gap`/`row-gap`/`column-gap`, `flex-basis` and the basis part of `flex`,
+`translate()`/`translateX()`/`translateY()` lengths, border-width
+longhands/shorthands (absolute units), `grid-template-columns`/
+`grid-template-rows` tracks, and `font` shorthand size/line-height. `var()`
+substitution happens before parsing, so cascade variables/fallbacks work inside
+`calc()`. Values apply across layout/intrinsic flex/grid/inline-block sizing,
+rendering, forced states, materialization, and HTML frame semantic export;
+definitely negative values are rejected and mixed values clamp where layout
+clamps. Unsupported functions/units, malformed expressions, division by zero,
+and non-finite/overflow results emit contextual `html_invalid_value` or
+`html_unsupported_value` diagnostics (selector/location/element) and fall back.
+Limits: no `min()`, `max()`, `clamp()`, `env()`, `attr()`, trig/advanced
+math, other units (`ch`, `ex`, `vmin`, `vmax`, `cm`, `mm`, `in`, `pt`),
+plain `vw`/`vh` outside `calc()`, `inset` shorthand, or `calc()` in
+colors/shadows/gradients/opacity/`flex-grow`/`flex-shrink`, nor properties
+outside that list; line breaking still has no full UAX #14, CJK per-character,
+or bidi rules.
+
+Unsupported/unpainted: `@media`, `@import`, `@font-face`, tables,
 floats, pseudo-elements, URL images, multiple background image layers (more
 than one gradient; the shorthand supports one gradient plus the final color
 layer only), background positions/repeats, inset box shadows, dashed/dotted

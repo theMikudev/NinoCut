@@ -38,6 +38,26 @@
 //!   gaps, explicit line and \`span\` placement, row-flow auto placement.
 //! * Typography: font family/size/weight/style, line height, text alignment and
 //!   transform; shapes come from the measurer, no font files are loaded here.
+//! * CSS `calc()` v1: case-insensitive `calc()` with nested parentheses/nested
+//!   `calc()`, unary `+`/`-`, binary `+`, `-`, `*`, `/` (standard
+//!   precedence; binary `+`/`-` require whitespace around them), decimal and
+//!   exponent numbers. Operands accept `px`, `%`, `em`, `rem`, `vw`, `vh`
+//!   and unitless numbers where valid; `vw`/`vh` resolve against the compile
+//!   viewport, `em`/`rem` against the computed font context, and
+//!   length+percentage expressions defer to layout (`Dimension::Calc`).
+//!   Supported properties: `width`, `height`, `min-width`, `max-width`,
+//!   `min-height`, `max-height`, `margin`/`padding` longhands and shorthands,
+//!   `top`/`right`/`bottom`/`left`, `font-size`, `line-height` (length or
+//!   number), border radius longhands and shorthand, `gap`/`row-gap`/
+//!   `column-gap`, `flex-basis` and the basis part of `flex`, `translate()`/
+//!   `translateX()`/`translateY()` length arguments, border width longhands/
+//!   shorthands (absolute units only), `grid-template-columns`/
+//!   `grid-template-rows` track sizes, and `font` shorthand size/line-height.
+//!   `var()` substitutes before value parsing, so cascade variables and
+//!   fallbacks work inside `calc()`. Unsupported functions/units, malformed
+//!   expressions, division by zero, and non-finite/overflowing results emit
+//!   `invalid_value`/`unsupported_value` diagnostics (with selector/source
+//!   location) and fall back to the previous declaration or initial value.
 //! * Painting data: colors, linear/radial gradients, box/text shadows,
 //!   transforms, border radius, opacity, overflow, background color.
 //! * Animation: transition longhands and shorthand, animation longhands and
@@ -49,10 +69,15 @@
 //!   reported as \`unsupported_at_rule\` and skipped.
 //! * \`url()\` images, multiple background image layers (the \`background\`
 //!   shorthand supports one linear/radial gradient layer plus a final
-//!   background-color fallback layer), \`calc()\`, tables, floats,
-//!   \`position: sticky\`, pseudo-elements, and \`:not\`/\`:is\`/\`:has\` are
-//!   unsupported and diagnosed. \`currentColor\` resolves against the element's
-//!   final cascaded \`color\` for every supported color property.
+//!   background-color fallback layer), tables, floats, \`position: sticky\`,
+//!   pseudo-elements, and \`:not\`/\`:is\`/\`:has\` are unsupported and diagnosed.
+//!   Outside \`calc()\`, plain \`vw\`/\`vh\` remain unsupported, as do
+//!   \`min()\`/\`max()\`/\`clamp()\`, trigonometry, \`env()\`, \`attr()\`,
+//!   other units (\`ch\`, \`ex\`, \`vmin\`, \`vmax\`, \`cm\`, \`mm\`, \`in\`,
+//!   \`pt\`), the \`inset\` shorthand, and \`calc()\` in colors, shadows,
+//!   gradients, opacity, \`flex-grow\`/\`flex-shrink\`, or other non-listed
+//!   properties. \`currentColor\` resolves against the element's final cascaded
+//!   \`color\` for every supported color property.
 //! * Margin collapsing is not implemented. Percentage padding and margins
 //!   resolve against the containing block width; percentage heights only
 //!   resolve when the containing block height is definite.
@@ -271,6 +296,7 @@ pub fn compile_with_measurer_and_states(
         &dom,
         &parsed_sheets,
         options.root_font_size,
+        options.viewport,
         &forced_states,
         &mut diagnostics,
     );

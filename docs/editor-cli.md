@@ -726,6 +726,34 @@ pivot:
   boxes/heights, intrinsic flex/grid/inline-block sizing, appended rendering,
   forced states, materialization, and HTML frame semantic export. See the
   `html-scenes` skill.
+  CSS `calc()` v1 is supported with case-insensitive `calc()`, nested
+  `calc()`/parentheses, unary `+`/`-`, binary `+`, `-`, `*`, `/`
+  (standard precedence; binary `+`/`-` require whitespace around them),
+  decimal/exponent numbers, and operands `px`, `%`, `em`, `rem`, `vw`,
+  `vh` plus unitless numbers where valid. `vw`/`vh` resolve against the HTML
+  node viewport, `em`/`rem` against computed font context, and
+  length+percentage expressions resolve deterministically during layout against
+  each property's containing-block base (`Dimension::Calc`). Supported
+  properties: `width`, `height`, `min-width`, `max-width`, `min-height`,
+  `max-height`, `margin`/`padding` longhands and shorthand,
+  `top`/`right`/`bottom`/`left`, `font-size`, `line-height` (length or
+  number), border-radius longhands/shorthand, `gap`/`row-gap`/`column-gap`,
+  `flex-basis` and the basis part of `flex`, `translate()`/`translateX()`/
+  `translateY()` lengths, border-width longhands/shorthands (absolute units),
+  `grid-template-columns`/`grid-template-rows` track sizes, and `font`
+  shorthand size/line-height. `var()` substitutes before value parsing, so
+  cascade variables and fallbacks work inside `calc()`. Non-negative
+  constraints reject definitely negative calc values and clamp mixed values at
+  used-value time where layout already clamps; unsupported functions/units,
+  malformed expressions, division by zero, and overflow emit contextual
+  `html_invalid_value`/`html_unsupported_value` diagnostics (selector, source
+  location, element) and fall back to the previous declaration or initial
+  value. Limits: no `min()`, `max()`, `clamp()`, `env()`, `attr()`,
+  trigonometry/advanced math, other units (`ch`, `ex`, `vmin`, `vmax`,
+  `cm`, `mm`, `in`, `pt`), plain `vw`/`vh` outside `calc()`, `inset`
+  shorthand, `calc()` in colors/shadows/gradients/opacity/`flex-grow`/
+  `flex-shrink`, or properties outside this list; line breaking remains without
+  full UAX #14, CJK per-character, or bidi rules.
 - **mesh3d**: `--asset ID`, optional `--size W,H` / `--clear-size`.
 - **path**: `--commands JSON` or `--commands-file FILE`, `--closed BOOL`,
   `--fill-rule RULE`. Commands are a non-empty JSON array of

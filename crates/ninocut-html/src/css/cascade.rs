@@ -534,6 +534,7 @@ fn compute_with_root(
     inline: &[Option<ParsedDeclarations>],
     initial_root_font_size: f32,
     descendant_rem_reference: f32,
+    viewport: crate::style::Size,
     states: &ResolvedStates,
     diagnostics: &mut Diagnostics,
 ) -> Vec<Option<ComputedStyle>> {
@@ -599,6 +600,8 @@ fn compute_with_root(
                         parent_font_size,
                         root_font_size: rem_reference,
                         current_color: style.color,
+                        viewport_width: viewport.width,
+                        viewport_height: viewport.height,
                     };
                     if let Ok(value) = parse_property(property, &components, context) {
                         let _ = apply_value(&mut style, &mut PendingAnimation::default(), property, value);
@@ -611,6 +614,8 @@ fn compute_with_root(
                         parent_font_size,
                         root_font_size: rem_reference,
                         current_color: style.color,
+                        viewport_width: viewport.width,
+                        viewport_height: viewport.height,
                     };
                     if let Ok(expanded) = expand_shorthand(kind, &components, context) {
                         for (property, value) in expanded {
@@ -649,6 +654,8 @@ fn compute_with_root(
                 parent_font_size,
                 root_font_size: rem_reference,
                 current_color: parent_style.color,
+                viewport_width: viewport.width,
+                viewport_height: viewport.height,
             };
             if let Ok(PropertyValue::Color(color)) =
                 parse_property(PropertyId::Color, &components, context)
@@ -689,6 +696,8 @@ fn compute_with_root(
                 } else {
                     final_color
                 },
+                viewport_width: viewport.width,
+                viewport_height: viewport.height,
             };
             let property = crate::css::values::PropertyId::from_name(&declaration.property);
             let shorthand = crate::css::values::shorthand(&declaration.property);
@@ -737,6 +746,7 @@ pub(crate) fn compute_styles(
     dom: &Dom,
     stylesheets: &[Stylesheet],
     root_font_size: f32,
+    viewport: crate::style::Size,
     states: &ResolvedStates,
     diagnostics: &mut Diagnostics,
 ) -> Vec<Option<ComputedStyle>> {
@@ -777,6 +787,7 @@ pub(crate) fn compute_styles(
         &inline,
         root_font_size,
         root_font_size,
+        viewport,
         states,
         &mut scratch,
     );
@@ -801,6 +812,7 @@ pub(crate) fn compute_styles(
             &inline,
             root_font_size,
             actual_root,
+            viewport,
             states,
             diagnostics,
         )

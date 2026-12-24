@@ -15,6 +15,7 @@ use crate::style::{
     WordBreak,
 };
 
+use super::calc::{self, CalcValue};
 use super::syntax::{
     integer, is_ident, number, split_commas, split_whitespace, trim, Component,
 };
@@ -400,7 +401,7 @@ pub enum PropertyValue {
     FillModeList(Vec<AnimationFillMode>),
 }
 
-/// Font and color context for parsing authored values outside the cascade.
+/// Font, color, and viewport context for parsing authored values outside the cascade.
 #[derive(Debug, Clone, Copy)]
 pub struct ValueContext {
     /// Element font size in pixels, used for `em`.
@@ -411,6 +412,10 @@ pub struct ValueContext {
     pub root_font_size: f32,
     /// Inherited text color, used for `currentColor`.
     pub current_color: Color,
+    /// Viewport width in pixels, used for `vw` inside `calc()`.
+    pub viewport_width: f32,
+    /// Viewport height in pixels, used for `vh` inside `calc()`.
+    pub viewport_height: f32,
 }
 
 impl Default for ValueContext {
@@ -420,6 +425,8 @@ impl Default for ValueContext {
             parent_font_size: 16.0,
             root_font_size: 16.0,
             current_color: Color::BLACK,
+            viewport_width: 800.0,
+            viewport_height: 600.0,
         }
     }
 }
@@ -439,6 +446,8 @@ pub fn parse_declared_value(
             parent_font_size: context.parent_font_size,
             root_font_size: context.root_font_size,
             current_color: context.current_color,
+            viewport_width: context.viewport_width,
+            viewport_height: context.viewport_height,
         },
     )
 }
@@ -454,6 +463,21 @@ pub(crate) struct ResolveContext {
     pub root_font_size: f32,
     /// Inherited text color, used for `currentColor`.
     pub current_color: Color,
+    /// Viewport width in pixels, used for `vw` inside `calc()`.
+    pub viewport_width: f32,
+    /// Viewport height in pixels, used for `vh` inside `calc()`.
+    pub viewport_height: f32,
+}
+
+impl ResolveContext {
+    fn calc_context(self) -> calc::CalcContext {
+        calc::CalcContext {
+            font_size: self.font_size,
+            root_font_size: self.root_font_size,
+            viewport_width: self.viewport_width,
+            viewport_height: self.viewport_height,
+        }
+    }
 }
 
 /// A length token before unit resolution.
@@ -494,11 +518,77 @@ fn resolve_length(token: LengthToken, context: ResolveContext) -> Dimension {
 fn resolve_absolute(token: LengthToken, context: ResolveContext, property: &str) -> Result<f32, ValueError> {
     match resolve_length(token, context) {
         Dimension::Px(value) => Ok(value),
-        Dimension::Percent(_) => Err(ValueError::invalid(
+        Dimension::Percent(_) | Dimension::Calc { .. } => Err(ValueError::invalid(
             property,
             "percentage is not supported for this property",
         )),
         _ => Err(ValueError::invalid(property, "expected a length")),
+    }
+}
+
+fn calc_value(
+    component: &Component,
+    context: ResolveContext,
+    property: &str,
+) -> Result<Option<CalcValue>, ValueError> {
+    if calc::is_calc(component) {
+        Ok(Some(calc::evaluate(
+            component,
+            context.calc_context(),
+            property,
+        )?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn calc_dimension(
+    component: &Component,
+    context: ResolveContext,
+    property: &str,
+) -> Result<Option<Dimension>, ValueError> {
+    match calc_value(component, context, property)? {
+        Some(value) => Ok(Some(value.into_dimension(property)?)),
+        None => Ok(None),
+    }
+}
+
+fn calc_invalid_value(property: &str, detail: impl AsRef<str>) -> ValueError {
+    ValueError::invalid(
+        property,
+        format!("calc() in {property}: {}", detail.as_ref()),
+    )
+}
+
+fn non_negative_calc_dimension(dimension: Dimension, property: &str) -> Result<Dimension, ValueError> {
+    if dimension.is_definitely_negative() {
+        Err(calc_invalid_value(
+            property,
+            "negative values are not supported for this property",
+        ))
+    } else {
+        Ok(dimension)
+    }
+}
+
+fn calc_absolute(
+    component: &Component,
+    context: ResolveContext,
+    property: &str,
+) -> Result<Option<f32>, ValueError> {
+    let Some(value) = calc_value(component, context, property)? else {
+        return Ok(None);
+    };
+    match value.into_dimension(property)? {
+        Dimension::Px(value) => Ok(Some(value)),
+        Dimension::Percent(_) | Dimension::Calc { .. } => Err(ValueError::invalid(
+            property,
+            format!("calc() in {property}: percentage is not supported for this property"),
+        )),
+        Dimension::Auto | Dimension::None => Err(ValueError::invalid(
+            property,
+            format!("calc() in {property}: expected a length"),
+        )),
     }
 }
 
@@ -584,12 +674,31 @@ fn parse_dimension(
     property: &str,
     allow_none: bool,
 ) -> Result<PropertyValue, ValueError> {
-    let dimension = dimension_value(components, context)
-        .ok_or_else(|| ValueError::unsupported(property, "expected px, em, rem, % or auto"))?;
+    let (dimension, from_calc) = if let [component] = trim(components) {
+        match calc_dimension(component, context, property)? {
+            Some(dimension) => (dimension, true),
+            None => (
+                dimension_value(components, context)
+                    .ok_or_else(|| ValueError::unsupported(property, "expected px, em, rem, % or auto"))?,
+                false,
+            ),
+        }
+    } else {
+        (
+            dimension_value(components, context)
+                .ok_or_else(|| ValueError::unsupported(property, "expected px, em, rem, % or auto"))?,
+            false,
+        )
+    };
     if dimension.is_none() && !allow_none {
         return Err(ValueError::invalid(property, "none is not valid here"));
     }
-    Ok(PropertyValue::Dimension(dimension.non_negative_for_property(property)?))
+    let dimension = if from_calc {
+        non_negative_calc_dimension(dimension, property)?
+    } else {
+        dimension.non_negative_for_property(property)?
+    };
+    Ok(PropertyValue::Dimension(dimension))
 }
 
 trait NonNegativeDimension {
@@ -607,6 +716,10 @@ impl NonNegativeDimension for Dimension {
                 property,
                 "negative percentages are not supported here",
             )),
+            Dimension::Calc { .. } if self.is_definitely_negative() => Err(calc_invalid_value(
+                property,
+                "negative values are not supported for this property",
+            )),
             other => Ok(other),
         }
     }
@@ -615,6 +728,9 @@ impl NonNegativeDimension for Dimension {
 fn parse_margin(components: &[Component], context: ResolveContext, property: &str) -> Result<PropertyValue, ValueError> {
     let component = single(components)
         .ok_or_else(|| ValueError::unsupported(property, "expected a length or auto"))?;
+    if let Some(dimension) = calc_dimension(component, context, property)? {
+        return Ok(PropertyValue::Dimension(dimension));
+    }
     let dimension = margin_token(component, context)
         .ok_or_else(|| ValueError::unsupported(property, "expected a length or auto"))?;
     Ok(PropertyValue::Dimension(dimension))
@@ -632,12 +748,23 @@ fn parse_border_width(components: &[Component], context: ResolveContext, propert
     }
     let component = single(components)
         .ok_or_else(|| ValueError::invalid(property, "expected a border width"))?;
-    let token = length_token(component)
-        .ok_or_else(|| ValueError::unsupported(property, "expected a pixel, em, or rem width"))?;
-    let width = resolve_absolute(token, context, property)?;
-    if width < 0.0 {
-        return Err(ValueError::invalid(property, "border width must not be negative"));
-    }
+    let width = if let Some(width) = calc_absolute(component, context, property)? {
+        if width < 0.0 {
+            return Err(calc_invalid_value(
+                property,
+                "border width must not be negative",
+            ));
+        }
+        width
+    } else {
+        let token = length_token(component)
+            .ok_or_else(|| ValueError::unsupported(property, "expected a pixel, em, or rem width"))?;
+        let width = resolve_absolute(token, context, property)?;
+        if width < 0.0 {
+            return Err(ValueError::invalid(property, "border width must not be negative"));
+        }
+        width
+    };
     Ok(PropertyValue::BorderWidth(width))
 }
 
@@ -1272,6 +1399,20 @@ fn parse_transform_arguments(inner: &[Component], property: &str) -> Result<Vec<
     Ok(arguments)
 }
 
+fn transform_length_arg(
+    component: Option<&Component>,
+    context: ResolveContext,
+    property: &str,
+) -> Result<Option<Dimension>, ValueError> {
+    let Some(component) = component else {
+        return Ok(None);
+    };
+    if let Some(dimension) = calc_dimension(component, context, property)? {
+        return Ok(Some(dimension));
+    }
+    Ok(length_token(component).map(|token| resolve_length(token, context)))
+}
+
 fn parse_transform(components: &[Component], context: ResolveContext, property: &str) -> Result<PropertyValue, ValueError> {
     if keyword(components, "none") {
         return Ok(PropertyValue::Transform(Vec::new()));
@@ -1285,36 +1426,36 @@ fn parse_transform(components: &[Component], context: ResolveContext, property: 
                 let arguments = parse_transform_arguments(inner, property)?;
                 let operation = match lower.as_str() {
                     "translate" => {
-                        let x = arguments
-                            .first()
-                            .and_then(|group| single(group))
-                            .and_then(length_token)
-                            .map(|token| resolve_length(token, context))
-                            .ok_or_else(|| ValueError::invalid(property, "translate() needs a length"))?;
-                        let y = arguments
-                            .get(1)
-                            .and_then(|group| single(group))
-                            .and_then(length_token)
-                            .map(|token| resolve_length(token, context))
-                            .unwrap_or(Dimension::Px(0.0));
+                        let x = transform_length_arg(
+                            arguments.first().and_then(|group| single(group)),
+                            context,
+                            property,
+                        )?
+                        .ok_or_else(|| ValueError::invalid(property, "translate() needs a length"))?;
+                        let y = transform_length_arg(
+                            arguments.get(1).and_then(|group| single(group)),
+                            context,
+                            property,
+                        )?
+                        .unwrap_or(Dimension::Px(0.0));
                         TransformOp::Translate { x, y }
                     }
                     "translatex" => {
-                        let x = arguments
-                            .first()
-                            .and_then(|group| single(group))
-                            .and_then(length_token)
-                            .map(|token| resolve_length(token, context))
-                            .ok_or_else(|| ValueError::invalid(property, "translateX() needs a length"))?;
+                        let x = transform_length_arg(
+                            arguments.first().and_then(|group| single(group)),
+                            context,
+                            property,
+                        )?
+                        .ok_or_else(|| ValueError::invalid(property, "translateX() needs a length"))?;
                         TransformOp::TranslateX(x)
                     }
                     "translatey" => {
-                        let y = arguments
-                            .first()
-                            .and_then(|group| single(group))
-                            .and_then(length_token)
-                            .map(|token| resolve_length(token, context))
-                            .ok_or_else(|| ValueError::invalid(property, "translateY() needs a length"))?;
+                        let y = transform_length_arg(
+                            arguments.first().and_then(|group| single(group)),
+                            context,
+                            property,
+                        )?
+                        .ok_or_else(|| ValueError::invalid(property, "translateY() needs a length"))?;
                         TransformOp::TranslateY(y)
                     }
                     "scale" => {
@@ -1409,6 +1550,9 @@ fn parse_track(group: &[Component], context: ResolveContext, property: &str) -> 
         [component] => component,
         _ => return Err(ValueError::invalid(property, "expected one track size")),
     };
+    if let Some(dimension) = calc_dimension(component, context, property)? {
+        return Ok(TrackSize::Fixed(dimension));
+    }
     match component {
         Component::Ident(value)
             if value.eq_ignore_ascii_case("auto")
@@ -1555,6 +1699,30 @@ fn parse_line_height(components: &[Component], context: ResolveContext, property
         .ok_or_else(|| ValueError::invalid(property, "expected a line height"))?;
     if is_ident(component, "normal") {
         return Ok(PropertyValue::LineHeight(LineHeight::Normal));
+    }
+    if let Some(value) = calc_value(component, context, property)? {
+        return match value {
+            CalcValue::Number(_) => {
+                let number = value.into_number(property)?;
+                if number < 0.0 {
+                    return Err(calc_invalid_value(
+                        property,
+                        "line height must not be negative",
+                    ));
+                }
+                Ok(PropertyValue::LineHeight(LineHeight::Number(number)))
+            }
+            CalcValue::Length { .. } => {
+                let px = value.into_px(context.font_size, property)?;
+                if px < 0.0 {
+                    return Err(calc_invalid_value(
+                        property,
+                        "line height must not be negative",
+                    ));
+                }
+                Ok(PropertyValue::LineHeight(LineHeight::Px(px)))
+            }
+        };
     }
     if let Some(value) = number(component) {
         return Ok(PropertyValue::LineHeight(LineHeight::Number(value)));
@@ -1786,6 +1954,20 @@ fn parse_font_size(components: &[Component], context: ResolveContext, property: 
         };
         return Ok(PropertyValue::FontSize(size));
     }
+    if let Some(value) = calc_value(
+        component,
+        ResolveContext {
+            font_size: context.parent_font_size,
+            ..context
+        },
+        property,
+    )? {
+        let size = value.into_px(context.parent_font_size, property)?;
+        if size <= 0.0 {
+            return Err(calc_invalid_value(property, "font size must be positive"));
+        }
+        return Ok(PropertyValue::FontSize(size));
+    }
     let token = length_token(component)
         .ok_or_else(|| ValueError::unsupported(property, "expected px, em, rem, or %"))?;
     let size = match token {
@@ -2010,15 +2192,24 @@ fn parse_grid_auto_flow(components: &[Component], property: &str) -> Result<Prop
 }
 
 fn parse_radius(components: &[Component], context: ResolveContext, property: &str) -> Result<PropertyValue, ValueError> {
-    let token = single(components)
-        .and_then(length_token)
+    let component = single(components)
         .ok_or_else(|| ValueError::invalid(property, "expected a radius"))?;
-    let dimension = resolve_length(token, context);
-    if let Dimension::Px(value) = dimension {
-        if value < 0.0 {
-            return Err(ValueError::invalid(property, "radius must not be negative"));
+    let dimension = if let Some(dimension) = calc_dimension(component, context, property)? {
+        if dimension.is_definitely_negative() {
+            return Err(calc_invalid_value(property, "radius must not be negative"));
         }
-    }
+        dimension
+    } else {
+        let token = length_token(component)
+            .ok_or_else(|| ValueError::invalid(property, "expected a radius"))?;
+        let dimension = resolve_length(token, context);
+        if let Dimension::Px(value) = dimension {
+            if value < 0.0 {
+                return Err(ValueError::invalid(property, "radius must not be negative"));
+            }
+        }
+        dimension
+    };
     Ok(PropertyValue::Radius(Radius { x: dimension, y: dimension }))
 }
 
@@ -2147,6 +2338,9 @@ fn non_negative_dimension(dimension: Dimension, property: &str) -> Result<Dimens
         Dimension::Percent(fraction) if fraction < 0.0 => {
             Err(ValueError::invalid(property, "negative values are not supported here"))
         }
+        Dimension::Calc { .. } if dimension.is_definitely_negative() => {
+            Err(calc_invalid_value(property, "negative values are not supported for this property"))
+        }
         other => Ok(other),
     }
 }
@@ -2162,7 +2356,13 @@ fn parse_four_sides(
     for group in &groups {
         let component = single(group)
             .ok_or_else(|| ValueError::invalid(property, "expected one value per side"))?;
-        if allow_auto {
+        if let Some(dimension) = calc_dimension(component, context, property)? {
+            if allow_auto {
+                values.push(dimension);
+            } else {
+                values.push(non_negative_calc_dimension(dimension, property)?);
+            }
+        } else if allow_auto {
             let value = margin_token(component, context)
                 .ok_or_else(|| ValueError::unsupported(property, "expected length or auto"))?;
             values.push(value);
@@ -2229,6 +2429,17 @@ fn parse_border_parts(
             consumed = true;
             continue;
         }
+        if let Some(width) = calc_absolute(component, context, property)? {
+            if width < 0.0 {
+                return Err(calc_invalid_value(
+                    property,
+                    "border width must not be negative",
+                ));
+            }
+            parts.width = width;
+            consumed = true;
+            continue;
+        }
         if let Some(token) = length_token(component) {
             let width = resolve_absolute(token, context, property)?;
             if width < 0.0 {
@@ -2271,10 +2482,14 @@ fn parse_radius_values(
     for group in split_whitespace(components) {
         let component = single(&group)
             .ok_or_else(|| ValueError::invalid(property, "expected a radius"))?;
-        let token = length_token(component)
-            .ok_or_else(|| ValueError::unsupported(property, "expected px, em, rem, or %"))?;
-        let dimension = resolve_length(token, context);
-        let dimension = non_negative_dimension(dimension, property)?;
+        let dimension = if let Some(dimension) = calc_dimension(component, context, property)? {
+            non_negative_calc_dimension(dimension, property)?
+        } else {
+            let token = length_token(component)
+                .ok_or_else(|| ValueError::unsupported(property, "expected px, em, rem, or %"))?;
+            let dimension = resolve_length(token, context);
+            non_negative_dimension(dimension, property)?
+        };
         values.push(dimension);
     }
     if values.is_empty() || values.len() > 4 {
@@ -2493,14 +2708,29 @@ fn parse_font_shorthand(
         let Some(size_component) = single(&size_part) else {
             continue;
         };
-        let token = length_token(size_component).ok_or_else(|| {
-            ValueError::invalid(property, "font shorthand needs a font size")
-        })?;
-        let resolved = match token {
-            LengthToken::Px(value) => value,
-            LengthToken::Em(value) => value * context.parent_font_size,
-            LengthToken::Rem(value) => value * context.root_font_size,
-            LengthToken::Percent(fraction) => fraction * context.parent_font_size,
+        let resolved = if let Some(value) = calc_value(
+            size_component,
+            ResolveContext {
+                font_size: context.parent_font_size,
+                ..context
+            },
+            property,
+        )? {
+            let size = value.into_px(context.parent_font_size, property)?;
+            if size <= 0.0 {
+                return Err(calc_invalid_value(property, "font size must be positive"));
+            }
+            size
+        } else {
+            let token = length_token(size_component).ok_or_else(|| {
+                ValueError::invalid(property, "font shorthand needs a font size")
+            })?;
+            match token {
+                LengthToken::Px(value) => value,
+                LengthToken::Em(value) => value * context.parent_font_size,
+                LengthToken::Rem(value) => value * context.root_font_size,
+                LengthToken::Percent(fraction) => fraction * context.parent_font_size,
+            }
         };
         if resolved <= 0.0 {
             return Err(ValueError::invalid(property, "font size must be positive"));
@@ -2515,6 +2745,29 @@ fn parse_font_shorthand(
                 line_height = Some(LineHeight::Number(value));
             } else if let Component::Percentage(fraction) = component {
                 line_height = Some(LineHeight::Px(fraction * context.font_size));
+            } else if let Some(value) = calc_value(component, context, property)? {
+                line_height = Some(match value {
+                    CalcValue::Number(_) => {
+                        let number = value.into_number(property)?;
+                        if number < 0.0 {
+                            return Err(calc_invalid_value(
+                                property,
+                                "line height must not be negative",
+                            ));
+                        }
+                        LineHeight::Number(number)
+                    }
+                    CalcValue::Length { .. } => {
+                        let px = value.into_px(context.font_size, property)?;
+                        if px < 0.0 {
+                            return Err(calc_invalid_value(
+                                property,
+                                "line height must not be negative",
+                            ));
+                        }
+                        LineHeight::Px(px)
+                    }
+                });
             } else if let Some(token) = length_token(component) {
                 line_height = Some(LineHeight::Px(resolve_absolute(token, context, property)?));
             } else {
@@ -2621,6 +2874,11 @@ fn parse_flex_shorthand(
                 continue;
             }
             return Err(ValueError::invalid(property, "too many flex factors"));
+        }
+        if let Some(value) = calc_value(component, context, property)? {
+            let dimension = value.into_dimension(property)?;
+            basis = Some(non_negative_calc_dimension(dimension, property)?);
+            continue;
         }
         let token = length_token(component)
             .ok_or_else(|| ValueError::unsupported(property, "unsupported flex value"))?;
@@ -2828,6 +3086,14 @@ pub(crate) fn expand_shorthand(
                             return Err(ValueError::invalid("border-width", "expected a width"))
                         }
                     }
+                } else if let Some(width) = calc_absolute(component, context, "border-width")? {
+                    if width < 0.0 {
+                        return Err(calc_invalid_value(
+                            "border-width",
+                            "border width must not be negative",
+                        ));
+                    }
+                    width
                 } else {
                     let token = length_token(component).ok_or_else(|| {
                         ValueError::unsupported("border-width", "expected a width")
@@ -2983,9 +3249,13 @@ pub(crate) fn expand_shorthand(
             for group in groups {
                 let component = single(&group)
                     .ok_or_else(|| ValueError::invalid("gap", "expected a length"))?;
-                let token = length_token(component)
-                    .ok_or_else(|| ValueError::unsupported("gap", "expected a length"))?;
-                values.push(resolve_length(token, context));
+                if let Some(dimension) = calc_dimension(component, context, "gap")? {
+                    values.push(non_negative_calc_dimension(dimension, "gap")?);
+                } else {
+                    let token = length_token(component)
+                        .ok_or_else(|| ValueError::unsupported("gap", "expected a length"))?;
+                    values.push(resolve_length(token, context));
+                }
             }
             let (row, column) = match values.as_slice() {
                 [one] => (*one, *one),

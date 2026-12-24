@@ -1017,8 +1017,18 @@ fn native_style(style: &HtmlTextStyle, max_width: Option<f32>) -> TextStyle {
 }
 
 pub(crate) fn html_radius(style: &ninocut_html::style::ComputedStyle, border: Rect) -> f32 {
-    let x = style.border_radius.top_left.x.resolve_or_zero(border.width);
-    let y = style.border_radius.top_left.y.resolve_or_zero(border.height);
+    let x = style
+        .border_radius
+        .top_left
+        .x
+        .resolve_or_zero(border.width)
+        .max(0.0);
+    let y = style
+        .border_radius
+        .top_left
+        .y
+        .resolve_or_zero(border.height)
+        .max(0.0);
     let radius = x.min(y).max(0.0);
     radius.min(border.width.min(border.height) * 0.5)
 }
