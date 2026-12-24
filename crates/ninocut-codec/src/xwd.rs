@@ -282,10 +282,11 @@ fn read_xwd_fields(bytes: &[u8]) -> Result<XwdFields, CodecError> {
 
 /// True when the prefix starts with a plausible version 7 XWD header.
 ///
-/// XWD has no signature; classification validates the fixed header fields
-/// (endianness word, version 7, pixmap format 0..=2, positive bounded
-/// dimensions, depth 1..=32, visual class 0..=5, and supported header
-/// alignment/pixel fields) without requiring the complete image data.
+/// XWD has no signature; classification validates the fixed endianness word,
+/// version 7, and pixmap format 0..=2 without requiring the complete image
+/// data. Full header, dimensions, palette, mask, layout, and data validation
+/// happens in the parser/probe so malformed fields keep their typed
+/// decode/unsupported errors.
 pub(crate) fn looks_like_xwd(prefix: &[u8]) -> bool {
     if prefix.len() < XWD_HEADER_BYTES {
         return false;
@@ -293,21 +294,7 @@ pub(crate) fn looks_like_xwd(prefix: &[u8]) -> bool {
     let Ok(fields) = read_xwd_fields(prefix) else {
         return false;
     };
-    fields.file_version == XWD_FILE_VERSION
-        && fields.header_size >= XWD_HEADER_BYTES as u32
-        && fields.pixmap_format <= FORMAT_ZPIXMAP
-        && fields.pixmap_depth >= 1
-        && fields.pixmap_depth <= 32
-        && fields.pixmap_width >= 1
-        && fields.pixmap_width <= MAX_XWD_DIMENSION
-        && fields.pixmap_height >= 1
-        && fields.pixmap_height <= MAX_XWD_DIMENSION
-        && fields.visual_class <= VISUAL_DIRECT_COLOR
-        && matches!(fields.bits_per_pixel, 1 | 8 | 16 | 24 | 32)
-        && fields.byte_order <= 1
-        && fields.bitmap_bit_order <= 1
-        && matches!(fields.bitmap_unit, 8 | 16 | 32)
-        && matches!(fields.bitmap_pad, 8 | 16 | 32)
+    fields.file_version == XWD_FILE_VERSION && fields.pixmap_format <= FORMAT_ZPIXMAP
 }
 
 fn parse_channel_mask(

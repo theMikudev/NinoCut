@@ -968,6 +968,29 @@ fn xwd_rejects_malformed_unsupported_and_probes_paths() {
         Err(CodecError::Unsupported(_))
     ));
 
+    // Probe classification keeps malformed XWD header fields typed decode
+    // (not Unknown/unsupported) for version 7 ZPixmap headers.
+    let mut bad_header = Spec::truecolor_le(1, 1);
+    bad_header.header_size = Some(99);
+    let bad_header_bytes = bad_header.stream(&[0u8; 4]);
+    assert!(matches!(decode_xwd(&bad_header_bytes), Err(CodecError::Decode(_))));
+    assert!(matches!(probe_media(&bad_header_bytes), Err(CodecError::Decode(_))));
+    let mut bad_bpp = Spec::truecolor_le(1, 1);
+    bad_bpp.bpp = 0;
+    let bad_bpp_bytes = bad_bpp.stream(&[0u8; 4]);
+    assert!(matches!(decode_xwd(&bad_bpp_bytes), Err(CodecError::Decode(_))));
+    assert!(matches!(probe_media(&bad_bpp_bytes), Err(CodecError::Decode(_))));
+    let mut bad_visual = Spec::truecolor_le(1, 1);
+    bad_visual.visual = 6;
+    let bad_visual_bytes = bad_visual.stream(&[0u8; 4]);
+    assert!(matches!(decode_xwd(&bad_visual_bytes), Err(CodecError::Decode(_))));
+    assert!(matches!(probe_media(&bad_visual_bytes), Err(CodecError::Decode(_))));
+    let mut bad_unit = Spec::truecolor_le(1, 1);
+    bad_unit.bitmap_unit = 7;
+    let bad_unit_bytes = bad_unit.stream(&[0u8; 4]);
+    assert!(matches!(decode_xwd(&bad_unit_bytes), Err(CodecError::Decode(_))));
+    assert!(matches!(probe_media(&bad_unit_bytes), Err(CodecError::Decode(_))));
+
     // Truncation/trailing and probe classification/path probes.
     assert!(matches!(
         decode_xwd(&valid[..valid.len() - 1]),
