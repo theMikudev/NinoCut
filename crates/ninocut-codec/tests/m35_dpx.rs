@@ -369,7 +369,11 @@ fn dpx_encode_decode_roundtrip_determinism_probe_and_limits() {
         }
     }
 
-    let max_side = Frame::new(16_384, 1, vec![77u8; 16_384 * 4]).unwrap();
+    let mut max_rgba = Vec::with_capacity(16_384 * 4);
+    for index in 0..16_384u32 {
+        max_rgba.extend_from_slice(&[(index % 256) as u8, 77, 177, 255]);
+    }
+    let max_side = Frame::new(16_384, 1, max_rgba).unwrap();
     let encoded_max = encode_dpx(&max_side).expect("encode 16,384-wide DPX");
     assert_eq!(encoded_max.len(), 2048 + 16_384 * 4);
     assert_eq!(decode_dpx(&encoded_max).unwrap().rgba(), max_side.rgba());
