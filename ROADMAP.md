@@ -2312,6 +2312,25 @@ Progress:
   approximation/elliptical/non-uniform curves unsupported + warning, shared
   blur approximation/clamp, materialized HTML does not paint shadows.
   Tests/docs/skills updated.
+- **CSS background placement v1 (implemented, branch CI 51685701033):**
+  non-inherited computed background-position (keywords/lengths/%/calc,
+  1/2/3/4-value edge syntax), background-size (auto/cover/contain/1-2
+  lengths/%/calc), background-repeat (repeat/repeat-x/repeat-y/no-repeat);
+  shorthand accepts position, optional `/ size`, repeat, single gradient +
+  final color fallback and resets unspecified placement longhands; URL images/
+  multiple image layers still typed rejected. Rendering uses padding-box
+  positioning area, border-box clip with rounded-corner mask, CSS position
+  formula `(area-image)*percent+px`, gradient intrinsic size = positioning
+  area, 256-tile deterministic row-major cap with
+  `html_background_repeat_capped`; default placement with zero padding/border
+  keeps old single-layer fast path pixel-identical. Applied to appended HTML,
+  forced states, materialized warning path, semantic export CSS
+  (background-origin:padding-box, background-clip:border-box, position/size/
+  repeat) with `html.background_placement` approximate parity. Limits: space/
+  round/two-value repeat/background-origin/background-clip longhands unsupported
+  typed; cover/contain resolve to positioning area; one explicit dim + auto
+  preserves positioning-area aspect; repeats >256 tiles paint first 256 + warn;
+  materialized HTML cannot paint gradients/placement. Tests/docs/skills updated.
 
 ### Cross-milestone audit hardening (implemented 2026-12-24)
 

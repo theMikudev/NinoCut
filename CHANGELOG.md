@@ -9,6 +9,17 @@ may contain breaking changes.
 
 ### Added
 
+- **CSS background placement v1 (M40, branch CI 51685701033):** HTML/CSS now
+  supports non-inherited `background-position` (keywords/lengths/%/calc,
+  1/2/3/4-value edge syntax), `background-size` (auto/cover/contain/lengths),
+  and `background-repeat` (repeat/repeat-x/repeat-y/no-repeat) for supported
+  gradient backgrounds, with padding-box positioning, border-box rounded
+  clipping, CSS percentage placement, deterministic 256-tile cap warning,
+  shorthand `/ size` support, forced states, semantic export CSS/approximate
+  parity, and byte-identical default rendering. Limits: space/round/two-value
+  repeat and background-origin/clip longhands unsupported; materialized HTML
+  still cannot paint gradient placement. Docs/skills/tests updated.
+
 - **Cineon image codec (M35, branch CI 51677602850):** pure-Rust bounded
   `.cin` decode for strict big-endian 1024-byte header magic `0x802A5FD7`,
   orientation 0 3-channel 10-bit RGB packing 5 (3 BE 10-bit samples per 32-bit
