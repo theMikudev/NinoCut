@@ -1,6 +1,7 @@
 //! Deterministic block, inline, flex, grid, and absolute layout.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use ninocut_core::Rect;
 use serde::{Deserialize, Serialize};
@@ -426,40 +427,85 @@ fn fitting_prefix(
     style: &TextStyle,
     measurer: &dyn TextMeasurer,
 ) -> Option<(usize, f32)> {
+    let (len, metrics) = fitting_prefix_metrics(text, max_width, style, measurer)?;
+    Some((len, metrics.width.max(0.0)))
+}
+
+/// Longest UTF-8 scalar-boundary prefix whose measured width fits in
+/// `max_width`, together with that prefix's full metrics.
+///
+/// The search gallops scalar boundaries from the start of the text and stops
+/// as soon as a prefix exceeds the budget, so splitting a long unbroken token
+/// across many lines never measures or scans the whole remaining suffix on
+/// every split. Measurements are reused by the caller when it creates the
+/// prefix piece.
+fn fitting_prefix_metrics(
+    text: &str,
+    max_width: f32,
+    style: &TextStyle,
+    measurer: &dyn TextMeasurer,
+) -> Option<(usize, TextMetrics)> {
     if text.is_empty() || !max_width.is_finite() || max_width < 0.0 {
         return None;
     }
     let first_len = first_scalar_len(text);
-    let first_width = measurer.measure(&text[..first_len], style).width.max(0.0);
+    let first_metrics = measurer.measure(&text[..first_len], style);
+    let first_width = first_metrics.width.max(0.0);
     if !first_width.is_finite() || first_width > max_width + 0.01 {
         return None;
     }
     if first_len >= text.len() {
-        return Some((first_len, first_width));
+        return Some((first_len, first_metrics));
     }
-    let mut boundaries: Vec<usize> = text
-        .char_indices()
-        .skip(1)
-        .map(|(index, _)| index)
-        .collect();
-    boundaries.push(text.len());
-    let mut best_len = first_len;
-    let mut best_width = first_width;
-    let mut low = 0usize;
-    let mut high = boundaries.len();
-    while low < high {
-        let mid = low + (high - low) / 2;
-        let candidate = boundaries[mid];
-        let width = measurer.measure(&text[..candidate], style).width.max(0.0);
-        if width.is_finite() && width <= max_width + 0.01 {
-            best_len = candidate;
-            best_width = width;
-            low = mid + 1;
-        } else {
-            high = mid;
+    let mut boundaries: Vec<usize> = Vec::with_capacity(8);
+    boundaries.push(first_len);
+    let mut best_index = 0usize;
+    let mut best_metrics = first_metrics;
+    let mut chars = text[first_len..].char_indices();
+    let mut exhausted = false;
+    let mut target = 2usize;
+    loop {
+        while boundaries.len() < target && !exhausted {
+            match chars.next() {
+                Some((offset, character)) => {
+                    boundaries.push(first_len + offset + character.len_utf8());
+                }
+                None => exhausted = true,
+            }
         }
+        let candidate_index = boundaries.len() - 1;
+        if candidate_index <= best_index {
+            return Some((boundaries[best_index], best_metrics));
+        }
+        let candidate_len = boundaries[candidate_index];
+        let metrics = measurer.measure(&text[..candidate_len], style);
+        let width = metrics.width.max(0.0);
+        if width.is_finite() && width <= max_width + 0.01 {
+            best_index = candidate_index;
+            best_metrics = metrics;
+            if exhausted {
+                return Some((candidate_len, best_metrics));
+            }
+            target = target.saturating_mul(2).max(boundaries.len() + 1);
+            continue;
+        }
+        let mut low = best_index;
+        let mut high = candidate_index;
+        while low + 1 < high {
+            let mid = low + (high - low) / 2;
+            let len = boundaries[mid];
+            let metrics = measurer.measure(&text[..len], style);
+            let width = metrics.width.max(0.0);
+            if width.is_finite() && width <= max_width + 0.01 {
+                low = mid;
+                best_index = mid;
+                best_metrics = metrics;
+            } else {
+                high = mid;
+            }
+        }
+        return Some((boundaries[best_index], best_metrics));
     }
-    Some((best_len, best_width))
 }
 
 /// Widest single Unicode scalar (non-whitespace) for min-content sizing when
@@ -729,15 +775,15 @@ fn measure_space(measurer: &dyn TextMeasurer, style: &TextStyle) -> f32 {
 }
 
 /// Expand tabs to the next multiple of eight space advances from `start_width`.
-fn expand_tabs(
-    text: &str,
+fn expand_tabs<'a>(
+    text: &'a str,
     start_width: f32,
     space_width: f32,
     style: &TextStyle,
     measurer: &dyn TextMeasurer,
-) -> String {
+) -> Cow<'a, str> {
     if !text.contains('\t') {
-        return text.to_owned();
+        return Cow::Borrowed(text);
     }
     let space_width = if space_width.is_finite() && space_width > 0.0 {
         space_width
@@ -751,27 +797,28 @@ fn expand_tabs(
         0.0
     };
     let mut out = String::with_capacity(text.len());
-    for character in text.chars() {
-        if character == '\t' {
-            let remainder = column.rem_euclid(tab_width);
-            let advance = if remainder <= 0.01 {
-                tab_width
-            } else {
-                tab_width - remainder
-            };
-            let count = ((advance / space_width).round() as usize).max(1);
-            for _ in 0..count {
-                out.push(' ');
-            }
-            column += count as f32 * space_width;
-        } else {
-            out.push(character);
-            let mut buffer = [0u8; 4];
-            let encoded = character.encode_utf8(&mut buffer);
-            column += measurer.measure(encoded, style).width.max(0.0);
+    let mut rest = text;
+    while let Some(index) = rest.find('\t') {
+        let span = &rest[..index];
+        if !span.is_empty() {
+            out.push_str(span);
+            column += measurer.measure(span, style).width.max(0.0);
         }
+        let remainder = column.rem_euclid(tab_width);
+        let advance = if remainder <= 0.01 {
+            tab_width
+        } else {
+            tab_width - remainder
+        };
+        let count = ((advance / space_width).round() as usize).max(1);
+        for _ in 0..count {
+            out.push(' ');
+        }
+        column += count as f32 * space_width;
+        rest = &rest[index + 1..];
     }
-    out
+    out.push_str(rest);
+    Cow::Owned(out)
 }
 
 fn measure_preformatted_line(text: &str, style: &TextStyle, measurer: &dyn TextMeasurer) -> f32 {
@@ -1035,6 +1082,13 @@ struct Piece {
     join_without_space: bool,
     is_whitespace: bool,
     tab_style: Option<TextStyle>,
+    /// Whether `text` contains a tab. Cached when the piece is created so
+    /// splitting a long token never rescans the remaining suffix.
+    contains_tab: bool,
+    /// True for a split suffix whose metrics are measured lazily only if it
+    /// is placed; intermediate suffixes skipped by line breaking never measure
+    /// the whole remaining token.
+    metrics_pending: bool,
     atomic_origin: Option<(f32, f32)>,
     atomic_outer: Rect,
 }
@@ -2456,6 +2510,8 @@ impl<'a> Engine<'a> {
                                 join_without_space: false,
                                 is_whitespace: false,
                                 tab_style: None,
+                                contains_tab: false,
+                                metrics_pending: false,
                                 atomic_origin: None,
                                 atomic_outer: Rect::new(0.0, 0.0, 0.0, 0.0),
                             });
@@ -2497,6 +2553,8 @@ impl<'a> Engine<'a> {
                             join_without_space: false,
                             is_whitespace: false,
                             tab_style: None,
+                            contains_tab: false,
+                            metrics_pending: false,
                             atomic_origin: None,
                             atomic_outer: Rect::new(0.0, 0.0, 0.0, 0.0),
                         });
@@ -2545,6 +2603,8 @@ impl<'a> Engine<'a> {
                 join_without_space: false,
                 is_whitespace: true,
                 tab_style: None,
+                contains_tab: false,
+                metrics_pending: false,
                 atomic_origin: None,
                 atomic_outer: Rect::new(0.0, 0.0, 0.0, 0.0),
             });
@@ -2586,6 +2646,8 @@ impl<'a> Engine<'a> {
                     join_without_space: false,
                     is_whitespace: false,
                     tab_style: None,
+                    contains_tab: false,
+                    metrics_pending: false,
                     atomic_origin: None,
                     atomic_outer: Rect::new(0.0, 0.0, 0.0, 0.0),
                 });
@@ -2626,6 +2688,8 @@ impl<'a> Engine<'a> {
                     join_without_space: false,
                     is_whitespace: false,
                     tab_style: None,
+                    contains_tab: false,
+                    metrics_pending: false,
                     atomic_origin: None,
                     atomic_outer: Rect::new(0.0, 0.0, 0.0, 0.0),
                 });
@@ -2652,6 +2716,8 @@ impl<'a> Engine<'a> {
                     join_without_space: false,
                     is_whitespace: false,
                     tab_style: None,
+                    contains_tab: false,
+                    metrics_pending: false,
                     atomic_origin: None,
                     atomic_outer: Rect::new(0.0, 0.0, 0.0, 0.0),
                 });
@@ -2698,6 +2764,8 @@ impl<'a> Engine<'a> {
             join_without_space: false,
             is_whitespace: false,
             tab_style: None,
+            contains_tab: false,
+            metrics_pending: false,
             atomic_origin: Some((outer.x, outer.y)),
             atomic_outer: outer,
         });
@@ -2716,6 +2784,7 @@ impl<'a> Engine<'a> {
         space_width: f32,
     ) {
         let metrics = self.measure(&text, style);
+        let contains_tab = text.contains('\t');
         pieces.push(Piece {
             kind: PieceKind::Text,
             owner: id,
@@ -2732,6 +2801,8 @@ impl<'a> Engine<'a> {
             join_without_space: false,
             is_whitespace,
             tab_style: Some(style.clone()),
+            contains_tab,
+            metrics_pending: false,
             atomic_origin: None,
             atomic_outer: Rect::new(0.0, 0.0, 0.0, 0.0),
         });
@@ -2766,6 +2837,8 @@ impl<'a> Engine<'a> {
             join_without_space: false,
             is_whitespace: true,
             tab_style: None,
+            contains_tab: false,
+            metrics_pending: false,
             atomic_origin: None,
             atomic_outer: Rect::new(0.0, 0.0, 0.0, 0.0),
         });
@@ -2778,29 +2851,37 @@ impl<'a> Engine<'a> {
         space_width: f32,
         style: &TextStyle,
     ) -> (String, TextMetrics, f32) {
-        let expanded = expand_tabs(text, start_width, space_width, style, self.measurer);
+        let expanded = expand_tabs(text, start_width, space_width, style, self.measurer).into_owned();
         let metrics = self.measure(&expanded, style);
         let width = metrics.width.max(0.0);
         (expanded, metrics, width)
     }
 
-    fn piece_text_style(&self, piece: &Piece) -> Option<TextStyle> {
-        if let Some(style) = &piece.tab_style {
-            return Some(style.clone());
-        }
+    fn piece_text_style(&self, piece: &Piece) -> Option<&TextStyle> {
         self.boxes
             .get(piece.owner.index())
             .and_then(|layout_box| layout_box.text.as_ref())
-            .map(|run| run.style.clone())
+            .map(|run| &run.style)
     }
 
-    fn split_text_piece(&self, piece: &Piece, cut: usize, style: &TextStyle) -> (Piece, Piece) {
-        let prefix_text = &piece.text[..cut];
-        let suffix_text = &piece.text[cut..];
-        let prefix_metrics = self.measure(prefix_text, style);
-        let suffix_metrics = self.measure(suffix_text, style);
-        let mut prefix = piece.clone();
-        prefix.text = prefix_text.to_owned();
+    fn apply_piece_text_metrics(piece: &mut Piece, metrics: TextMetrics, style: &TextStyle) {
+        piece.metrics = metrics;
+        piece.width = metrics.width.max(0.0);
+        piece.height = piece.height.max(metrics.height).max(style.line_height);
+        piece.metrics_pending = false;
+    }
+
+    fn split_text_piece(
+        &self,
+        piece: Piece,
+        cut: usize,
+        style: &TextStyle,
+        prefix_metrics: TextMetrics,
+    ) -> (Piece, Piece) {
+        let base_height = piece.height;
+        let suffix_text = piece.text[cut..].to_owned();
+        let mut prefix = piece;
+        prefix.text.truncate(cut);
         prefix.metrics = prefix_metrics;
         prefix.width = prefix_metrics.width.max(0.0)
             + if prefix.space_before {
@@ -2808,14 +2889,37 @@ impl<'a> Engine<'a> {
             } else {
                 0.0
             };
-        prefix.height = prefix.height.max(prefix_metrics.height).max(style.line_height);
-        let mut suffix = piece.clone();
-        suffix.text = suffix_text.to_owned();
-        suffix.metrics = suffix_metrics;
-        suffix.width = suffix_metrics.width.max(0.0);
-        suffix.space_before = false;
-        suffix.join_without_space = true;
-        suffix.height = suffix.height.max(suffix_metrics.height).max(style.line_height);
+        prefix.height = base_height
+            .max(prefix_metrics.height)
+            .max(style.line_height);
+        prefix.metrics_pending = false;
+        prefix.contains_tab = false;
+        let suffix = Piece {
+            kind: prefix.kind,
+            owner: prefix.owner,
+            ancestors: prefix.ancestors.clone(),
+            text: suffix_text,
+            width: 0.0,
+            space_width: prefix.space_width,
+            space_before: false,
+            height: base_height,
+            metrics: TextMetrics {
+                width: 0.0,
+                height: 0.0,
+                ascent: 0.0,
+                descent: 0.0,
+            },
+            white_space: prefix.white_space,
+            overflow_wrap: prefix.overflow_wrap,
+            word_break: prefix.word_break,
+            join_without_space: true,
+            is_whitespace: false,
+            tab_style: prefix.tab_style.clone(),
+            contains_tab: false,
+            metrics_pending: true,
+            atomic_origin: prefix.atomic_origin,
+            atomic_outer: prefix.atomic_outer,
+        };
         (prefix, suffix)
     }
 
@@ -2863,9 +2967,8 @@ impl<'a> Engine<'a> {
         let mut line_top = y;
         let mut line_height = base_line_height.max(1.0);
         let mut line_has_content = false;
-        let mut index = 0usize;
-        while index < pieces.len() {
-            let piece = pieces[index].clone();
+        let mut pieces: VecDeque<Piece> = pieces.into();
+        while let Some(mut piece) = pieces.pop_front() {
             if matches!(piece.kind, PieceKind::Break) {
                 let height = line_height.max(base_line_height).max(piece.height);
                 if !line.is_empty() {
@@ -2877,12 +2980,56 @@ impl<'a> Engine<'a> {
                 line_height = base_line_height.max(1.0);
                 line_width = 0.0;
                 line_has_content = false;
-                index += 1;
                 continue;
+            }
+            // A split suffix carries its text but defers shaping until it is
+            // either fully placed or actually broken. Intermediate suffixes
+            // skipped while splitting a long token are never measured whole.
+            let can_split_piece = matches!(piece.kind, PieceKind::Text)
+                && matches!(
+                    piece.white_space,
+                    WhiteSpace::Normal
+                        | WhiteSpace::PreLine
+                        | WhiteSpace::PreWrap
+                        | WhiteSpace::BreakSpaces
+                )
+                && !piece.is_whitespace
+                && piece.text.chars().nth(1).is_some()
+                && !piece.contains_tab;
+            let mut pending_overflow: Option<bool> = None;
+            let mut pending_fit_computed = false;
+            let mut pending_fit: Option<(usize, TextMetrics)> = None;
+            if piece.metrics_pending {
+                let style = self.piece_text_style(&piece);
+                let splittable = can_split_piece && style.is_some_and(text_breaks_enabled);
+                if !splittable {
+                    if let Some(style) = style {
+                        let metrics = self.measure(&piece.text, style);
+                        Self::apply_piece_text_metrics(&mut piece, metrics, style);
+                    } else {
+                        piece.metrics_pending = false;
+                    }
+                } else if let Some(style) = style {
+                    let leading_trim = if line.is_empty() && piece.space_before {
+                        piece.space_width
+                    } else {
+                        0.0
+                    };
+                    let budget = available_width - line_width + leading_trim;
+                    let fitted = fitting_prefix_metrics(&piece.text, budget, style, self.measurer);
+                    pending_fit = fitted;
+                    pending_fit_computed = true;
+                    match fitted {
+                        Some((len, metrics)) if len == piece.text.len() => {
+                            Self::apply_piece_text_metrics(&mut piece, metrics, style);
+                        }
+                        _ => pending_overflow = Some(true),
+                    }
+                }
             }
             let mut resolved_tab: Option<(String, TextMetrics, f32)> = None;
             let mut advance = piece.width;
-            if piece.text.contains('\t') {
+            if piece.contains_tab {
                 if let Some(style) = piece.tab_style.as_ref() {
                     let resolved =
                         self.resolve_tab_text(&piece.text, line_width, piece.space_width, style);
@@ -2893,8 +3040,11 @@ impl<'a> Engine<'a> {
             if line.is_empty() && piece.space_before {
                 advance -= piece.space_width;
             }
-            let overflow = line_width + advance > available_width + 0.01;
-            let mut should_wrap = if line.is_empty() {
+            let overflow = match pending_overflow {
+                Some(overflow) => overflow,
+                None => line_width + advance > available_width + 0.01,
+            };
+            let should_wrap = if line.is_empty() {
                 false
             } else {
                 match piece.white_space {
@@ -2913,21 +3063,10 @@ impl<'a> Engine<'a> {
             // Intra-word line breaking for overflow-wrap/word-break. Pieces that
             // fit unchanged never reach the splitting branches, preserving the
             // default layout exactly when the properties have default values.
-            let can_split_piece = matches!(piece.kind, PieceKind::Text)
-                && matches!(
-                    piece.white_space,
-                    WhiteSpace::Normal
-                        | WhiteSpace::PreLine
-                        | WhiteSpace::PreWrap
-                        | WhiteSpace::BreakSpaces
-                )
-                && !piece.is_whitespace
-                && piece.text.chars().nth(1).is_some()
-                && !piece.text.contains('\t');
             if can_split_piece {
                 if let Some(style) = self.piece_text_style(&piece) {
-                    if text_breaks_enabled(&style) {
-                        if should_wrap && word_break_fills_line(&style) {
+                    if text_breaks_enabled(style) {
+                        if should_wrap && word_break_fills_line(style) {
                             let occupied = line_width
                                 + if piece.space_before {
                                     piece.space_width
@@ -2935,35 +3074,51 @@ impl<'a> Engine<'a> {
                                     0.0
                                 };
                             let budget = available_width - occupied;
-                            if let Some((cut, _)) =
-                                fitting_prefix(&piece.text, budget, &style, self.measurer)
-                            {
+                            let fit = if pending_fit_computed {
+                                pending_fit
+                            } else {
+                                fitting_prefix_metrics(&piece.text, budget, style, self.measurer)
+                            };
+                            if let Some((cut, prefix_metrics)) = fit {
                                 if cut > 0 && cut < piece.text.len() {
                                     let (prefix, suffix) =
-                                        self.split_text_piece(&piece, cut, &style);
-                                    pieces[index] = prefix;
-                                    pieces.insert(index + 1, suffix);
+                                        self.split_text_piece(piece, cut, style, prefix_metrics);
+                                    pieces.push_front(suffix);
+                                    pieces.push_front(prefix);
                                     continue;
                                 }
                             }
                         } else if line.is_empty() && overflow && !should_wrap {
-                            let cut = match fitting_prefix(
-                                &piece.text,
-                                available_width,
-                                &style,
-                                self.measurer,
-                            ) {
-                                Some((cut, _)) if cut > 0 && cut < piece.text.len() => Some(cut),
+                            let fit = if pending_fit_computed {
+                                pending_fit
+                            } else {
+                                fitting_prefix_metrics(
+                                    &piece.text,
+                                    available_width,
+                                    style,
+                                    self.measurer,
+                                )
+                            };
+                            let cut = match fit {
+                                Some((cut, prefix_metrics))
+                                    if cut > 0 && cut < piece.text.len() =>
+                                {
+                                    Some((cut, prefix_metrics))
+                                }
                                 _ => {
                                     let first = first_scalar_len(&piece.text);
-                                    (first > 0 && first < piece.text.len()).then_some(first)
+                                    if first > 0 && first < piece.text.len() {
+                                        Some((first, self.measure(&piece.text[..first], style)))
+                                    } else {
+                                        None
+                                    }
                                 }
                             };
-                            if let Some(cut) = cut {
+                            if let Some((cut, prefix_metrics)) = cut {
                                 let (prefix, suffix) =
-                                    self.split_text_piece(&piece, cut, &style);
-                                pieces[index] = prefix;
-                                pieces.insert(index + 1, suffix);
+                                    self.split_text_piece(piece, cut, style, prefix_metrics);
+                                pieces.push_front(suffix);
+                                pieces.push_front(prefix);
                                 continue;
                             }
                         }
@@ -2980,9 +3135,24 @@ impl<'a> Engine<'a> {
                 line_width = 0.0;
                 line_height = base_line_height.max(1.0);
                 line_has_content = false;
+                pieces.push_front(piece);
                 continue;
             }
             let mut placed_piece = piece;
+            if placed_piece.metrics_pending {
+                if let Some((text, metrics, width)) = resolved_tab.take() {
+                    placed_piece.text = text;
+                    placed_piece.metrics = metrics;
+                    placed_piece.width = width;
+                    placed_piece.height = placed_piece.height.max(metrics.height);
+                    placed_piece.metrics_pending = false;
+                    advance = width;
+                } else if let Some(style) = self.piece_text_style(&placed_piece) {
+                    let metrics = self.measure(&placed_piece.text, style);
+                    Self::apply_piece_text_metrics(&mut placed_piece, metrics, style);
+                    advance = placed_piece.width;
+                }
+            }
             if let Some((text, metrics, width)) = resolved_tab {
                 placed_piece.text = text;
                 placed_piece.metrics = metrics;
@@ -2999,7 +3169,6 @@ impl<'a> Engine<'a> {
                 line_has_content = true;
             }
             line.push(placed_piece);
-            index += 1;
         }
         if !line.is_empty() {
             let height = line_height.max(base_line_height);
@@ -3103,6 +3272,7 @@ impl<'a> Engine<'a> {
         let same_line = run.lines.last().is_some_and(|line| {
             (line.rect.y - rect.y).abs() < 0.01 && (line.rect.height - rect.height).abs() < 0.01
         });
+        let had_lines = !run.lines.is_empty();
         if same_line {
             if let Some(line) = run.lines.last_mut() {
                 if !line.text.is_empty() {
@@ -3117,13 +3287,11 @@ impl<'a> Engine<'a> {
                 rect,
             });
         }
-        let union = run
-            .lines
-            .iter()
-            .map(|line| line.rect)
-            .reduce(Rect::union)
-            .unwrap_or(rect);
-        layout_box.content = union;
+        layout_box.content = if had_lines {
+            layout_box.content.union(rect)
+        } else {
+            rect
+        };
     }
 
     fn push_fragment(&mut self, id: BoxId, rect: Rect) {

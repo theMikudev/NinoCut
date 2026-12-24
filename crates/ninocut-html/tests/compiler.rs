@@ -1911,6 +1911,86 @@ fn long_word_breaking_pre_wrap_and_multibyte_text_are_scalar_safe() {
 }
 
 #[test]
+fn long_unbroken_tokens_break_with_bounded_measure_calls() {
+    use std::cell::Cell;
+    struct CountingMeasurer {
+        inner: ninocut_html::DeterministicTextMeasurer,
+        calls: Cell<usize>,
+    }
+    impl ninocut_html::TextMeasurer for CountingMeasurer {
+        fn measure(
+            &self,
+            text: &str,
+            style: &ninocut_html::TextStyle,
+        ) -> ninocut_html::TextMetrics {
+            self.calls.set(self.calls.get() + 1);
+            self.inner.measure(text, style)
+        }
+    }
+    let token = "a".repeat(4096);
+    let html = format!(
+        "<div id=\"anywhere\">{token}</div><div id=\"breakall\">{token}</div>"
+    );
+    let css = r#"
+        body { margin: 0; font-size: 10px; line-height: 12px; }
+        #anywhere { width: 30px; overflow-wrap: anywhere; }
+        #breakall { width: 30px; word-break: break-all; }
+    "#;
+    let measurer = CountingMeasurer {
+        inner: ninocut_html::DeterministicTextMeasurer::default(),
+        calls: Cell::new(0),
+    };
+    let compilation = ninocut_html::compile_with_measurer(&html, &[css], &options(), &measurer)
+        .expect("compile");
+    for id in ["anywhere", "breakall"] {
+        let run = text_run(&compilation, id);
+        assert_eq!(run.lines.len(), 683, "{id} line count");
+        assert_eq!(run.lines.iter().map(|line| line.text.as_str()).collect::<String>(), token);
+        for line in &run.lines[..run.lines.len() - 1] {
+            assert_eq!(line.text.len(), 6, "{id} full line");
+            approx(line.rect.width, 30.0);
+        }
+        assert_eq!(run.lines.last().map(|line| line.text.len()), Some(4));
+    }
+    let calls = measurer.calls.get();
+    assert!(calls < 120_000, "expected bounded measure calls, got {calls}");
+}
+
+#[test]
+fn pre_tabs_expand_from_measured_spans_without_per_character_measures() {
+    use std::cell::Cell;
+    struct CountingMeasurer {
+        inner: ninocut_html::DeterministicTextMeasurer,
+        calls: Cell<usize>,
+    }
+    impl ninocut_html::TextMeasurer for CountingMeasurer {
+        fn measure(
+            &self,
+            text: &str,
+            style: &ninocut_html::TextStyle,
+        ) -> ninocut_html::TextMetrics {
+            self.calls.set(self.calls.get() + 1);
+            self.inner.measure(text, style)
+        }
+    }
+    let prefix = "x".repeat(80);
+    let html = format!("<pre id=\"pre\">{prefix}a\tb</pre>");
+    let css = "body { margin: 0; font-size: 10px; line-height: 12px; }";
+    let measurer = CountingMeasurer {
+        inner: ninocut_html::DeterministicTextMeasurer::default(),
+        calls: Cell::new(0),
+    };
+    let compilation = ninocut_html::compile_with_measurer(&html, &[css], &options(), &measurer)
+        .expect("compile");
+    let run = text_run(&compilation, "pre");
+    assert_eq!(run.lines.len(), 1);
+    assert_eq!(run.lines[0].text, format!("{prefix}a       b"));
+    approx(run.lines[0].rect.width, 445.0);
+    let calls = measurer.calls.get();
+    assert!(calls < 60, "expected span-based tab measurement, got {calls} calls");
+}
+
+#[test]
 fn break_spaces_preserves_trailing_spaces_and_wraps_at_spaces() {
     let html = "<div id=\"spaces\">aa   bb</div>\
         <div id=\"lines\">aa  \nbb</div>";
