@@ -599,15 +599,16 @@ fn resolve_audio_source(
             .with_context("field", "source")
             .with_context("source", source));
     }
-    if let Some((asset_id, relative)) = project
+    let asset_entry = project
         .assets
         .iter()
         .find(|(asset_id, _)| asset_id.as_str() == text)
-    {
+        .map(|(asset_id, relative)| (asset_id.clone(), relative.clone()));
+    if let Some((asset_id, relative)) = asset_entry {
         let project_dir = project_file
             .parent()
             .unwrap_or_else(|| Path::new("."));
-        let candidate = project_dir.join(relative);
+        let candidate = project_dir.join(&relative);
         let resolved = crate::session::ensure_within(project_dir, &candidate)
             .map_err(|error| error.with_context("source", text))?;
         let metadata = std::fs::metadata(&resolved).map_err(|error| {
@@ -1670,7 +1671,7 @@ pub fn react(
             );
             return Err(save_failure(error, outcome));
         }
-        after_revision = sha256_hex(saved.as_bytes());
+        after_revision = sha256_hex(&saved);
     }
 
     let feature_name = feature.name();

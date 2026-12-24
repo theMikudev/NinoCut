@@ -292,6 +292,15 @@ fn f64_value(value: &Value) -> f64 {
     value.as_f64().unwrap_or_else(|| panic!("expected number: {value}"))
 }
 
+fn capability_flag<'a>(entry: &'a Value, long: &str) -> &'a Value {
+    entry["flags"]
+        .as_array()
+        .unwrap_or_else(|| panic!("flags array missing: {entry}"))
+        .iter()
+        .find(|flag| flag["long"] == long)
+        .unwrap_or_else(|| panic!("missing capability flag --{long}: {entry}"))
+}
+
 #[test]
 fn capabilities_help_and_schema_cover_audio_react() {
     let h = Harness::new("m38-audio-react-cap");
@@ -306,13 +315,7 @@ fn capabilities_help_and_schema_cover_audio_react() {
     assert_eq!(entry["mutating"], true);
     let summary = entry["summary"].as_str().expect("summary");
     assert!(summary.contains("audio-reactive"), "{summary}");
-    let flags = entry["flags"].as_array().expect("flags");
-    let flag = |long: &str| -> &Value {
-        flags
-            .iter()
-            .find(|flag| flag["long"] == long)
-            .unwrap_or_else(|| panic!("missing capability flag --{long}: {entry}"))
-    };
+    let flag = |long: &str| capability_flag(entry, long);
     assert_eq!(flag("node")["positional"], true);
     assert_eq!(flag("node")["required"], true);
     for long in [

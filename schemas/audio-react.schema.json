@@ -132,8 +132,8 @@
       "type": "object",
       "required": ["revision", "scene_hash"],
       "properties": {
-        "revision": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-        "scene_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        "revision": { "type": "string", "pattern": "^[0-9a-f]+$", "minLength": 64, "maxLength": 64 },
+        "scene_hash": { "type": "string", "pattern": "^[0-9a-f]+$", "minLength": 64, "maxLength": 64 }
       },
       "additionalProperties": false
     },
