@@ -954,6 +954,7 @@ fn project_commands_reject_oversized_project_json() {
     for args in [
         with_project(&["project", "context"], &project),
         with_project(&["project", "doctor"], &project),
+        with_project(&["project", "validate"], &project),
     ] {
         let error = harness.err(&args, "invalid_argument");
         assert!(

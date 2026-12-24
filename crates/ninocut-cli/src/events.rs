@@ -17,12 +17,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use ninocut_core::{ErrorCode, ErrorInfo};
 use ninocut_daemon::Request;
 use ninocut_engine::{Project, PROJECT_SCHEMA};
-use ninocut_scene::Scene;
+use ninocut_scene::{ContentHash, Scene, SceneError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -179,6 +179,215 @@ fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+fn skip_json_whitespace(bytes: &[u8], index: &mut usize) {
+    while matches!(bytes.get(*index), Some(b' ' | b'\n' | b'\r' | b'\t')) {
+        *index += 1;
+    }
+}
+
+/// Parse one JSON string token without allocating. Returns byte offsets of the
+/// content between the quotes and whether it contains escapes.
+fn parse_json_string_token(bytes: &[u8], index: &mut usize) -> Option<(usize, usize, bool)> {
+    if bytes.get(*index) != Some(&b'"') {
+        return None;
+    }
+    *index += 1;
+    let start = *index;
+    let mut escaped = false;
+    while let Some(&byte) = bytes.get(*index) {
+        match byte {
+            b'"' => {
+                let end = *index;
+                *index += 1;
+                return Some((start, end, escaped));
+            }
+            b'\\' => {
+                escaped = true;
+                *index += 1;
+                match *bytes.get(*index)? {
+                    b'u' => {
+                        *index += 1;
+                        for _ in 0..4 {
+                            if !bytes.get(*index)?.is_ascii_hexdigit() {
+                                return None;
+                            }
+                            *index += 1;
+                        }
+                    }
+                    b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {
+                        *index += 1;
+                    }
+                    _ => return None,
+                }
+            }
+            0..=0x1f => return None,
+            _ => *index += 1,
+        }
+    }
+    None
+}
+
+fn skip_json_value(bytes: &[u8], index: &mut usize) -> Option<()> {
+    skip_json_whitespace(bytes, index);
+    match *bytes.get(*index)? {
+        b'"' => {
+            parse_json_string_token(bytes, index)?;
+            Some(())
+        }
+        b'{' => {
+            *index += 1;
+            skip_json_whitespace(bytes, index);
+            if bytes.get(*index) == Some(&b'}') {
+                *index += 1;
+                return Some(());
+            }
+            loop {
+                skip_json_whitespace(bytes, index);
+                parse_json_string_token(bytes, index)?;
+                skip_json_whitespace(bytes, index);
+                if bytes.get(*index) != Some(&b':') {
+                    return None;
+                }
+                *index += 1;
+                skip_json_value(bytes, index)?;
+                skip_json_whitespace(bytes, index);
+                match bytes.get(*index)? {
+                    b',' => *index += 1,
+                    b'}' => {
+                        *index += 1;
+                        return Some(());
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        b'[' => {
+            *index += 1;
+            skip_json_whitespace(bytes, index);
+            if bytes.get(*index) == Some(&b']') {
+                *index += 1;
+                return Some(());
+            }
+            loop {
+                skip_json_value(bytes, index)?;
+                skip_json_whitespace(bytes, index);
+                match bytes.get(*index)? {
+                    b',' => *index += 1,
+                    b']' => {
+                        *index += 1;
+                        return Some(());
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        b't' => {
+            let end = (*index).checked_add(4)?;
+            if bytes.get(*index..end) != Some(&b"true"[..]) {
+                return None;
+            }
+            *index = end;
+            Some(())
+        }
+        b'f' => {
+            let end = (*index).checked_add(5)?;
+            if bytes.get(*index..end) != Some(&b"false"[..]) {
+                return None;
+            }
+            *index = end;
+            Some(())
+        }
+        b'n' => {
+            let end = (*index).checked_add(4)?;
+            if bytes.get(*index..end) != Some(&b"null"[..]) {
+                return None;
+            }
+            *index = end;
+            Some(())
+        }
+        b'-' | b'0'..=b'9' => {
+            while matches!(
+                bytes.get(*index),
+                Some(b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+            ) {
+                *index += 1;
+            }
+            Some(())
+        }
+        _ => None,
+    }
+}
+
+/// Lightweight top-level schema probe. Returns `None` when the document needs
+/// the normal serde parser fallback (malformed JSON, escaped schema keys/values,
+/// or unusual top-level shapes).
+fn peek_top_level_schema(raw: &str) -> Option<Option<&str>> {
+    let bytes = raw.as_bytes();
+    let mut index = 0usize;
+    skip_json_whitespace(bytes, &mut index);
+    if bytes.get(index) != Some(&b'{') {
+        return None;
+    }
+    index += 1;
+    let mut schema = None;
+    loop {
+        skip_json_whitespace(bytes, &mut index);
+        match bytes.get(index) {
+            Some(b'}') => {
+                index += 1;
+                skip_json_whitespace(bytes, &mut index);
+                return (index == bytes.len()).then_some(schema);
+            }
+            Some(b'"') => {}
+            _ => return None,
+        }
+        let (key_start, key_end, key_escaped) = parse_json_string_token(bytes, &mut index)?;
+        if key_escaped {
+            return None;
+        }
+        let key = &raw[key_start..key_end];
+        skip_json_whitespace(bytes, &mut index);
+        if bytes.get(index) != Some(&b':') {
+            return None;
+        }
+        index += 1;
+        if key == "schema" {
+            skip_json_whitespace(bytes, &mut index);
+            let (value_start, value_end, value_escaped) =
+                parse_json_string_token(bytes, &mut index)?;
+            if value_escaped {
+                return None;
+            }
+            schema = Some(&raw[value_start..value_end]);
+        } else {
+            skip_json_value(bytes, &mut index)?;
+        }
+        skip_json_whitespace(bytes, &mut index);
+        match bytes.get(index) {
+            Some(b',') => index += 1,
+            Some(b'}') => {
+                index += 1;
+                skip_json_whitespace(bytes, &mut index);
+                return (index == bytes.len()).then_some(schema);
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn validated_scene_hash(scene: &Scene, label: &str, path: &Path) -> Result<String, ErrorInfo> {
+    let bytes = serde_json::to_vec(scene).map_err(|error| {
+        let error = SceneError::Serialization {
+            message: error.to_string(),
+        };
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("{label} for {}: {error}", path.display()),
+        )
+    })?;
+    Ok(ContentHash::of(&bytes).to_hex())
+}
+
 fn parse_scene_hash(bytes: &[u8], path: &Path) -> Result<String, ErrorInfo> {
     let raw = std::str::from_utf8(bytes).map_err(|error| {
         ErrorInfo::new(
@@ -186,46 +395,89 @@ fn parse_scene_hash(bytes: &[u8], path: &Path) -> Result<String, ErrorInfo> {
             format!("invalid project or scene document {}: {error}", path.display()),
         )
     })?;
-    let value: Value = serde_json::from_str(raw).map_err(|error| {
-        ErrorInfo::new(
-            ErrorCode::InvalidArgument,
-            format!("invalid JSON document {}: {error}", path.display()),
-        )
-    })?;
-    let schema = value
-        .get("schema")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if schema == PROJECT_SCHEMA {
-        let project = Project::from_json(raw).map_err(|error| {
-            ErrorInfo::new(
-                ErrorCode::InvalidArgument,
-                format!("invalid project document {}: {error}", path.display()),
-            )
-        })?;
-        project.scene.content_hash_hex().map_err(|error| {
-            ErrorInfo::new(
-                ErrorCode::InvalidArgument,
-                format!("project scene hash failed for {}: {error}", path.display()),
-            )
-        })
-    } else {
-        let scene = Scene::from_json(raw).map_err(|error| {
-            ErrorInfo::new(
-                ErrorCode::InvalidArgument,
-                format!("invalid scene document {}: {error}", path.display()),
-            )
-        })?;
-        scene.content_hash_hex().map_err(|error| {
-            ErrorInfo::new(
-                ErrorCode::InvalidArgument,
-                format!("scene hash failed for {}: {error}", path.display()),
-            )
-        })
+    match peek_top_level_schema(raw) {
+        Some(Some(schema)) if schema == PROJECT_SCHEMA => {
+            let project = Project::from_json(raw).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("invalid project document {}: {error}", path.display()),
+                )
+            })?;
+            validated_scene_hash(&project.scene, "project scene hash failed", path)
+        }
+        Some(_) => {
+            let scene = Scene::from_json(raw).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("invalid scene document {}: {error}", path.display()),
+                )
+            })?;
+            validated_scene_hash(&scene, "scene hash failed", path)
+        }
+        None => {
+            let value: Value = serde_json::from_str(raw).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("invalid JSON document {}: {error}", path.display()),
+                )
+            })?;
+            let schema = value
+                .get("schema")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if schema == PROJECT_SCHEMA {
+                let project = Project::from_json(raw).map_err(|error| {
+                    ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!("invalid project document {}: {error}", path.display()),
+                    )
+                })?;
+                validated_scene_hash(&project.scene, "project scene hash failed", path)
+            } else {
+                let scene = Scene::from_json(raw).map_err(|error| {
+                    ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!("invalid scene document {}: {error}", path.display()),
+                    )
+                })?;
+                validated_scene_hash(&scene, "scene hash failed", path)
+            }
+        }
     }
 }
 
-fn validate_project_file(path: &Path) -> Result<ProjectObservation, ErrorInfo> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProjectFileFingerprint {
+    len: u64,
+    modified: Option<SystemTime>,
+    regular_file: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ObservedProject {
+    fingerprint: Option<ProjectFileFingerprint>,
+    observation: ProjectObservation,
+}
+
+fn project_file_fingerprint(metadata: &std::fs::Metadata) -> ProjectFileFingerprint {
+    ProjectFileFingerprint {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        regular_file: metadata.is_file(),
+    }
+}
+
+fn missing_project_observation() -> ProjectObservation {
+    ProjectObservation {
+        exists: false,
+        valid: false,
+        revision: None,
+        scene_hash: None,
+        byte_length: 0,
+    }
+}
+
+fn validate_project_file(path: &Path) -> Result<ObservedProject, ErrorInfo> {
     let metadata = std::fs::metadata(path).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => ErrorInfo::new(
             ErrorCode::NotFound,
@@ -248,64 +500,104 @@ fn validate_project_file(path: &Path) -> Result<ProjectObservation, ErrorInfo> {
             ),
         ));
     }
+    let fingerprint = Some(project_file_fingerprint(&metadata));
     let bytes = std::fs::read(path).map_err(|error| ErrorInfo::io("read project file", error))?;
     let revision = sha256_hex(&bytes);
     let scene_hash = parse_scene_hash(&bytes, path)?;
-    Ok(ProjectObservation {
-        exists: true,
-        valid: true,
-        revision: Some(revision),
-        scene_hash: Some(scene_hash),
-        byte_length: bytes.len() as u64,
+    Ok(ObservedProject {
+        fingerprint,
+        observation: ProjectObservation {
+            exists: true,
+            valid: true,
+            revision: Some(revision),
+            scene_hash: Some(scene_hash),
+            byte_length: bytes.len() as u64,
+        },
     })
 }
 
-fn observe_project(path: &Path) -> ProjectObservation {
-    let missing = ProjectObservation {
-        exists: false,
-        valid: false,
-        revision: None,
-        scene_hash: None,
-        byte_length: 0,
-    };
-    let metadata = match std::fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(_) => return missing,
-    };
+fn observe_project_with_metadata(path: &Path, metadata: std::fs::Metadata) -> ObservedProject {
+    let fingerprint = Some(project_file_fingerprint(&metadata));
     if !metadata.is_file() {
-        return missing;
-    }
-    if metadata.len() > MAX_PROJECT_BYTES {
-        return ProjectObservation {
-            exists: true,
-            valid: false,
-            revision: None,
-            scene_hash: None,
-            byte_length: metadata.len(),
+        return ObservedProject {
+            fingerprint,
+            observation: missing_project_observation(),
         };
     }
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return ProjectObservation {
+    if metadata.len() > MAX_PROJECT_BYTES {
+        return ObservedProject {
+            fingerprint,
+            observation: ProjectObservation {
                 exists: true,
                 valid: false,
                 revision: None,
                 scene_hash: None,
                 byte_length: metadata.len(),
+            },
+        };
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return ObservedProject {
+                fingerprint,
+                observation: ProjectObservation {
+                    exists: true,
+                    valid: false,
+                    revision: None,
+                    scene_hash: None,
+                    byte_length: metadata.len(),
+                },
             }
         }
     };
     let revision = sha256_hex(&bytes);
     let valid_hash = parse_scene_hash(&bytes, path).ok();
     let valid = valid_hash.is_some();
-    ProjectObservation {
-        exists: true,
-        valid,
-        revision: Some(revision),
-        scene_hash: valid_hash,
-        byte_length: bytes.len() as u64,
+    ObservedProject {
+        fingerprint,
+        observation: ProjectObservation {
+            exists: true,
+            valid,
+            revision: Some(revision),
+            scene_hash: valid_hash,
+            byte_length: bytes.len() as u64,
+        },
     }
+}
+
+fn observe_project(path: &Path) -> ObservedProject {
+    match std::fs::metadata(path) {
+        Ok(metadata) => observe_project_with_metadata(path, metadata),
+        Err(_) => ObservedProject {
+            fingerprint: None,
+            observation: missing_project_observation(),
+        },
+    }
+}
+
+/// Reuse the previous observation without reading, hashing, or parsing when
+/// the file's cheap metadata fingerprint is unchanged. Any metadata difference
+/// (including disappearing, reappearing, or size changes) falls back to a full
+/// observation, preserving the same payloads and change detection.
+fn observe_project_cached(path: &Path, previous: &ObservedProject) -> ObservedProject {
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(_) => {
+            if previous.fingerprint.is_none() && previous.observation == missing_project_observation() {
+                return previous.clone();
+            }
+            return ObservedProject {
+                fingerprint: None,
+                observation: missing_project_observation(),
+            };
+        }
+    };
+    let fingerprint = project_file_fingerprint(&metadata);
+    if previous.fingerprint.as_ref() == Some(&fingerprint) {
+        return previous.clone();
+    }
+    observe_project_with_metadata(path, metadata)
 }
 
 fn project_payload(path: &str, observation: &ProjectObservation) -> ProjectUpdatedPayload {
@@ -828,7 +1120,7 @@ fn inspect_key(warning: &InspectWarningPayload) -> String {
 
 struct ResolvedSources {
     scope: SessionScope,
-    explicit_project: Option<(PathBuf, String, ProjectObservation)>,
+    explicit_project: Option<(PathBuf, String, ObservedProject)>,
     inspect_sources: Vec<ResolvedInspectSource>,
     truncated_hint: bool,
 }
@@ -836,7 +1128,7 @@ struct ResolvedSources {
 fn resolve_explicit_project(
     path: &Path,
     session_folder: Option<&Path>,
-) -> Result<(PathBuf, String, ProjectObservation), ErrorInfo> {
+) -> Result<(PathBuf, String, ObservedProject), ErrorInfo> {
     if path.as_os_str().is_empty() {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
@@ -1082,8 +1374,8 @@ fn build_snapshot(
     };
     let mut session_ids = BTreeSet::new();
     let mut project_inputs: BTreeMap<String, ProjectObservation> = BTreeMap::new();
-    if let Some((_path, display, observation)) = explicit_project {
-        project_inputs.insert(display, observation);
+    if let Some((_path, display, observed)) = explicit_project {
+        project_inputs.insert(display, observed.observation);
     }
     for record in &records {
         session_ids.insert(record.id.clone());
@@ -1195,7 +1487,7 @@ fn build_snapshot(
 struct ProjectFeed {
     path: PathBuf,
     display: String,
-    last: Option<ProjectObservation>,
+    last: Option<ObservedProject>,
 }
 
 struct FollowInspectSource {
@@ -1341,15 +1633,23 @@ impl FollowState {
         });
         // 2. Project file changes (sorted by canonical display path).
         for feed in self.project_feeds.values_mut() {
-            let current = observe_project(&feed.path);
+            let current = match &feed.last {
+                Some(previous) => observe_project_cached(&feed.path, previous),
+                None => observe_project(&feed.path),
+            };
             let changed = match &feed.last {
                 None => true,
-                Some(previous) => previous != &current,
+                Some(previous) => previous.observation != current.observation,
             };
             if changed {
-                specs.push(EventSpec::Project(project_payload(&feed.display, &current)));
-                feed.last = Some(current);
+                specs.push(EventSpec::Project(project_payload(
+                    &feed.display,
+                    &current.observation,
+                )));
             }
+            // Refresh the cached metadata fingerprint even when an identical
+            // rewrite produced the same observation payload.
+            feed.last = Some(current);
         }
         // 3. Daemon render job changes.
         match observe_daemon(false) {
@@ -1564,5 +1864,108 @@ pub(crate) fn dispatch(
         } else {
             print_snapshot_human(&data)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use ninocut_core::Color;
+    use ninocut_scene::SCENE_SCHEMA;
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let unique = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "ninocut-events-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn schema_probe_matches_serde_and_falls_back_for_escaped_schema() {
+        let project = Project::new("Probe", 64.0, 36.0).unwrap();
+        let project_json = project.to_json_pretty().unwrap();
+        assert_eq!(peek_top_level_schema(&project_json), Some(Some(PROJECT_SCHEMA)));
+        let path = Path::new("probe.json");
+        let project_hash = parse_scene_hash(project_json.as_bytes(), path).unwrap();
+        assert_eq!(
+            project_hash,
+            project.scene.content_hash_hex().unwrap()
+        );
+
+        let scene = Scene::new(64.0, 36.0, Color::BLACK).unwrap();
+        let scene_json = scene.to_json_pretty().unwrap();
+        assert_eq!(peek_top_level_schema(&scene_json), Some(Some(SCENE_SCHEMA)));
+        let scene_hash = parse_scene_hash(scene_json.as_bytes(), path).unwrap();
+        assert_eq!(scene_hash, scene.content_hash_hex().unwrap());
+
+        let escaped = scene_json.replace(SCENE_SCHEMA, "ninocut.scene\\/v1");
+        assert_eq!(peek_top_level_schema(&escaped), None);
+        assert_eq!(
+            parse_scene_hash(escaped.as_bytes(), path).unwrap(),
+            scene_hash
+        );
+
+        let error = parse_scene_hash(b"{not json", path).unwrap_err();
+        assert!(error.message.contains("invalid JSON document"));
+    }
+
+    #[test]
+    fn cached_observation_reuses_unchanged_stat_and_detects_changes() {
+        let root = temp_dir("cache");
+        let path = root.join("scene.json");
+        let scene = Scene::new(64.0, 36.0, Color::BLACK).unwrap();
+        let first_json = scene.to_json_pretty().unwrap();
+        std::fs::write(&path, &first_json).unwrap();
+
+        let baseline = observe_project(&path);
+        assert!(baseline.observation.exists);
+        assert!(baseline.observation.valid);
+        assert_eq!(
+            baseline.observation.revision.as_deref(),
+            Some(sha256_hex(first_json.as_bytes()).as_str())
+        );
+        assert_eq!(
+            baseline.observation.scene_hash.as_deref(),
+            Some(scene.content_hash_hex().unwrap().as_str())
+        );
+        let cached = observe_project_cached(&path, &baseline);
+        assert_eq!(cached, baseline, "unchanged file must reuse cached observation");
+
+        let second_scene = Scene::new(80.0, 36.0, Color::BLACK).unwrap();
+        let second_json = second_scene.to_json_pretty().unwrap();
+        std::fs::write(&path, &second_json).unwrap();
+        let changed = observe_project_cached(&path, &baseline);
+        assert_ne!(changed.observation, baseline.observation);
+        assert_eq!(
+            changed.observation.scene_hash.as_deref(),
+            Some(second_scene.content_hash_hex().unwrap().as_str())
+        );
+        assert_eq!(
+            changed.observation.revision.as_deref(),
+            Some(sha256_hex(second_json.as_bytes()).as_str())
+        );
+
+        std::fs::write(&path, b"{not json").unwrap();
+        let invalid = observe_project_cached(&path, &changed);
+        assert!(invalid.observation.exists);
+        assert!(!invalid.observation.valid);
+        assert!(invalid.observation.revision.is_some());
+        assert!(invalid.observation.scene_hash.is_none());
+
+        std::fs::remove_file(&path).unwrap();
+        let missing = observe_project_cached(&path, &invalid);
+        assert!(!missing.observation.exists);
+        assert_eq!(missing, observe_project_cached(&path, &missing));
+
+        std::fs::write(&path, &first_json).unwrap();
+        let restored = observe_project_cached(&path, &missing);
+        assert_eq!(restored.observation, baseline.observation);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

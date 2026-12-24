@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 
 use ninocut_core::{AssetId, Color, ErrorCode, ErrorInfo, NodeId, Vec2, Vec3};
 use ninocut_engine::{Project, SceneRenderer};
-use ninocut_scene::{Node, NodeKind, Scene};
+use ninocut_scene::{ContentHash, Node, NodeKind, Scene, SceneError};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -4179,6 +4179,17 @@ struct StagedTemplate {
     after_scene_hash: String,
 }
 
+/// Hash an already-validated scene with the canonical compact JSON hash used by
+/// Scene::content_hash_hex, skipping a redundant full scene validation pass.
+fn validated_scene_hash(scene: &Scene) -> Result<String, ErrorInfo> {
+    let bytes = serde_json::to_vec(scene).map_err(|error| {
+        scene_error(SceneError::Serialization {
+            message: error.to_string(),
+        })
+    })?;
+    Ok(ContentHash::of(&bytes).to_hex())
+}
+
 /// Resolve slot values, apply all bound node edits to an in-memory project
 /// clone, validate it, and compute changes/visibility/text-layout/warning
 /// diagnostics exactly like `project template apply`, without touching disk
@@ -4190,8 +4201,6 @@ fn stage_template_values(
     before_scene_hash: &str,
     session_id: Option<&str>,
 ) -> Result<StagedTemplate, ErrorInfo> {
-    let original_project = Project::clone(project);
-    let mut project = Project::clone(project);
     let locks = TemplateLocks::from_definition(definition);
     let mut assignments: Vec<SlotAssignment> = Vec::new();
     let mut resolved_values_json: Vec<Value> = Vec::new();
@@ -4199,7 +4208,7 @@ fn stage_template_values(
     for (slot_name, slot) in &definition.slots {
         let (source, value): (&'static str, Option<SlotValue>) = if let Some(raw) = values.get(slot_name)
         {
-            let resolved = resolve_slot_value(&project, slot_name, slot, raw)?;
+            let resolved = resolve_slot_value(project, slot_name, slot, raw)?;
             ("value", Some(resolved))
         } else if slot.required {
             return Err(missing_required_error(slot_name));
@@ -4253,8 +4262,11 @@ fn stage_template_values(
     let mut changed_nodes: Vec<String> = Vec::new();
     let mut changed_node_ids: Vec<NodeId> = Vec::new();
     let mut changed_node_fields: BTreeMap<NodeId, BTreeSet<String>> = BTreeMap::new();
+    // Clone only after all slot values resolved and validated so invalid
+    // variants do not pay for a full project copy.
+    let mut staged_project = Project::clone(project);
     for (node_id, node_assignments) in &by_node {
-        let before_node = original_project
+        let before_node = project
             .scene
             .node(node_id)
             .cloned()
@@ -4408,7 +4420,7 @@ fn stage_template_values(
             edit.size = Some(format!("{},{}", size.x, size.y));
         }
         let mut candidate = before_node.clone();
-        apply_node_edits(&mut candidate, &edit, false, project.fps, session_id).map_err(|error| {
+        apply_node_edits(&mut candidate, &edit, false, staged_project.fps, session_id).map_err(|error| {
             let code = error.code;
             let context = error.context;
             let message = format!("template apply on node `{node_id}`: {}", error.message);
@@ -4440,14 +4452,14 @@ fn stage_template_values(
                 )));
             }
         }
-        project
+        staged_project
             .scene
             .update_node(node_id, move |node| {
                 *node = candidate;
                 Ok(())
             })
             .map_err(scene_error)?;
-        let after_node = project.scene.node(node_id).cloned().ok_or_else(|| {
+        let after_node = staged_project.scene.node(node_id).cloned().ok_or_else(|| {
             invariant_error(format!("updated node `{node_id}` vanished"))
         })?;
         let mut node_changed = false;
@@ -4475,14 +4487,17 @@ fn stage_template_values(
             changed_nodes.push(node_id.to_string());
         }
     }
-    project.validate().map_err(engine_error)?;
-    validate_asset_references(&project)?;
+    // The input project was validated when loaded. Scene::update_node validates
+    // every changed node, and no slot edit can change project-level or scene
+    // graph invariants; asset references are checked explicitly here.
+    validate_asset_references(&staged_project)?;
     let mut warnings = WarningCollector::new();
     let mut visibility_entries = Vec::new();
     for node_id in &changed_node_ids {
         let (before_visible, before_opacity) =
-            static_effective_visibility(&original_project.scene, node_id);
-        let (after_visible, after_opacity) = static_effective_visibility(&project.scene, node_id);
+            static_effective_visibility(&project.scene, node_id);
+        let (after_visible, after_opacity) =
+            static_effective_visibility(&staged_project.scene, node_id);
         let visibility_changed =
             before_visible != after_visible || (before_opacity - after_opacity).abs() > 0.0;
         visibility_entries.push(json!({
@@ -4507,7 +4522,7 @@ fn stage_template_values(
     let layout_node_ids: Vec<NodeId> = changed_node_ids
         .iter()
         .filter(|node_id| {
-            let Some(node) = project.scene.node(*node_id) else {
+            let Some(node) = staged_project.scene.node(*node_id) else {
                 return false;
             };
             if !matches!(node.kind, NodeKind::Text { .. }) {
@@ -4536,7 +4551,7 @@ fn stage_template_values(
         match crate::select_renderer("cpu") {
             Ok(renderer) => {
                 for node_id in &layout_node_ids {
-                    match evaluate_text_layout(&project, &renderer, node_id) {
+                    match evaluate_text_layout(&staged_project, &renderer, node_id) {
                         Ok(Some((entry, layout_warnings))) => {
                             for warning in layout_warnings {
                                 warnings.push(warning);
@@ -4596,12 +4611,12 @@ fn stage_template_values(
     }
     let changed = !changes.is_empty();
     let after_scene_hash = if changed {
-        project.scene.content_hash_hex().map_err(scene_error)?
+        validated_scene_hash(&staged_project.scene)?
     } else {
         before_scene_hash.to_owned()
     };
     Ok(StagedTemplate {
-        project,
+        project: staged_project,
         changes,
         changed_nodes,
         resolved_values: resolved_values_json,
@@ -4626,7 +4641,7 @@ pub fn apply(
     let project_raw = read_project_json_string(&project_file)?;
     let project = Project::from_json(&project_raw).map_err(engine_error)?;
     let before_revision = sha256_hex(project_raw.as_bytes());
-    let before_scene_hash = project.scene.content_hash_hex().map_err(scene_error)?;
+    let before_scene_hash = validated_scene_hash(&project.scene)?;
     let before_node_count = project.scene.node_count();
     let state = load_template_state(&project_file, &project);
     if !state.present {
@@ -4693,12 +4708,17 @@ pub fn apply(
     let warnings = staged.warnings;
     let changed = staged.changed;
     let after_scene_hash = staged.after_scene_hash;
-    let projected_raw = if changed {
-        let projected_json = project.to_json_pretty().map_err(engine_error)?;
-        Some(format!("{projected_json}\n"))
+    let projected_json = if changed {
+        Some(project.to_json_pretty().map_err(engine_error)?)
     } else {
         None
     };
+    let projected_raw = projected_json.as_ref().map(|json| {
+        let mut raw = String::with_capacity(json.len() + 1);
+        raw.push_str(json);
+        raw.push('\n');
+        raw
+    });
     let after_revision = if !changed {
         before_revision.clone()
     } else if dry_run {
@@ -4735,7 +4755,11 @@ pub fn apply(
                 "project changed after template apply load",
             ));
         }
-        project.save(&project_file).map_err(engine_error)?;
+        if let Some(json) = &projected_json {
+            Project::save_pretty_json(&project_file, json).map_err(engine_error)?;
+        } else {
+            project.save(&project_file).map_err(engine_error)?;
+        }
         let written: &[u8] = projected_raw
             .as_ref()
             .map(|raw| raw.as_bytes())
@@ -5460,8 +5484,10 @@ fn build_variation_variant_report(
     match staged {
         Ok(staged) => {
             let after_revision = if staged.changed {
-                let projected_json = staged.project.to_json_pretty().map_err(engine_error)?;
-                sha256_hex(format!("{projected_json}\n").as_bytes())
+                let mut projected_json =
+                    staged.project.to_json_pretty().map_err(engine_error)?;
+                projected_json.push('\n');
+                sha256_hex(projected_json.as_bytes())
             } else {
                 before_revision.to_owned()
             };
@@ -5539,7 +5565,7 @@ pub fn vary(
     let project_raw = read_project_json_string(&project_file)?;
     let project = Project::from_json(&project_raw).map_err(engine_error)?;
     let before_revision = sha256_hex(project_raw.as_bytes());
-    let before_scene_hash = project.scene.content_hash_hex().map_err(scene_error)?;
+    let before_scene_hash = validated_scene_hash(&project.scene)?;
     let before_node_count = project.scene.node_count();
     let state = load_template_state(&project_file, &project);
     if !state.present {
@@ -5908,5 +5934,14 @@ mod tests {
         assert!(matches!(outcome, TemplateRollbackOutcome::Skipped(_)));
         assert_eq!(std::fs::read(&project_file).unwrap(), external);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn validated_scene_hash_matches_scene_content_hash() {
+        let scene = Scene::new(64.0, 36.0, Color::BLACK).unwrap();
+        assert_eq!(
+            validated_scene_hash(&scene).unwrap(),
+            scene.content_hash_hex().unwrap()
+        );
     }
 }
