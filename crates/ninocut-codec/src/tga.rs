@@ -108,12 +108,16 @@ fn map_dimension_error(error: CodecError) -> CodecError {
 }
 
 fn parse_tga(bytes: &[u8]) -> Result<TgaHeader, CodecError> {
-    if bytes.len() > MAX_TGA_INPUT_BYTES {
+    parse_tga_with_len(bytes, bytes.len())
+}
+
+fn parse_tga_with_len(bytes: &[u8], total_len: usize) -> Result<TgaHeader, CodecError> {
+    if total_len > MAX_TGA_INPUT_BYTES {
         return Err(CodecError::Unsupported(format!(
             "TGA input exceeds the {MAX_TGA_INPUT_BYTES}-byte limit"
         )));
     }
-    if bytes.len() < TGA_HEADER_SIZE {
+    if total_len < TGA_HEADER_SIZE {
         return Err(CodecError::Decode("truncated TGA header".to_string()));
     }
     let id_length = usize::from(bytes[0]);
@@ -161,7 +165,7 @@ fn parse_tga(bytes: &[u8]) -> Result<TgaHeader, CodecError> {
     let image_id_end = TGA_HEADER_SIZE
         .checked_add(id_length)
         .ok_or_else(|| CodecError::Decode("TGA image ID length overflows".to_string()))?;
-    if image_id_end > bytes.len() {
+    if image_id_end > total_len {
         return Err(CodecError::Decode("truncated TGA image ID".to_string()));
     }
 
@@ -198,7 +202,7 @@ fn parse_tga(bytes: &[u8]) -> Result<TgaHeader, CodecError> {
                 let map_end = image_id_end
                     .checked_add(map_bytes)
                     .ok_or_else(|| CodecError::Decode("TGA color map offset overflows".to_string()))?;
-                if map_end > bytes.len() {
+                if map_end > total_len {
                     return Err(CodecError::Decode("truncated TGA color map".to_string()));
                 }
                 (1usize, entry_size, image_id_end, map_end)
@@ -255,14 +259,13 @@ fn parse_tga(bytes: &[u8]) -> Result<TgaHeader, CodecError> {
                 .ok_or_else(|| CodecError::Decode("TGA pixel data size overflows".to_string()))?,
         )
         .map_err(|_| CodecError::Decode("TGA pixel data size overflows".to_string()))?;
-        let available = bytes
-            .len()
+        let available = total_len
             .checked_sub(pixel_data_offset)
             .ok_or_else(|| CodecError::Decode("TGA pixel data offset exceeds input".to_string()))?;
         if needed > available {
             return Err(CodecError::Decode("truncated TGA pixel data".to_string()));
         }
-    } else if pixel_data_offset > bytes.len() {
+    } else if pixel_data_offset > total_len {
         return Err(CodecError::Decode(
             "truncated TGA pixel data".to_string(),
         ));
@@ -606,7 +609,15 @@ pub fn encode_tga_rle(frame: &Frame) -> Result<Vec<u8>, CodecError> {
 
 /// Probe a TGA stream without allocating its pixels.
 pub(crate) fn probe_tga(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
-    let header = parse_tga(bytes)?;
+    probe_tga_with_len(bytes, bytes.len())
+}
+
+/// Probe TGA metadata from a bounded header prefix plus total file length.
+pub(crate) fn probe_tga_with_len(
+    bytes: &[u8],
+    total_len: usize,
+) -> Result<MediaInfo, CodecError> {
+    let header = parse_tga_with_len(bytes, total_len)?;
     let mut info = MediaInfo::empty(ContainerFormat::Tga);
     info.width = Some(header.width);
     info.height = Some(header.height);

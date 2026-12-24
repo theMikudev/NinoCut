@@ -309,20 +309,64 @@ fn decode_plane_row(
     Ok(())
 }
 
-fn indexed16_sample(plane: &[u8], bits_per_pixel: u8, x: usize) -> u8 {
-    let bit_offset = x * usize::from(bits_per_pixel);
-    let byte_index = bit_offset / 8;
-    let shift = 8 - usize::from(bits_per_pixel) - (bit_offset % 8);
-    let mask = (1u8 << bits_per_pixel) - 1;
-    (plane[byte_index] >> shift) & mask
+fn build_palette16_rgba(palette: &[u8; PCX_HEADER_PALETTE_BYTES]) -> [[u8; 4]; 16] {
+    let mut colors = [[0u8; 4]; 16];
+    for (index, color) in colors.iter_mut().enumerate() {
+        let offset = index * 3;
+        *color = [
+            palette[offset],
+            palette[offset + 1],
+            palette[offset + 2],
+            255,
+        ];
+    }
+    colors
 }
 
-fn palette16_rgb(palette: &[u8; PCX_HEADER_PALETTE_BYTES], index: u8) -> [u8; 3] {
-    let offset = usize::from(index) * 3;
-    if offset + 3 <= palette.len() {
-        [palette[offset], palette[offset + 1], palette[offset + 2]]
-    } else {
-        [0, 0, 0]
+fn decode_indexed16_row(
+    row_planes: &[Vec<u8>],
+    bits_per_pixel: u8,
+    width: usize,
+    palette: &[[u8; 4]; 16],
+    row_rgba: &mut [u8],
+) {
+    match bits_per_pixel {
+        1 => {
+            for x in 0..width {
+                let byte_index = x >> 3;
+                let shift = 7 - (x & 7);
+                let mut index = 0u8;
+                for (plane_number, plane) in row_planes.iter().enumerate() {
+                    index |= ((plane[byte_index] >> shift) & 1) << plane_number;
+                }
+                let offset = x * 4;
+                row_rgba[offset..offset + 4].copy_from_slice(&palette[usize::from(index)]);
+            }
+        }
+        2 => {
+            for x in 0..width {
+                let byte_index = x >> 2;
+                let shift = (3 - (x & 3)) * 2;
+                let mut index = 0u8;
+                for (plane_number, plane) in row_planes.iter().enumerate() {
+                    index |= ((plane[byte_index] >> shift) & 3) << (plane_number * 2);
+                }
+                let offset = x * 4;
+                row_rgba[offset..offset + 4].copy_from_slice(&palette[usize::from(index)]);
+            }
+        }
+        4 => {
+            let Some(plane) = row_planes.first() else {
+                return;
+            };
+            for x in 0..width {
+                let shift: usize = if x & 1 == 0 { 4 } else { 0 };
+                let index = (plane[x >> 1] >> shift) & 0x0F;
+                let offset = x * 4;
+                row_rgba[offset..offset + 4].copy_from_slice(&palette[usize::from(index)]);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -346,11 +390,7 @@ pub fn decode_pcx(bytes: &[u8]) -> Result<Frame, CodecError> {
         .checked_mul(4)
         .ok_or_else(|| CodecError::Unsupported("PCX RGBA output size overflows".to_string()))?;
     let mut rgba = vec![0u8; output_len];
-    let mut indices = if header.layout == PcxLayout::Indexed256 {
-        vec![0u8; pixels]
-    } else {
-        Vec::new()
-    };
+    let palette16 = build_palette16_rgba(&header.palette16);
     let mut row_planes = vec![vec![0u8; header.bytes_per_line]; planes];
     let mut position = PCX_HEADER_BYTES;
     for y in 0..height {
@@ -365,25 +405,20 @@ pub fn decode_pcx(bytes: &[u8]) -> Result<Frame, CodecError> {
         }
         match header.layout {
             PcxLayout::Indexed16 => {
-                for x in 0..width {
-                    let mut index = 0u8;
-                    for (plane_number, plane) in row_planes.iter().enumerate() {
-                        let sample = indexed16_sample(plane, header.bits_per_pixel, x);
-                        index |= sample
-                            << (plane_number * usize::from(header.bits_per_pixel));
-                    }
-                    let rgb = palette16_rgb(&header.palette16, index);
-                    let offset = (y * width + x) * 4;
-                    rgba[offset] = rgb[0];
-                    rgba[offset + 1] = rgb[1];
-                    rgba[offset + 2] = rgb[2];
-                    rgba[offset + 3] = 255;
-                }
+                let row_start = y * width * 4;
+                let row_rgba = &mut rgba[row_start..row_start + width * 4];
+                decode_indexed16_row(
+                    &row_planes,
+                    header.bits_per_pixel,
+                    width,
+                    &palette16,
+                    row_rgba,
+                );
             }
             PcxLayout::Indexed256 => {
                 let row_offset = y * width;
                 for x in 0..width {
-                    indices[row_offset + x] = row_planes[0][x];
+                    rgba[(row_offset + x) * 4] = row_planes[0][x];
                 }
             }
             PcxLayout::Rgb24 => {
@@ -429,13 +464,12 @@ pub fn decode_pcx(bytes: &[u8]) -> Result<Frame, CodecError> {
             )));
         }
         let palette = &remaining[1..PCX_VGA_PALETTE_BYTES];
-        for (pixel_offset, index) in indices.iter().enumerate() {
-            let palette_offset = usize::from(*index) * 3;
-            let offset = pixel_offset * 4;
-            rgba[offset] = palette[palette_offset];
-            rgba[offset + 1] = palette[palette_offset + 1];
-            rgba[offset + 2] = palette[palette_offset + 2];
-            rgba[offset + 3] = 255;
+        for pixel in rgba.chunks_exact_mut(4) {
+            let palette_offset = usize::from(pixel[0]) * 3;
+            pixel[0] = palette[palette_offset];
+            pixel[1] = palette[palette_offset + 1];
+            pixel[2] = palette[palette_offset + 2];
+            pixel[3] = 255;
         }
     } else if position < bytes.len() {
         return Err(decode_error(format!(
@@ -461,8 +495,15 @@ fn push_pcx_bytes(bytes: &mut Vec<u8>, extra: &[u8]) -> Result<(), CodecError> {
     Ok(())
 }
 
+#[inline]
 fn push_pcx_byte(bytes: &mut Vec<u8>, byte: u8) -> Result<(), CodecError> {
-    push_pcx_bytes(bytes, &[byte])
+    if bytes.len() >= MAX_PCX_OUTPUT_BYTES {
+        return Err(CodecError::Unsupported(format!(
+            "PCX output exceeds the {MAX_PCX_OUTPUT_BYTES}-byte limit"
+        )));
+    }
+    bytes.push(byte);
+    Ok(())
 }
 
 fn encode_pcx_scanline(bytes: &mut Vec<u8>, line: &[u8]) -> Result<(), CodecError> {
@@ -555,7 +596,14 @@ pub fn encode_pcx(frame: &Frame) -> Result<Vec<u8>, CodecError> {
     header[65] = 3;
     header[66..68].copy_from_slice(&bytes_per_line_u16.to_le_bytes());
     header[68..70].copy_from_slice(&1u16.to_le_bytes());
-    let mut bytes = Vec::new();
+    let worst_case_output = bytes_per_line
+        .checked_mul(2)
+        .and_then(|line| line.checked_mul(3))
+        .and_then(|rows| rows.checked_mul(height_usize))
+        .and_then(|body| body.checked_add(PCX_HEADER_BYTES))
+        .unwrap_or(usize::MAX)
+        .min(MAX_PCX_OUTPUT_BYTES);
+    let mut bytes = Vec::with_capacity(worst_case_output);
     push_pcx_bytes(&mut bytes, &header)?;
     let mut line = vec![0u8; bytes_per_line];
     for y in 0..height_usize {
@@ -593,4 +641,81 @@ pub(crate) fn probe_pcx(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
         .to_string(),
     );
     Ok(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference_sample(plane: &[u8], bits_per_pixel: u8, x: usize) -> u8 {
+        let bit_offset = x * usize::from(bits_per_pixel);
+        let byte_index = bit_offset / 8;
+        let shift = 8 - usize::from(bits_per_pixel) - (bit_offset % 8);
+        let mask = (1u8 << bits_per_pixel) - 1;
+        (plane[byte_index] >> shift) & mask
+    }
+
+    #[test]
+    fn indexed16_row_matches_reference_bit_extraction() {
+        let mut palette16 = [0u8; PCX_HEADER_PALETTE_BYTES];
+        for (index, byte) in palette16.iter_mut().enumerate() {
+            *byte = (index * 5 + 3) as u8;
+        }
+        let palette_rgba = build_palette16_rgba(&palette16);
+        let width = 19usize;
+        for (bits_per_pixel, planes) in
+            [(1u8, 1usize), (1, 2), (1, 3), (1, 4), (2, 1), (2, 2), (4, 1)]
+        {
+            let required = (width * usize::from(bits_per_pixel) + 7) / 8;
+            let bytes_per_line = required + 1;
+            let row_planes: Vec<Vec<u8>> = (0..planes)
+                .map(|plane| {
+                    (0..bytes_per_line)
+                        .map(|byte| {
+                            (byte * 37 + plane * 71 + usize::from(bits_per_pixel) * 13) as u8
+                        })
+                        .collect()
+                })
+                .collect();
+            let mut actual = vec![0u8; width * 4];
+            decode_indexed16_row(
+                &row_planes,
+                bits_per_pixel,
+                width,
+                &palette_rgba,
+                &mut actual,
+            );
+            for x in 0..width {
+                let mut index = 0u8;
+                for (plane_number, plane) in row_planes.iter().enumerate() {
+                    let sample = reference_sample(plane, bits_per_pixel, x);
+                    index |= sample << (plane_number * usize::from(bits_per_pixel));
+                }
+                let offset = x * 4;
+                assert_eq!(
+                    &actual[offset..offset + 4],
+                    &palette_rgba[usize::from(index)][..],
+                    "bpp {bits_per_pixel} planes {planes} x {x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn encoder_pre_reserve_preserves_deterministic_output() {
+        let mut rgba = Vec::new();
+        for y in 0..2u32 {
+            for x in 0..3u32 {
+                rgba.extend_from_slice(&[(x * 80) as u8, (y * 120 + 40) as u8, 200, 255]);
+            }
+        }
+        let frame = Frame::new(3, 2, rgba).expect("valid frame");
+        let first = encode_pcx(&frame).expect("encode PCX");
+        let second = encode_pcx(&frame).expect("encode PCX again");
+        assert_eq!(first, second);
+        assert!(first.len() <= MAX_PCX_OUTPUT_BYTES);
+        assert_eq!(first[0], PCX_MANUFACTURER);
+        let decoded = decode_pcx(&first).expect("decode PCX");
+        assert_eq!(decoded.rgba(), frame.rgba());
+    }
 }
