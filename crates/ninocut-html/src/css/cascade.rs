@@ -590,7 +590,22 @@ fn compute_with_root(
         for item in &matched {
             let declaration = item.declaration;
             let mut errors = Vec::new();
-            let components = crate::css::syntax::components(&declaration.value);
+            let components = match crate::css::syntax::components(&declaration.value) {
+                Ok(components) => components,
+                Err(error) => {
+                    diagnostics.push(
+                        Diagnostic::new(
+                            Severity::Warning,
+                            DiagnosticCode::MalformedCss,
+                            error.to_string(),
+                        )
+                        .with_location(declaration.location)
+                        .with_selector(item.selector.unwrap_or("inline style"))
+                        .with_element(element_path.clone()),
+                    );
+                    continue;
+                }
+            };
             let components =
                 values::substitute_variables(&components, &custom_properties, 0, &mut errors);
             if declaration.property == "font-size" {
@@ -646,7 +661,22 @@ fn compute_with_root(
                 continue;
             }
             let mut errors = Vec::new();
-            let components = crate::css::syntax::components(&declaration.value);
+            let components = match crate::css::syntax::components(&declaration.value) {
+                Ok(components) => components,
+                Err(error) => {
+                    diagnostics.push(
+                        Diagnostic::new(
+                            Severity::Warning,
+                            DiagnosticCode::MalformedCss,
+                            error.to_string(),
+                        )
+                        .with_location(declaration.location)
+                        .with_selector(item.selector.unwrap_or("inline style"))
+                        .with_element(element_path.clone()),
+                    );
+                    continue;
+                }
+            };
             let components =
                 values::substitute_variables(&components, &custom_properties, 0, &mut errors);
             let context = ResolveContext {
@@ -668,7 +698,22 @@ fn compute_with_root(
         for item in &matched {
             let declaration = item.declaration;
             let mut errors = Vec::new();
-            let components = crate::css::syntax::components(&declaration.value);
+            let components = match crate::css::syntax::components(&declaration.value) {
+                Ok(components) => components,
+                Err(error) => {
+                    diagnostics.push(
+                        Diagnostic::new(
+                            Severity::Warning,
+                            DiagnosticCode::MalformedCss,
+                            error.to_string(),
+                        )
+                        .with_location(declaration.location)
+                        .with_selector(item.selector.unwrap_or("inline style"))
+                        .with_element(element_path.clone()),
+                    );
+                    continue;
+                }
+            };
             let components =
                 values::substitute_variables(&components, &custom_properties, 0, &mut errors);
             for message in errors {

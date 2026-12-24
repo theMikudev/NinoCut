@@ -571,7 +571,10 @@ fn parts_to_components(parts: &[SelectorPart]) -> Vec<Component> {
 /// Invalid selectors are dropped individually and reported as error strings;
 /// an empty result means the whole rule is invalid.
 pub(crate) fn parse_selector_list(text: &str) -> (Vec<Selector>, Vec<String>) {
-    let parsed = components(text);
+    let parsed = match components(text) {
+        Ok(parsed) => parsed,
+        Err(error) => return (Vec::new(), vec![error.to_string()]),
+    };
     let groups = split_commas(&parsed);
     let mut selectors = Vec::new();
     let mut errors = Vec::new();

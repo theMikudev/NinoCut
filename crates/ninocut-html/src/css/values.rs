@@ -437,7 +437,8 @@ pub fn parse_declared_value(
     value: &str,
     context: ValueContext,
 ) -> Result<PropertyValue, ValueError> {
-    let components = super::syntax::components(value);
+    let components = super::syntax::components(value)
+        .map_err(|error| ValueError::invalid(property, error.to_string()))?;
     parse_property(
         property,
         &components,
@@ -3315,13 +3316,17 @@ pub(crate) fn substitute_variables(
                     continue;
                 }
                 if let Some(value) = custom_properties.get(property_name) {
-                    let parsed = super::syntax::components(value);
-                    out.extend(substitute_variables(
-                        &parsed,
-                        custom_properties,
-                        depth + 1,
-                        errors,
-                    ));
+                    match super::syntax::components(value) {
+                        Ok(parsed) => {
+                            out.extend(substitute_variables(
+                                &parsed,
+                                custom_properties,
+                                depth + 1,
+                                errors,
+                            ));
+                        }
+                        Err(error) => errors.push(error.to_string()),
+                    }
                 } else if groups.len() > 1 {
                     let fallback: Vec<Component> = groups
                         .iter()

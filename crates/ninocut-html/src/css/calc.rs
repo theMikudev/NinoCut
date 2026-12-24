@@ -15,6 +15,9 @@ use super::syntax::{BlockKind, Component};
 /// Maximum nested `calc()` / parenthesis depth accepted while evaluating.
 pub(crate) const MAX_CALC_NESTING: usize = 64;
 
+/// Maximum leading unary sign operators accepted on one calc factor.
+pub(crate) const MAX_CALC_UNARY_DEPTH: usize = 64;
+
 /// Context used to resolve font- and viewport-relative units in `calc()`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CalcContext {
@@ -178,6 +181,7 @@ fn evaluate_list(
         context,
         property,
         depth,
+        unary_depth: 0,
     };
     parser.skip_whitespace();
     if parser.peek().is_none() {
@@ -200,6 +204,7 @@ struct Parser<'a> {
     context: CalcContext,
     property: &'a str,
     depth: usize,
+    unary_depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -270,18 +275,30 @@ impl<'a> Parser<'a> {
 
     fn parse_factor(&mut self) -> Result<CalcValue, ValueError> {
         self.skip_whitespace();
-        match self.peek() {
-            Some(Component::Delim('+')) => {
-                self.position += 1;
-                self.parse_factor()
+        let sign = match self.peek() {
+            Some(Component::Delim('+')) => Some('+'),
+            Some(Component::Delim('-')) => Some('-'),
+            _ => None,
+        };
+        if let Some(sign) = sign {
+            if self.unary_depth >= MAX_CALC_UNARY_DEPTH {
+                return Err(invalid(
+                    self.property,
+                    format!("unary nesting exceeds {MAX_CALC_UNARY_DEPTH} levels"),
+                ));
             }
-            Some(Component::Delim('-')) => {
-                self.position += 1;
-                let value = self.parse_factor()?;
+            self.position += 1;
+            self.unary_depth += 1;
+            let value = self.parse_factor();
+            self.unary_depth -= 1;
+            let value = value?;
+            return if sign == '-' {
                 negate(value, self.property)
-            }
-            _ => self.parse_primary(),
+            } else {
+                Ok(value)
+            };
         }
+        self.parse_primary()
     }
 
     fn parse_primary(&mut self) -> Result<CalcValue, ValueError> {
@@ -491,7 +508,7 @@ fn negate(value: CalcValue, property: &str) -> Result<CalcValue, ValueError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        evaluate, is_calc, CalcContext, CalcValue, MAX_CALC_NESTING,
+        evaluate, is_calc, CalcContext, CalcValue, MAX_CALC_NESTING, MAX_CALC_UNARY_DEPTH,
     };
     use super::super::syntax::{components, trim};
     use crate::error::ValueErrorKind;
@@ -507,7 +524,7 @@ mod tests {
     }
 
     fn eval(expression: &str) -> Result<CalcValue, crate::error::ValueError> {
-        let parsed = components(expression);
+        let parsed = components(expression).expect("parse calc components");
         let trimmed = trim(&parsed);
         assert_eq!(trimmed.len(), 1, "expected one component for {expression}");
         assert!(is_calc(&trimmed[0]), "expected calc() for {expression}");
@@ -706,5 +723,34 @@ mod tests {
         let error = eval(&expression).expect_err("too deeply nested");
         assert_eq!(error.kind, ValueErrorKind::Invalid);
         assert!(error.message.contains("nesting exceeds"), "{error}");
+    }
+
+    #[test]
+    fn rejects_excessive_parenthesis_nesting_without_panicking() {
+        let mut expression = "1px".to_owned();
+        for _ in 0..=MAX_CALC_NESTING {
+            expression = format!("({expression})");
+        }
+        let expression = format!("calc({expression})");
+        let error = eval(&expression).expect_err("too deeply nested parentheses");
+        assert_eq!(error.kind, ValueErrorKind::Invalid);
+        assert!(error.message.contains("nesting exceeds"), "{error}");
+    }
+
+    #[test]
+    fn rejects_excessive_unary_nesting_without_panicking() {
+        let expression = format!(
+            "calc({}1px)",
+            "-".repeat(MAX_CALC_UNARY_DEPTH + 4)
+        );
+        let error = eval(&expression).expect_err("too deeply nested unary signs");
+        assert_eq!(error.kind, ValueErrorKind::Invalid);
+        assert!(error.message.contains("nesting exceeds"), "{error}");
+        // Within the budget the sign chain still evaluates.
+        let expression = format!(
+            "calc({}10px)",
+            "-".repeat(MAX_CALC_UNARY_DEPTH)
+        );
+        assert_px(&expression, 10.0);
     }
 }

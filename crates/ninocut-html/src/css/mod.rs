@@ -239,7 +239,21 @@ fn parse_declarations(
                         continue;
                     }
                 };
-                let (value_components, important) = strip_important(components(&value));
+                let value_components = match components(&value) {
+                    Ok(components) => components,
+                    Err(error) => {
+                        diagnostics.push(diagnostic(
+                            Severity::Warning,
+                            DiagnosticCode::MalformedCss,
+                            format!("declaration \"{name_lower}\": {error}"),
+                            source,
+                            selector,
+                            declaration_location,
+                        ));
+                        continue;
+                    }
+                };
+                let (value_components, important) = strip_important(value_components);
                 if trim(&value_components).is_empty() {
                     diagnostics.push(diagnostic(
                         Severity::Warning,
@@ -392,7 +406,24 @@ fn parse_keyframes_block(
                 break;
             }
         };
-        let Some(offsets) = parse_keyframe_offsets(&components(&prelude), name, diagnostics, sheet, selector_location) else {
+        let offsets = match components(&prelude) {
+            Ok(prelude_components) => {
+                parse_keyframe_offsets(&prelude_components, name, diagnostics, sheet, selector_location)
+            }
+            Err(error) => {
+                diagnostics.push(
+                    Diagnostic::new(
+                        Severity::Warning,
+                        DiagnosticCode::MalformedCss,
+                        format!("@keyframes {name}: {error}"),
+                    )
+                    .with_stylesheet(sheet)
+                    .with_location(selector_location),
+                );
+                None
+            }
+        };
+        let Some(offsets) = offsets else {
             if matches!(next, Token::CurlyBracketBlock) {
                 let _ = parser.parse_nested_block(|inner| {
                     while inner.next_including_whitespace_and_comments().is_ok() {}
@@ -428,7 +459,22 @@ fn parse_keyframes_block(
         let mut easing = None;
         for declaration in parsed.declarations {
             if declaration.property == "animation-timing-function" {
-                let parser_input = components(&declaration.value);
+                let parser_input = match components(&declaration.value) {
+                    Ok(components) => components,
+                    Err(error) => {
+                        diagnostics.push(
+                            Diagnostic::new(
+                                Severity::Warning,
+                                DiagnosticCode::MalformedCss,
+                                format!("animation-timing-function: {error}"),
+                            )
+                            .with_stylesheet(sheet)
+                            .with_selector(name)
+                            .with_location(declaration.location),
+                        );
+                        continue;
+                    }
+                };
                 match values::parse_property(
                     PropertyId::AnimationTimingFunction,
                     &parser_input,
@@ -548,7 +594,28 @@ pub(crate) fn parse_stylesheet(
                     }
                 };
                 if name.eq_ignore_ascii_case("keyframes") {
-                    let prelude_components = components(&prelude);
+                    let prelude_components = match components(&prelude) {
+                        Ok(components) => components,
+                        Err(error) => {
+                            diagnostics.push(
+                                Diagnostic::new(
+                                    Severity::Warning,
+                                    DiagnosticCode::MalformedCss,
+                                    format!("@keyframes name: {error}"),
+                                )
+                                .with_stylesheet(sheet_index)
+                                .with_location(rule_location),
+                            );
+                            if matches!(next, Token::CurlyBracketBlock) {
+                                let _ = parser.parse_nested_block(|inner| {
+                                    while inner.next_including_whitespace_and_comments().is_ok() {}
+                                    Ok::<_, ParseError<()>>(())
+                                });
+                            }
+                            rule_index = rule_index.saturating_add(1);
+                            continue;
+                        }
+                    };
                     let animation_name = trim(&prelude_components);
                     let animation_name = match animation_name {
                         [syntax::Component::Ident(value)] => value.clone(),
@@ -763,7 +830,7 @@ pub(crate) fn describe_value_error(error: &crate::error::ValueError) -> (&str, D
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_inline_style, parse_stylesheet};
+    use super::{parse_inline_style, parse_stylesheet, syntax};
     use crate::diagnostics::Diagnostics;
 
     #[test]
@@ -797,5 +864,42 @@ mod tests {
         let sheet = parse_stylesheet(".a { color: red; broken } }} .b { width: 10px", 0, &mut diagnostics);
         assert!(!diagnostics.is_empty());
         assert_eq!(sheet.rules.len(), 2);
+    }
+
+    #[test]
+    fn deeply_nested_css_reports_diagnostics_without_crashing() {
+        use crate::diagnostics::DiagnosticCode;
+        let depth = syntax::MAX_COMPONENT_NESTING + 8;
+        let deep_value = format!("{}1px{}", "(".repeat(depth), ")".repeat(depth));
+        let mut diagnostics = Diagnostics::default();
+        let sheet = parse_stylesheet(
+            &format!(".a {{ width: {deep_value}; color: red }}"),
+            0,
+            &mut diagnostics,
+        );
+        assert!(!diagnostics.is_empty());
+        assert!(diagnostics
+            .as_slice()
+            .iter()
+            .any(|entry| entry.code == DiagnosticCode::MalformedCss));
+        assert_eq!(sheet.rules.len(), 1);
+        assert!(sheet.rules[0]
+            .declarations
+            .iter()
+            .any(|declaration| declaration.property == "color"));
+
+        let mut inline_diagnostics = Diagnostics::default();
+        let parsed = parse_inline_style(
+            &format!("width: {deep_value}; opacity: 0.5"),
+            "body",
+            &mut inline_diagnostics,
+        );
+        assert!(!inline_diagnostics.is_empty());
+        assert!(inline_diagnostics
+            .as_slice()
+            .iter()
+            .any(|entry| entry.code == DiagnosticCode::MalformedCss));
+        assert_eq!(parsed.declarations.len(), 1);
+        assert_eq!(parsed.declarations[0].property, "opacity");
     }
 }

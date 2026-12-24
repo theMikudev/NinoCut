@@ -41,13 +41,41 @@ pub(crate) enum BlockKind {
     CurlyBracket,
 }
 
-/// Parse a CSS value or selector into components.
-pub(crate) fn components(input: &str) -> Vec<Component> {
-    let mut parser = Parser::new(input);
-    parse_component_list(&mut parser)
+/// Maximum nested CSS functions/blocks accepted while building the component
+/// tree. The budget sits above the calc nesting limit so calc() diagnostics
+/// stay tied to calc evaluation while parser recursion stays bounded.
+pub(crate) const MAX_COMPONENT_NESTING: usize = 96;
+
+/// Typed failure while parsing a CSS component list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ComponentError {
+    /// A function or block exceeded MAX_COMPONENT_NESTING.
+    NestingTooDeep,
 }
 
-fn parse_component_list(parser: &mut Parser<'_>) -> Vec<Component> {
+impl std::fmt::Display for ComponentError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NestingTooDeep => write!(
+                formatter,
+                "CSS nesting exceeds {MAX_COMPONENT_NESTING} levels"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ComponentError {}
+
+/// Parse a CSS value or selector into components with a bounded nesting depth.
+pub(crate) fn components(input: &str) -> Result<Vec<Component>, ComponentError> {
+    let mut parser = Parser::new(input);
+    parse_component_list(&mut parser, 0)
+}
+
+fn parse_component_list(
+    parser: &mut Parser<'_>,
+    depth: usize,
+) -> Result<Vec<Component>, ComponentError> {
     let mut out = Vec::new();
     loop {
         let token = match parser.next_including_whitespace_and_comments() {
@@ -81,30 +109,22 @@ fn parse_component_list(parser: &mut Parser<'_>) -> Vec<Component> {
             Token::CDO | Token::CDC => Component::Invalid,
             Token::Function(name) => {
                 let name = name.to_string();
-                match parser.parse_nested_block(|inner| {
-                    Ok::<_, ParseError<()>>(parse_component_list(inner))
-                }) {
-                    Ok(inner) => Component::Function(name, inner),
-                    Err(_) => Component::Invalid,
+                match parse_nested_list(parser, depth)? {
+                    Some(inner) => Component::Function(name, inner),
+                    None => Component::Invalid,
                 }
             }
-            Token::ParenthesisBlock => match parser.parse_nested_block(|inner| {
-                Ok::<_, ParseError<()>>(parse_component_list(inner))
-            }) {
-                Ok(inner) => Component::Block(BlockKind::Parenthesis, inner),
-                Err(_) => Component::Invalid,
+            Token::ParenthesisBlock => match parse_nested_list(parser, depth)? {
+                Some(inner) => Component::Block(BlockKind::Parenthesis, inner),
+                None => Component::Invalid,
             },
-            Token::SquareBracketBlock => match parser.parse_nested_block(|inner| {
-                Ok::<_, ParseError<()>>(parse_component_list(inner))
-            }) {
-                Ok(inner) => Component::Block(BlockKind::SquareBracket, inner),
-                Err(_) => Component::Invalid,
+            Token::SquareBracketBlock => match parse_nested_list(parser, depth)? {
+                Some(inner) => Component::Block(BlockKind::SquareBracket, inner),
+                None => Component::Invalid,
             },
-            Token::CurlyBracketBlock => match parser.parse_nested_block(|inner| {
-                Ok::<_, ParseError<()>>(parse_component_list(inner))
-            }) {
-                Ok(inner) => Component::Block(BlockKind::CurlyBracket, inner),
-                Err(_) => Component::Invalid,
+            Token::CurlyBracketBlock => match parse_nested_list(parser, depth)? {
+                Some(inner) => Component::Block(BlockKind::CurlyBracket, inner),
+                None => Component::Invalid,
             },
             Token::CloseParenthesis
             | Token::CloseSquareBracket
@@ -112,7 +132,28 @@ fn parse_component_list(parser: &mut Parser<'_>) -> Vec<Component> {
         };
         out.push(component);
     }
-    out
+    Ok(out)
+}
+
+fn parse_nested_list(
+    parser: &mut Parser<'_>,
+    depth: usize,
+) -> Result<Option<Vec<Component>>, ComponentError> {
+    if depth >= MAX_COMPONENT_NESTING {
+        return Err(ComponentError::NestingTooDeep);
+    }
+    let mut inner_result = None;
+    let parsed = parser.parse_nested_block(|inner| {
+        inner_result = Some(parse_component_list(inner, depth + 1));
+        Ok::<_, ParseError<()>>(())
+    });
+    match parsed {
+        Ok(()) => match inner_result {
+            Some(result) => result.map(Some),
+            None => Ok(None),
+        },
+        Err(_) => Ok(None),
+    }
 }
 
 /// Remove comments and collapse whitespace runs.
@@ -335,11 +376,14 @@ pub(crate) fn is_ident(component: &Component, expected: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{components, serialize, split_commas, strip_important};
+    use super::{
+        components, serialize, split_commas, strip_important, ComponentError,
+        MAX_COMPONENT_NESTING,
+    };
 
     #[test]
     fn round_trips_components() {
-        let parsed = components("rgb(10, 20, 30) 12px \"text\" #fff");
+        let parsed = components("rgb(10, 20, 30) 12px \"text\" #fff").unwrap();
         let text = serialize(&parsed);
         assert!(text.contains("rgb(10, 20, 30)"), "{text}");
         assert!(text.contains("12px"));
@@ -348,14 +392,40 @@ mod tests {
 
     #[test]
     fn detects_important() {
-        let (without, important) = strip_important(components("red !important"));
+        let (without, important) = strip_important(components("red !important").unwrap());
         assert!(important);
         assert_eq!(serialize(&without), "red");
     }
 
     #[test]
     fn splits_comma_lists() {
-        let groups = split_commas(&components("a, b(1,2), c"));
+        let groups = split_commas(&components("a, b(1,2), c").unwrap());
         assert_eq!(groups.len(), 3);
+    }
+
+    #[test]
+    fn accepts_nested_blocks_within_budget() {
+        let depth = 32;
+        let nested = format!("{}1px{}", "(".repeat(depth), ")".repeat(depth));
+        let parsed = components(&nested).expect("within nesting budget");
+        assert_eq!(parsed.len(), 1);
+        assert!(serialize(&parsed).contains("1px"));
+    }
+
+    #[test]
+    fn rejects_excessive_component_nesting_without_panicking() {
+        let depth = MAX_COMPONENT_NESTING + 4;
+        for (open, close) in [("(", ")"), ("[", "]")] {
+            let nested = format!("{}1px{}", open.repeat(depth), close.repeat(depth));
+            let error = components(&nested).expect_err("nesting limit");
+            assert_eq!(error, ComponentError::NestingTooDeep);
+            assert!(error.to_string().contains("nesting exceeds"), "{error}");
+        }
+        // Deeply nested curly-brace CSS blocks are rejected on the same budget.
+        let blocks = format!("{}red{}", "{".repeat(depth), "}".repeat(depth));
+        assert_eq!(
+            components(&blocks).expect_err("curly nesting limit"),
+            ComponentError::NestingTooDeep
+        );
     }
 }
