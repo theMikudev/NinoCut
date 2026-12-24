@@ -1556,8 +1556,19 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   compression/video_bits_per_pixel; CLI convert/probe/frames/capabilities,
   `.ras`/`.sun` engine asset kind `image_sunraster`, docs/skills/tests; limits
   no 4-bit/multi-image/RLE-indexed-32-bit encode, maptype 2/truecolor maps
-  unsupported, 32-bit pad not alpha), **SGI RGB** (`.sgi`/`.rgb`/`.bw`,
-  verbatim/RLE 8-bit channels planned),
+  unsupported, 32-bit pad not alpha), **SGI RGB implemented** (branch CI
+  51474856492; `.sgi`/`.rgb`/`.bw`/`.rgba`, pure-Rust no deps, 512-byte BE
+  header magic 0x01DA, storage 0 verbatim planar + storage 1 RLE with
+  ysize*zsize STARTTAB/LENGTHTAB absolute offsets, bpc 1 only, dimension
+  1/2/3 valid for zsize 1..=4, colormap 0 only, bottom-to-top rows no padding,
+  channels 1 opaque grayscale/2 grayscale+alpha/3 opaque RGB/4 straight RGBA;
+  strict verbatim exact size and RLE offset/table/packet 0-terminator
+  literal/run exact-width validation no overrun/trailing; bounds 16,384 side/
+  64M pixels/256 MiB; deterministic verbatim 24-bit RGB planar bottom-to-top
+  encoder drops alpha opaque; probe `sgi` dims/bits/channels/color_type/
+  compression; CLI convert/probe/frames/capabilities, `.sgi`/`.rgb`/`.bw`/
+  `.rgba` engine asset kind `image_sgi`, docs/skills/tests; limits no 16-bit/
+  colormap/grayscale-alpha-RLE encode/animation),
   PICT/WMF/EMF, DPX/Cineon, and PCX-adjacent legacy image formats;
   **CUR cursors and XBM/XPM implemented** (branch CI 50832345494; CUR ICO
   type 2 decode with validated in-bounds hotspots + deterministic single-entry

@@ -9,6 +9,16 @@ may contain breaking changes.
 
 ### Added
 
+- **SGI RGB image codec (M35, branch CI 51474856492):** pure-Rust bounded
+  `.sgi`/`.rgb`/`.bw`/`.rgba` decode for 512-byte BE header magic `0x01DA`,
+  verbatim planar and RLE STARTTAB/LENGTHTAB rows, 8-bit bpc, 1–4 channels
+  (opaque grayscale, grayscale+alpha, opaque RGB, straight RGBA), bottom-to-top
+  no-padding rows, strict header/table/offset/packet validation and typed
+  errors; deterministic verbatim 24-bit RGB planar encode (alpha dropped).
+  Wired through probe/convert/frames/capabilities, engine asset `image_sgi`,
+  docs/skills/tests. Limits: 8-bit only, no colormap modes/animation, encode
+  RGB verbatim only.
+
 - **Sun Raster image codec (M35, branch CI 51464040170):** pure-Rust `.ras`/
   `.sun` decode for RT_OLD/RT_STANDARD BGR and RT_FORMAT_RGB raw formats,
   RT_BYTE_ENCODED RLE, depth 1/8/24/32 with none or equal-RGB colormap planes,
