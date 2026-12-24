@@ -773,6 +773,31 @@ pivot:
   `html.box_shadow_inset` parity; materialized nodes drop outer/inset
   box-shadow with `html_materialized_box_shadow_unsupported` (render the HTML
   node statically). See the `html-scenes` skill.
+  CSS background placement v1 supports non-inherited `background-position`
+  (initial `0% 0%`; keywords, lengths, percentages, `calc()`, 1/2-value and
+  3/4-value edge-offset forms), `background-size` (initial `auto auto`;
+  `auto`/`cover`/`contain` or one/two non-negative lengths/percentages/
+  `calc()`/`auto`), and `background-repeat` (initial `repeat`; `repeat`,
+  `repeat-x`, `repeat-y`, `no-repeat`). The `background` shorthand accepts
+  position and optional `/ size` and repeat tokens alongside the single
+  gradient image and final color layer and resets unspecified placement
+  longhands. Gradients use the positioning area (padding box) as intrinsic
+  size, so `cover`/`contain` resolve to the positioning area and one explicit
+  dimension with `auto` preserves its aspect ratio; percentages in position
+  follow `(positioning_area - image_size) * percent + px`, edge offsets resolve
+  percentages against the positioning area. Tiles are clipped to the border
+  box (including border-radius) and capped at 256 per element in deterministic
+  row-major order with `html_background_repeat_capped` when exceeded;
+  `space`/`round`/two-value repeat and `background-origin`/`background-clip`
+  longhands remain unsupported (`html_unsupported_value`/
+  `html_unsupported_property`). Default placement on zero-padding/border boxes
+  keeps the existing full-area gradient fast path pixel-identical. Placement
+  applies to appended rendering, forced states, and semantic export (which
+  emits position/size/repeat plus `background-origin:padding-box`,
+  `background-clip:border-box`, and approximate `html.background_placement`
+  parity; materialized nodes still drop gradients with
+  `html_materialized_background_image_unsupported`). See the `html-scenes`
+  skill.
   CSS `calc()` v1 is supported with case-insensitive `calc()`, nested
   `calc()`/parentheses, unary `+`/`-`, binary `+`, `-`, `*`, `/`
   (standard precedence; binary `+`/`-` require whitespace around them),
@@ -787,8 +812,9 @@ pivot:
   number), border-radius longhands/shorthand, `gap`/`row-gap`/`column-gap`,
   `flex-basis` and the basis part of `flex`, `translate()`/`translateX()`/
   `translateY()` lengths, border-width longhands/shorthands (absolute units),
-  `grid-template-columns`/`grid-template-rows` track sizes, and `font`
-  shorthand size/line-height. `var()` substitutes before value parsing, so
+  `grid-template-columns`/`grid-template-rows` track sizes,
+  `background-position`/`background-size`, and `font` shorthand
+  size/line-height. `var()` substitutes before value parsing, so
   cascade variables and fallbacks work inside `calc()`. Non-negative
   constraints reject definitely negative calc values and clamp mixed values at
   used-value time where layout already clamps; unsupported functions/units,
@@ -3000,7 +3026,7 @@ removes incomplete output created by the failed render. Render warning codes:
 | `partial_render_fallback` | `render_dirty` could not use region rendering (invalid/non-finite dirty rect, mismatched previous frame, unsupported region, or active motion blur which requires full-frame temporal accumulation) and rendered the full frame instead. |
 | `gpu_3d_unavailable`, `gpu_3d_fallback`, `3d_render_error`, `3d_camera_error` | 3D GPU renderer unavailable/failed (CPU 3D used); 3D render failed or no usable camera; node not painted. |
 | `invalid_index`, `degenerate_triangle`, `missing_uv_set`, `missing_normal_uv_set`, `missing_skin_attributes`, `incomplete_primitive_data`, `unsupported_primitive_mode`, `texture_unavailable`, `texture_decode_failed`, `invalid_material_value`, `unsupported_texture_uv_set`, `invalid_light`, `light_budget_exceeded` | 3D renderer diagnostics forwarded from CPU/GPU 3D: invalid indices, degenerate triangles, missing UV/skin attributes, incomplete primitives, skipped primitive modes, missing/undecodable textures, invalid material/light values, texture maps using a non-base UV set sampled with the base UV set, light budget exceeded. |
-| `html_compile_error`, `html_empty_box`, `html_clip_approximated`, `html_overflow`, `html_blur_clamped`, `html_text_shadow_error`, `html_text_error`, `html_border`, `html_box_shadow_inset` | HTML/CSS subset warnings: compile failure, non-positive box, rotated overflow clipping approximation, overflow clipping to node box, clamped text/box shadow blur, text-shadow/text rasterization failure, `html_border` only for border approximations (dashed/dotted side exceeding 256 segments scales its period; dashed/dotted or differing per-side borders with `border-radius > 0` are clipped to the rounded outer rect; uniform solid rounded borders and zero-radius per-side/pattern borders are exact), `html_box_shadow_inset` only for inset box-shadow rounded-corner approximation (uniform circular radius derived from the top-left border-radius; elliptical/non-uniform corners and exact inner corner curves are not modeled). |
+| `html_compile_error`, `html_empty_box`, `html_clip_approximated`, `html_overflow`, `html_blur_clamped`, `html_text_shadow_error`, `html_text_error`, `html_border`, `html_box_shadow_inset`, `html_background_repeat_capped` | HTML/CSS subset warnings: compile failure, non-positive box, rotated overflow clipping approximation, overflow clipping to node box, clamped text/box shadow blur, text-shadow/text rasterization failure, `html_border` only for border approximations (dashed/dotted side exceeding 256 segments scales its period; dashed/dotted or differing per-side borders with `border-radius > 0` are clipped to the rounded outer rect; uniform solid rounded borders and zero-radius per-side/pattern borders are exact), `html_box_shadow_inset` only for inset box-shadow rounded-corner approximation (uniform circular radius derived from the top-left border-radius; elliptical/non-uniform corners and exact inner corner curves are not modeled), `html_background_repeat_capped` when repeated gradient tiles exceed 256 per element (only the first 256 deterministic row-major tiles are painted). |
 | `html_unsupported_property`, `html_unsupported_value`, `html_unsupported_at_rule`, `html_unsupported_element`, `html_invalid_selector`, `html_invalid_declaration`, `html_invalid_value`, `html_undefined_custom_property`, `html_malformed_css`, `html_malformed_html`, `html_duplicate_id`, `html_sanitized_id`, `html_grid_placement_fallback`, `html_layout_fallback` | HTML/CSS parser/layout diagnostics prefixed `html_` (message includes selector/source position where available). |
 | `html_materialized_text_shadow_unsupported`, `html_materialized_background_image_unsupported`, `html_materialized_box_shadow_unsupported`, `html_materialized_border_unsupported` | Materialized HTML scene nodes cannot paint these properties (including outer and inset box-shadow); rounded per-side or dashed/dotted borders are skipped in materialization (uniform solid borders including uniform radius become a native stroke rect, zero-radius per-side/pattern borders become `border-<n>` fill rects). |
 | `timeline_clip_without_asset`, `timeline_missing_asset`, `timeline_video_decode`, `timeline_invalid_clip_id` | Timeline clip skipped: no asset reference, asset missing from map, video decode failed, or clip id not usable as overlay node id. |

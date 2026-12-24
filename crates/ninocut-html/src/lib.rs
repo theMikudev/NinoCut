@@ -52,13 +52,16 @@
 //!   `column-gap`, `flex-basis` and the basis part of `flex`, `translate()`/
 //!   `translateX()`/`translateY()` length arguments, border width longhands/
 //!   shorthands (absolute units only), `grid-template-columns`/
-//!   `grid-template-rows` track sizes, and `font` shorthand size/line-height.
+//!   `grid-template-rows` track sizes, `background-position`,
+//!   `background-size`, and `font` shorthand size/line-height.
 //!   `var()` substitutes before value parsing, so cascade variables and
 //!   fallbacks work inside `calc()`. Unsupported functions/units, malformed
 //!   expressions, division by zero, and non-finite/overflowing results emit
 //!   `invalid_value`/`unsupported_value` diagnostics (with selector/source
 //!   location) and fall back to the previous declaration or initial value.
-//! * Painting data: colors, linear/radial gradients, box/text shadows,
+//! * Painting data: colors, linear/radial gradients with non-inherited
+//!   `background-position`/`background-size`/`background-repeat` (padding-box
+//!   origin, border-box clip, single-keyword repeat subset), box/text shadows,
 //!   transforms, border radius, opacity, overflow, background color.
 //! * Animation: transition longhands and shorthand, animation longhands and
 //!   shorthand, and \`@keyframes\` with offsets and per-frame easing.
@@ -68,9 +71,12 @@
 //! * \`@media\`, \`@import\`, \`@supports\`, \`@font-face\` and other at-rules are
 //!   reported as \`unsupported_at_rule\` and skipped.
 //! * \`url()\` images, multiple background image layers (the \`background\`
-//!   shorthand supports one linear/radial gradient layer plus a final
-//!   background-color fallback layer), tables, floats, \`position: sticky\`,
-//!   pseudo-elements, and \`:not\`/\`:is\`/\`:has\` are unsupported and diagnosed.
+//!   shorthand supports one gradient layer with optional position/size/repeat
+//!   plus a final background-color fallback layer), \`background-repeat:
+//!   space\`/\`round\` and two-value repeat, \`background-origin\`/\`background-clip\`
+//!   longhands (origin is always padding-box and clip border-box), tables,
+//!   floats, \`position: sticky\`, pseudo-elements, and \`:not\`/\`:is\`/\`:has\`
+//!   are unsupported and diagnosed.
 //!   Outside \`calc()\`, plain \`vw\`/\`vh\` remain unsupported, as do
 //!   \`min()\`/\`max()\`/\`clamp()\`, trigonometry, \`env()\`, \`attr()\`,
 //!   other units (\`ch\`, \`ex\`, \`vmin\`, \`vmax\`, \`cm\`, \`mm\`, \`in\`,
@@ -408,7 +414,9 @@ pub use layout::{
 pub use state::{ForcedStates, InteractionState, ResolvedStates, StateSet};
 pub use style::{
     AlignContent, AlignItems, AlignSelf, AnimationDirection, AnimationFillMode, AnimationSpec,
-    BackgroundImage, BorderStyle, BoxShadow, BoxSizing, ComputedStyle, Corners, Dimension, Display,
+    BackgroundEdge, BackgroundImage, BackgroundPosition, BackgroundPositionComponent,
+    BackgroundRepeat, BackgroundSize, BorderStyle, BoxShadow, BoxSizing, ComputedStyle, Corners,
+    Dimension, Display,
     Easing, Edges, FlexDirection, FlexWrap, FontStyle, GradientStop, GridAutoFlow, GridLine,
     GridPlacement, IterationCount, JustifyContent, LineHeight, LinearGradient, Overflow,
     OverflowWrap, Position, RadialGradient, RadialShape, Radius, Size, TextAlign, TextShadow,

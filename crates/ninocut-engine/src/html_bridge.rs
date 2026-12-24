@@ -10,8 +10,10 @@ use ninocut_scene::{
     TextAlign as SceneTextAlign, TextStyle as SceneTextStyle, TextBoxSize,
 };
 use ninocut_html::style::{
-    BackgroundImage, BorderStyle, ComputedStyle, GradientStop as HtmlGradientStop, Overflow,
-    RadialShape as HtmlRadialShape, TransformOp, TextAlign as HtmlTextAlign, TextStyle as HtmlTextStyle,
+    BackgroundEdge, BackgroundImage, BackgroundPosition, BackgroundPositionComponent,
+    BackgroundRepeat, BackgroundSize, BorderStyle, ComputedStyle, GradientStop as HtmlGradientStop,
+    Overflow, RadialShape as HtmlRadialShape, TransformOp, TextAlign as HtmlTextAlign,
+    TextStyle as HtmlTextStyle,
 };
 use ninocut_html::{Compilation, CompileOptions, ForcedStates};
 use ninocut_render::display::{
@@ -693,7 +695,15 @@ fn paint_box(
         }
         // CSS paints the background image over the background color.
         paint_background_gradient(
-            style, layout_box, origin, world, 1.0, clip, html_node, display,
+            style,
+            layout_box,
+            origin,
+            world,
+            1.0,
+            clip,
+            html_node,
+            display,
+            warnings,
         );
         paint_inset_box_shadows(
             style,
@@ -1441,6 +1451,151 @@ fn has_any_border_radius(style: &ComputedStyle, border: Rect) -> bool {
     })
 }
 
+const MAX_BACKGROUND_REPEAT_TILES: usize = 256;
+
+pub(crate) fn resolve_background_size(size: BackgroundSize, area: Vec2) -> Option<Vec2> {
+    if !area.x.is_finite() || !area.y.is_finite() || !(area.x > 0.0) || !(area.y > 0.0) {
+        return None;
+    }
+    let resolved = match size {
+        BackgroundSize::Auto => area,
+        BackgroundSize::Cover | BackgroundSize::Contain => {
+            // A gradient's intrinsic size is the background positioning area;
+            // cover/contain preserve that aspect ratio, resolving to the area.
+            let intrinsic = area;
+            let scale_x = area.x / intrinsic.x;
+            let scale_y = area.y / intrinsic.y;
+            let scale = if matches!(size, BackgroundSize::Cover) {
+                scale_x.max(scale_y)
+            } else {
+                scale_x.min(scale_y)
+            };
+            Vec2::new(intrinsic.x * scale, intrinsic.y * scale)
+        }
+        BackgroundSize::Explicit { width, height } => {
+            let width = match width {
+                Some(dimension) => Some(dimension.resolve(area.x)?),
+                None => None,
+            };
+            let height = match height {
+                Some(dimension) => Some(dimension.resolve(area.y)?),
+                None => None,
+            };
+            match (width, height) {
+                (Some(width), Some(height)) => Vec2::new(width, height),
+                (Some(width), None) => Vec2::new(width, width * area.y / area.x),
+                (None, Some(height)) => Vec2::new(height * area.x / area.y, height),
+                (None, None) => area,
+            }
+        }
+    };
+    if !resolved.x.is_finite()
+        || !resolved.y.is_finite()
+        || !(resolved.x > 0.0)
+        || !(resolved.y > 0.0)
+    {
+        return None;
+    }
+    Some(resolved)
+}
+
+fn resolve_background_position_axis(
+    component: BackgroundPositionComponent,
+    area: f32,
+    image: f32,
+) -> Option<f32> {
+    let value = match component {
+        BackgroundPositionComponent::Relative(dimension) => dimension.resolve(area - image)?,
+        BackgroundPositionComponent::Edge { edge, offset } => {
+            let offset = offset.resolve(area)?;
+            match edge {
+                BackgroundEdge::Left | BackgroundEdge::Top => offset,
+                BackgroundEdge::Right | BackgroundEdge::Bottom => area - image - offset,
+            }
+        }
+    };
+    value.is_finite().then_some(value)
+}
+
+pub(crate) fn resolve_background_position(
+    position: BackgroundPosition,
+    area: Vec2,
+    image: Vec2,
+) -> Option<Vec2> {
+    let x = resolve_background_position_axis(position.x, area.x, image.x)?;
+    let y = resolve_background_position_axis(position.y, area.y, image.y)?;
+    Some(Vec2::new(x, y))
+}
+
+fn background_gradient(style: &ComputedStyle, image_size: Vec2) -> Option<Gradient> {
+    match &style.background_image {
+        BackgroundImage::None => None,
+        BackgroundImage::LinearGradient(linear) => Some(Gradient::new(
+            GradientGeometry::Linear {
+                angle_deg: linear.angle_deg,
+            },
+            gradient_stops(&linear.stops),
+        )),
+        BackgroundImage::RadialGradient(radial) => Some(Gradient::new(
+            GradientGeometry::Radial {
+                shape: match radial.shape {
+                    HtmlRadialShape::Circle => RadialShape::Circle,
+                    HtmlRadialShape::Ellipse => RadialShape::Ellipse,
+                },
+                center: Vec2::new(
+                    radial.center_x.resolve_or_zero(image_size.x),
+                    radial.center_y.resolve_or_zero(image_size.y),
+                ),
+            },
+            gradient_stops(&radial.stops),
+        )),
+    }
+}
+
+fn background_tile_range(
+    image_origin: f32,
+    tile_size: f32,
+    paint_start: f32,
+    paint_end: f32,
+    repeating: bool,
+) -> Option<(i64, i64)> {
+    if !image_origin.is_finite()
+        || !tile_size.is_finite()
+        || !(tile_size > 1.0e-6)
+        || !paint_start.is_finite()
+        || !paint_end.is_finite()
+        || !(paint_end > paint_start)
+    {
+        return None;
+    }
+    if repeating {
+        let start =
+            ((f64::from(paint_start) - f64::from(image_origin)) / f64::from(tile_size)).floor();
+        let end =
+            ((f64::from(paint_end) - f64::from(image_origin)) / f64::from(tile_size)).ceil() - 1.0;
+        if !start.is_finite() || !end.is_finite() || end < start {
+            return None;
+        }
+        let clamp = |value: f64| -> i64 { value.clamp(-1.0e12, 1.0e12) as i64 };
+        let start = clamp(start);
+        let end = clamp(end);
+        if end < start {
+            return None;
+        }
+        Some((start, end))
+    } else {
+        let left = f64::from(image_origin);
+        let right = left + f64::from(tile_size);
+        let paint_left = f64::from(paint_start);
+        let paint_right = f64::from(paint_end);
+        if right > paint_left && left < paint_right {
+            Some((0, 0))
+        } else {
+            None
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_background_gradient(
     style: &ComputedStyle,
@@ -1451,45 +1606,153 @@ fn paint_background_gradient(
     clip: Rect,
     html_node: &NodeId,
     display: &mut DisplayList,
+    warnings: &mut Vec<RenderWarning>,
 ) {
+    if matches!(style.background_image, BackgroundImage::None) {
+        return;
+    }
     let border = layout_box.border_box();
-    let gradient = match &style.background_image {
-        BackgroundImage::None => return,
-        BackgroundImage::LinearGradient(linear) => Gradient::new(
-            GradientGeometry::Linear {
-                angle_deg: linear.angle_deg,
-            },
-            gradient_stops(&linear.stops),
-        ),
-        BackgroundImage::RadialGradient(radial) => Gradient::new(
-            GradientGeometry::Radial {
-                shape: match radial.shape {
-                    HtmlRadialShape::Circle => RadialShape::Circle,
-                    HtmlRadialShape::Ellipse => RadialShape::Ellipse,
-                },
-                center: Vec2::new(
-                    radial.center_x.resolve_or_zero(border.width),
-                    radial.center_y.resolve_or_zero(border.height),
+    let padding = layout_box.padding_box();
+    let default_properties = style.background_position == BackgroundPosition::default()
+        && style.background_size == BackgroundSize::Auto
+        && style.background_repeat == BackgroundRepeat::Repeat;
+    let same_box = (padding.x - border.x).abs() <= 1.0e-4
+        && (padding.y - border.y).abs() <= 1.0e-4
+        && (padding.width - border.width).abs() <= 1.0e-4
+        && (padding.height - border.height).abs() <= 1.0e-4;
+    if default_properties && same_box {
+        let Some(gradient) = background_gradient(style, Vec2::new(border.width, border.height))
+        else {
+            return;
+        };
+        let gradient = gradient.with_radius(html_radius(style, border));
+        display.push(
+            Layer::gradient(
+                layer_id(layout_box, html_node, "bg-image"),
+                Rect::new(
+                    origin.x + border.x,
+                    origin.y + border.y,
+                    border.width,
+                    border.height,
                 ),
-            },
-            gradient_stops(&radial.stops),
-        ),
+                gradient,
+            )
+            .with_affine(world)
+            .with_opacity(opacity)
+            .with_clip(clip),
+        );
+        return;
+    }
+    if !(padding.width > 0.0)
+        || !(padding.height > 0.0)
+        || !(border.width > 0.0)
+        || !(border.height > 0.0)
+    {
+        return;
+    }
+    let area = Vec2::new(padding.width, padding.height);
+    let Some(image_size) = resolve_background_size(style.background_size, area) else {
+        return;
     };
-    let gradient = gradient.with_radius(html_radius(style, border));
+    let Some(offset) = resolve_background_position(style.background_position, area, image_size)
+    else {
+        return;
+    };
+    let Some(base_gradient) = background_gradient(style, image_size) else {
+        return;
+    };
+    let area_x = origin.x + padding.x;
+    let area_y = origin.y + padding.y;
+    let image_x = area_x + offset.x;
+    let image_y = area_y + offset.y;
+    let paint_left = origin.x + border.x;
+    let paint_top = origin.y + border.y;
+    let paint_right = paint_left + border.width;
+    let paint_bottom = paint_top + border.height;
+    let repeat_x = matches!(
+        style.background_repeat,
+        BackgroundRepeat::Repeat | BackgroundRepeat::RepeatX
+    );
+    let repeat_y = matches!(
+        style.background_repeat,
+        BackgroundRepeat::Repeat | BackgroundRepeat::RepeatY
+    );
+    let Some((x_min, x_max)) =
+        background_tile_range(image_x, image_size.x, paint_left, paint_right, repeat_x)
+    else {
+        return;
+    };
+    let Some((y_min, y_max)) =
+        background_tile_range(image_y, image_size.y, paint_top, paint_bottom, repeat_y)
+    else {
+        return;
+    };
+    let x_count = x_max.saturating_sub(x_min).saturating_add(1);
+    let y_count = y_max.saturating_sub(y_min).saturating_add(1);
+    let total_tiles = (x_count as f64) * (y_count as f64);
+    let capped = !total_tiles.is_finite() || total_tiles > MAX_BACKGROUND_REPEAT_TILES as f64;
+    if capped {
+        push_warning(
+            warnings,
+            html_node,
+            "html_background_repeat_capped",
+            "background-repeat requires more than 256 tiles for the background image; only the first 256 repeat tiles are painted",
+        );
+    }
+    let mut layers = Vec::new();
+    let mut attempted = 0usize;
+    'outer: for y_index in y_min..=y_max {
+        for x_index in x_min..=x_max {
+            if attempted >= MAX_BACKGROUND_REPEAT_TILES {
+                break 'outer;
+            }
+            attempted += 1;
+            let tile_x =
+                f64::from(image_x) + (x_index as f64) * f64::from(image_size.x);
+            let tile_y =
+                f64::from(image_y) + (y_index as f64) * f64::from(image_size.y);
+            if !tile_x.is_finite() || !tile_y.is_finite() {
+                continue;
+            }
+            let tile_x = tile_x as f32;
+            let tile_y = tile_y as f32;
+            if !tile_x.is_finite() || !tile_y.is_finite() {
+                continue;
+            }
+            let index = layers.len();
+            layers.push(
+                Layer::gradient(
+                    layer_id(layout_box, html_node, &format!("bg-image-tile-{index}")),
+                    Rect::new(tile_x, tile_y, image_size.x, image_size.y),
+                    base_gradient.clone(),
+                )
+                .with_affine(world)
+                .with_clip(clip),
+            );
+        }
+    }
+    if layers.is_empty() {
+        return;
+    }
+    let mask = LayerMask {
+        shape: RenderMaskShape::Rect {
+            x: origin.x + border.x,
+            y: origin.y + border.y,
+            width: border.width,
+            height: border.height,
+            corner_radius: html_radius(style, border),
+        },
+        affine: world,
+        feather: 0.0,
+        invert: false,
+        opacity: 1.0,
+        mode: MaskCombine::Intersect,
+    };
     display.push(
-        Layer::gradient(
-            layer_id(layout_box, html_node, "bg-image"),
-            Rect::new(
-                origin.x + border.x,
-                origin.y + border.y,
-                border.width,
-                border.height,
-            ),
-            gradient,
-        )
-        .with_affine(world)
-        .with_opacity(opacity)
-        .with_clip(clip),
+        Layer::group(layer_id(layout_box, html_node, "bg-image"), layers)
+            .with_opacity(opacity)
+            .with_clip(clip)
+            .with_mask(mask),
     );
 }
 

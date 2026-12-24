@@ -106,12 +106,50 @@ fragments emit no `html_malformed_html` diagnostic (genuinely malformed markup
 still reports it).
 
 Backgrounds: the `background` shorthand accepts colors, one
-`linear-gradient()`/`radial-gradient()` image, and a comma-separated final
-background-color fallback layer (for example
-`background: radial-gradient(circle at 0% 42%, rgba(185,200,235,0.55) 0%, rgba(0,0,0,0) 62%), #050608`).
+`linear-gradient()`/`radial-gradient()` image, optional position, optional
+`/ size`, a repeat keyword, and a comma-separated final background-color
+fallback layer (for example
+`background: radial-gradient(circle at 0% 42%, rgba(185,200,235,0.55) 0%, rgba(0,0,0,0) 62%), #050608`
+or `background: linear-gradient(...) center / cover no-repeat #101820`).
 CSS paints the fallback color below the gradient. `rgba()` alpha accepts unit
 numbers `0..1` or percentages. Radial gradient `at x y` percentages resolve
-against the element border box and sizing is farthest-corner.
+against the resolved gradient image box (default: background positioning area)
+and sizing is farthest-corner.
+
+**CSS background placement v1:** non-inherited longhands `background-position`
+(initial `0% 0%`; keywords `left`/`center`/`right`/`top`/`bottom`, lengths,
+percentages, `calc()`, 1/2-value syntax and 3/4-value edge-offset syntax such as
+`right 10px bottom 20px`), `background-size` (initial `auto auto`; `auto`,
+`cover`, `contain`, one/two non-negative lengths/percentages/`calc()` or
+`auto`), and `background-repeat` (initial `repeat`; `repeat`, `repeat-x`,
+`repeat-y`, `no-repeat`). The shorthand resets all placement longhands to their
+initial values unless specified, accepts `position [/ size] repeat` in any
+token order alongside the single gradient image and final color layer, and
+still rejects `url()` images, other image functions, and multiple image layers
+(`html_unsupported_value`). `background-repeat: space`/`round` and two-value
+repeat are `html_unsupported_value`; invalid positions, negative sizes, and
+malformed shorthands report `html_invalid_value`. The background positioning
+area is the padding box (`background-origin: padding-box`) and tiles are clipped
+to the border box (`background-clip: border-box`, following border-radius);
+`background-origin`/`background-clip` longhands themselves are unsupported.
+Gradients have no browser intrinsic dimensions: this subset models the
+positioning area as the gradient's intrinsic size, so `auto auto`, `cover`, and
+`contain` resolve to the positioning-area size and one explicit dimension with
+`auto` preserves the positioning-area aspect ratio. Position percentages use
+the CSS formula `(positioning_area - image_size) * percent + px`; edge offsets
+resolve percentages against the positioning area. Repeating is capped at 256
+tiles per element in deterministic row-major order from the tile covering the
+painting-area top-left; larger tile counts emit `html_background_repeat_capped`
+and paint only those first 256 tiles (use a larger `background-size`). Default
+placement on an element without padding or border keeps the single full-area
+gradient fast path pixel-identical to earlier releases. Placement applies to
+appended rendering, forced states, and HTML frame semantic export (emits
+`background-image`, `background-origin:padding-box`, `background-clip:border-box`,
+`background-position`, `background-size`, `background-repeat`, and approximate
+`html.background_placement` parity; browsers may resolve gradient intrinsic
+sizing or tiling differently, and NinoCut caps tiles). Materialized HTML still
+emits `html_materialized_background_image_unsupported` and paints neither the
+gradient nor placement properties.
 
 **Box sizing / padding:** `box-sizing` is supported and defaults to CSS
 `content-box`: `width:332px; padding:24px` creates a 380px outer border box
@@ -249,7 +287,8 @@ longhands and shorthand, `top`/`right`/`bottom`/`left`, `font-size`,
 `gap`/`row-gap`/`column-gap`, `flex-basis` and the basis part of `flex`,
 `translate()`/`translateX()`/`translateY()` lengths, border-width
 longhands/shorthands (absolute units), `grid-template-columns`/
-`grid-template-rows` tracks, and `font` shorthand size/line-height. `var()`
+`grid-template-rows` tracks, `background-position`/`background-size`, and
+`font` shorthand size/line-height. `var()`
 substitution happens before parsing, so cascade variables/fallbacks work inside
 `calc()`. Values apply across layout/intrinsic flex/grid/inline-block sizing,
 rendering, forced states, materialization, and HTML frame semantic export;
@@ -269,7 +308,8 @@ signs, 72 CSS component/block levels) with typed `html_malformed_css`/
 Unsupported/unpainted: `@media`, `@import`, `@font-face`, tables,
 floats, pseudo-elements, URL images, multiple background image layers (more
 than one gradient; the shorthand supports one gradient plus the final color
-layer only), background positions/repeats, `double`/`groove`/`ridge`/
+layer only), `background-repeat: space`/`round`, two-value repeat,
+`background-origin`/`background-clip` longhands, `double`/`groove`/`ridge`/
 `inset`/`outset` border styles, full bidi and line-breaking rules. A background color outside the final shorthand layer is
 invalid CSS and is diagnosed. Nested descendant transforms and inherited text
 shadows are approximations.
@@ -289,8 +329,9 @@ radius materialize as `html:<id>:border-<n>` fill rects in deterministic top,
 right, bottom, left order (same 256-segment cap). Rounded per-side or
 dashed/dotted materialized borders are skipped with
 `html_materialized_border_unsupported` (render the HTML node statically).
-Gradients, text shadows, and box shadows (outer and inset) are not painted by
-materialized scene nodes and emit `html_materialized_background_image_unsupported`,
+Gradients (with any background-position/size/repeat placement), text shadows,
+and box shadows (outer and inset) are not painted by materialized scene nodes
+and emit `html_materialized_background_image_unsupported`,
 `html_materialized_text_shadow_unsupported`, or
 `html_materialized_box_shadow_unsupported` respectively; render the HTML node
 statically for those paints.

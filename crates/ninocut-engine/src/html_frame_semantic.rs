@@ -10,9 +10,11 @@ use std::fmt::Write as _;
 use ninocut_core::{Rect, Vec2};
 use ninocut_html::layout::{BoxId, BoxKind};
 use ninocut_html::style::{
-    BackgroundImage, BorderStyle, FontStyle as HtmlFontStyle, GradientStop as HtmlGradientStop,
-    LinearGradient, OverflowWrap, RadialGradient, RadialShape as HtmlRadialShape,
-    TextAlign as HtmlTextAlign, TextStyle as HtmlTextStyle, WordBreak,
+    BackgroundEdge, BackgroundImage, BackgroundPosition, BackgroundPositionComponent,
+    BackgroundSize, BorderStyle, Dimension, FontStyle as HtmlFontStyle,
+    GradientStop as HtmlGradientStop, LinearGradient, OverflowWrap, RadialGradient,
+    RadialShape as HtmlRadialShape, TextAlign as HtmlTextAlign, TextStyle as HtmlTextStyle,
+    WordBreak,
 };
 use ninocut_html::Compilation;
 use ninocut_render::display::Affine;
@@ -217,16 +219,15 @@ fn emit_element(
             "HTML backgrounds use browser sRGB/antialiasing; NinoCut paints rounded rectangles in linear light",
         );
     }
+    let padding = layout_box.padding_box();
+    let background_area = Vec2::new(padding.width, padding.height);
+    let background_image_size =
+        html_bridge::resolve_background_size(style.background_size, background_area)
+            .unwrap_or(background_area);
     match &style.background_image {
         BackgroundImage::None => {}
         BackgroundImage::LinearGradient(linear) => {
-            css.push(
-                "background-image",
-                &linear_gradient_css(linear),
-            );
-            css.push("background-origin", "border-box");
-            css.push("background-clip", "border-box");
-            css.push("background-repeat", "no-repeat");
+            css.push("background-image", &linear_gradient_css(linear));
             add_feature(
                 features,
                 "html.gradient",
@@ -237,11 +238,8 @@ fn emit_element(
         BackgroundImage::RadialGradient(radial) => {
             css.push(
                 "background-image",
-                &radial_gradient_css(radial, border),
+                &radial_gradient_css(radial, background_image_size),
             );
-            css.push("background-origin", "border-box");
-            css.push("background-clip", "border-box");
-            css.push("background-repeat", "no-repeat");
             add_feature(
                 features,
                 "html.gradient",
@@ -249,6 +247,26 @@ fn emit_element(
                 "HTML gradients use CSS stop interpolation; NinoCut interpolates stops premultiplied in linear light",
             );
         }
+    }
+    if !matches!(style.background_image, BackgroundImage::None) {
+        css.push("background-origin", "padding-box");
+        css.push("background-clip", "border-box");
+        css.push(
+            "background-position",
+            &background_position_css(
+                style.background_position,
+                background_area,
+                background_image_size,
+            ),
+        );
+        css.push("background-size", &background_size_css(style.background_size));
+        css.push("background-repeat", style.background_repeat.as_str());
+        add_feature(
+            features,
+            "html.background_placement",
+            HtmlParity::Approximate,
+            "background-position, background-size, background-repeat, background-origin:padding-box, and background-clip:border-box are emitted from computed style; gradient background-size uses the positioning area as intrinsic size (cover/contain resolve to that area), and NinoCut caps repeating background tiles at 256 per element with html_background_repeat_capped",
+        );
     }
 
     let radius = html_bridge::html_radius(style, border);
@@ -601,19 +619,113 @@ fn linear_gradient_css(gradient: &LinearGradient) -> String {
     )
 }
 
-fn radial_gradient_css(gradient: &RadialGradient, border: Rect) -> String {
+fn radial_gradient_css(gradient: &RadialGradient, image_size: Vec2) -> String {
     let shape = match gradient.shape {
         HtmlRadialShape::Circle => "circle",
         HtmlRadialShape::Ellipse => "ellipse",
     };
-    let center_x = gradient.center_x.resolve_or_zero(border.width);
-    let center_y = gradient.center_y.resolve_or_zero(border.height);
+    let center_x = gradient.center_x.resolve_or_zero(image_size.x);
+    let center_y = gradient.center_y.resolve_or_zero(image_size.y);
     format!(
         "radial-gradient({shape} farthest-corner at {}px {}px, {})",
         number(center_x),
         number(center_y),
         gradient_stops_css(&gradient.stops)
     )
+}
+
+fn dimension_css(dimension: Dimension) -> Option<String> {
+    match dimension {
+        Dimension::Px(value) if value.is_finite() => Some(format!("{}px", number(value))),
+        Dimension::Percent(fraction) if fraction.is_finite() => {
+            Some(format!("{}%", number(fraction * 100.0)))
+        }
+        Dimension::Calc { px, percent } if px.is_finite() && percent.is_finite() => {
+            if percent == 0.0 {
+                Some(format!("{}px", number(px)))
+            } else if px == 0.0 {
+                Some(format!("{}%", number(percent * 100.0)))
+            } else {
+                Some(format!(
+                    "calc({}px + {}%)",
+                    number(px),
+                    number(percent * 100.0)
+                ))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn edge_css(edge: BackgroundEdge) -> &'static str {
+    match edge {
+        BackgroundEdge::Left => "left",
+        BackgroundEdge::Right => "right",
+        BackgroundEdge::Top => "top",
+        BackgroundEdge::Bottom => "bottom",
+    }
+}
+
+fn background_position_axis_css(component: BackgroundPositionComponent) -> String {
+    match component {
+        BackgroundPositionComponent::Relative(dimension) => {
+            dimension_css(dimension).unwrap_or_else(|| "0%".to_owned())
+        }
+        BackgroundPositionComponent::Edge { edge, offset } => format!(
+            "{} {}",
+            edge_css(edge),
+            dimension_css(offset).unwrap_or_else(|| "0px".to_owned())
+        ),
+    }
+}
+
+fn background_position_css(
+    position: BackgroundPosition,
+    area: Vec2,
+    image: Vec2,
+) -> String {
+    let x_edge = matches!(
+        position.x,
+        BackgroundPositionComponent::Edge { .. }
+    );
+    let y_edge = matches!(
+        position.y,
+        BackgroundPositionComponent::Edge { .. }
+    );
+    if !x_edge && !y_edge {
+        return format!("{} {}", background_position_axis_css(position.x), background_position_axis_css(position.y));
+    }
+    if x_edge && y_edge {
+        return format!("{} {}", background_position_axis_css(position.x), background_position_axis_css(position.y));
+    }
+    match html_bridge::resolve_background_position(position, area, image) {
+        Some(offset) => format!("{}px {}px", number(offset.x), number(offset.y)),
+        None => format!(
+            "{} {}",
+            background_position_axis_css(position.x),
+            background_position_axis_css(position.y)
+        ),
+    }
+}
+
+fn background_size_component_css(value: Option<Dimension>) -> String {
+    match value {
+        Some(dimension) => dimension_css(dimension).unwrap_or_else(|| "auto".to_owned()),
+        None => "auto".to_owned(),
+    }
+}
+
+fn background_size_css(size: BackgroundSize) -> String {
+    match size {
+        BackgroundSize::Auto => "auto".to_owned(),
+        BackgroundSize::Cover => "cover".to_owned(),
+        BackgroundSize::Contain => "contain".to_owned(),
+        BackgroundSize::Explicit { width, height } => format!(
+            "{} {}",
+            background_size_component_css(width),
+            background_size_component_css(height)
+        ),
+    }
 }
 
 fn text_align_css(align: HtmlTextAlign) -> &'static str {

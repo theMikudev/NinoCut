@@ -7,9 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ValueError;
 use crate::style::{
-    AlignContent, AlignItems, AlignSelf, AnimationDirection, AnimationFillMode, BackgroundImage,
-    BorderStyle, BoxShadow, BoxSizing, Dimension, Display, Easing, FlexDirection, FlexWrap,
-    FontStyle, GradientStop, GridAutoFlow, GridLine, GridPlacement, IterationCount,
+    AlignContent, AlignItems, AlignSelf, AnimationDirection, AnimationFillMode, BackgroundEdge,
+    BackgroundImage, BackgroundPosition, BackgroundPositionComponent, BackgroundRepeat,
+    BackgroundSize, BorderStyle, BoxShadow, BoxSizing, Dimension, Display, Easing, FlexDirection,
+    FlexWrap, FontStyle, GradientStop, GridAutoFlow, GridLine, GridPlacement, IterationCount,
     JustifyContent, LineHeight, LinearGradient, Overflow, OverflowWrap, Position, RadialGradient,
     RadialShape, Radius, TextAlign, TextTransform, TextShadow, TrackSize, TransformOp, WhiteSpace,
     WordBreak,
@@ -60,6 +61,9 @@ pub enum PropertyId {
     Color,
     BackgroundColor,
     BackgroundImage,
+    BackgroundPosition,
+    BackgroundSize,
+    BackgroundRepeat,
     FontFamily,
     FontSize,
     FontWeight,
@@ -151,6 +155,9 @@ impl PropertyId {
             Self::Color => "color",
             Self::BackgroundColor => "background-color",
             Self::BackgroundImage => "background-image",
+            Self::BackgroundPosition => "background-position",
+            Self::BackgroundSize => "background-size",
+            Self::BackgroundRepeat => "background-repeat",
             Self::FontFamily => "font-family",
             Self::FontSize => "font-size",
             Self::FontWeight => "font-weight",
@@ -242,6 +249,9 @@ impl PropertyId {
             "color" => Self::Color,
             "background-color" => Self::BackgroundColor,
             "background-image" => Self::BackgroundImage,
+            "background-position" => Self::BackgroundPosition,
+            "background-size" => Self::BackgroundSize,
+            "background-repeat" => Self::BackgroundRepeat,
             "font-family" => Self::FontFamily,
             "font-size" => Self::FontSize,
             "font-weight" => Self::FontWeight,
@@ -368,6 +378,9 @@ pub enum PropertyValue {
     BorderStyle(BorderStyle),
     Color(Color),
     BackgroundImage(BackgroundImage),
+    BackgroundPosition(BackgroundPosition),
+    BackgroundSize(BackgroundSize),
+    BackgroundRepeat(BackgroundRepeat),
     FontFamily(Vec<String>),
     FontSize(f32),
     FontWeight(u16),
@@ -1256,6 +1269,469 @@ fn parse_background_image(
         _ => Err(ValueError::unsupported(
             property,
             "only linear-gradient() and radial-gradient() images are supported",
+        )),
+    }
+}
+
+fn background_tokens(components: &[Component]) -> Vec<&Component> {
+    components
+        .iter()
+        .filter(|component| {
+            !matches!(component, Component::Whitespace | Component::Comment)
+        })
+        .collect()
+}
+
+fn background_position_dimension(
+    component: &Component,
+    context: ResolveContext,
+    property: &str,
+) -> Result<Dimension, ValueError> {
+    if let Some(dimension) = calc_dimension(component, context, property)? {
+        return Ok(dimension);
+    }
+    let token = length_token(component).ok_or_else(|| {
+        ValueError::unsupported(property, "expected a length, percentage, or calc()")
+    })?;
+    Ok(resolve_length(token, context))
+}
+
+#[derive(Debug, Clone, Copy)]
+enum BackgroundPositionToken {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Center,
+    Value(Dimension),
+}
+
+fn background_position_token(
+    component: &Component,
+    context: ResolveContext,
+    property: &str,
+) -> Result<BackgroundPositionToken, ValueError> {
+    if let Component::Ident(value) = component {
+        let lower = value.to_ascii_lowercase();
+        return match lower.as_str() {
+            "left" => Ok(BackgroundPositionToken::Left),
+            "right" => Ok(BackgroundPositionToken::Right),
+            "top" => Ok(BackgroundPositionToken::Top),
+            "bottom" => Ok(BackgroundPositionToken::Bottom),
+            "center" => Ok(BackgroundPositionToken::Center),
+            other => Err(ValueError::unsupported(
+                property,
+                format!("background-position: {other} is outside the supported subset"),
+            )),
+        };
+    }
+    if let Some(dimension) = calc_dimension(component, context, property)? {
+        return Ok(BackgroundPositionToken::Value(dimension));
+    }
+    if let Some(token) = length_token(component) {
+        return Ok(BackgroundPositionToken::Value(resolve_length(token, context)));
+    }
+    Err(ValueError::unsupported(
+        property,
+        "expected background-position keywords, lengths, percentages, or calc()",
+    ))
+}
+
+fn horizontal_position_component(
+    token: BackgroundPositionToken,
+    property: &str,
+) -> Result<BackgroundPositionComponent, ValueError> {
+    match token {
+        BackgroundPositionToken::Left => {
+            Ok(BackgroundPositionComponent::Relative(Dimension::Percent(0.0)))
+        }
+        BackgroundPositionToken::Right => {
+            Ok(BackgroundPositionComponent::Relative(Dimension::Percent(1.0)))
+        }
+        BackgroundPositionToken::Center => {
+            Ok(BackgroundPositionComponent::Relative(Dimension::Percent(0.5)))
+        }
+        BackgroundPositionToken::Value(dimension) => {
+            Ok(BackgroundPositionComponent::Relative(dimension))
+        }
+        BackgroundPositionToken::Top | BackgroundPositionToken::Bottom => Err(ValueError::invalid(
+            property,
+            "background-position horizontal axis cannot use top or bottom",
+        )),
+    }
+}
+
+fn vertical_position_component(
+    token: BackgroundPositionToken,
+    property: &str,
+) -> Result<BackgroundPositionComponent, ValueError> {
+    match token {
+        BackgroundPositionToken::Top => {
+            Ok(BackgroundPositionComponent::Relative(Dimension::Percent(0.0)))
+        }
+        BackgroundPositionToken::Bottom => {
+            Ok(BackgroundPositionComponent::Relative(Dimension::Percent(1.0)))
+        }
+        BackgroundPositionToken::Center => {
+            Ok(BackgroundPositionComponent::Relative(Dimension::Percent(0.5)))
+        }
+        BackgroundPositionToken::Value(dimension) => {
+            Ok(BackgroundPositionComponent::Relative(dimension))
+        }
+        BackgroundPositionToken::Left | BackgroundPositionToken::Right => Err(ValueError::invalid(
+            property,
+            "background-position vertical axis cannot use left or right",
+        )),
+    }
+}
+
+fn parse_background_position_edges(
+    tokens: &[BackgroundPositionToken],
+    property: &str,
+) -> Result<BackgroundPosition, ValueError> {
+    let center = BackgroundPositionComponent::Relative(Dimension::Percent(0.5));
+    let mut x: Option<BackgroundPositionComponent> = None;
+    let mut y: Option<BackgroundPositionComponent> = None;
+    let mut index = 0;
+    while index < tokens.len() {
+        match tokens[index] {
+            BackgroundPositionToken::Center => {
+                if matches!(
+                    tokens.get(index + 1),
+                    Some(BackgroundPositionToken::Value(_))
+                ) {
+                    return Err(ValueError::invalid(
+                        property,
+                        "background-position center cannot take an offset",
+                    ));
+                }
+                if x.is_none() {
+                    x = Some(center);
+                } else if y.is_none() {
+                    y = Some(center);
+                } else {
+                    return Err(ValueError::invalid(
+                        property,
+                        "duplicate background-position center",
+                    ));
+                }
+                index += 1;
+            }
+            BackgroundPositionToken::Left | BackgroundPositionToken::Right => {
+                if x.is_some() {
+                    return Err(ValueError::invalid(
+                        property,
+                        "duplicate horizontal background-position axis",
+                    ));
+                }
+                let edge = if matches!(tokens[index], BackgroundPositionToken::Left) {
+                    BackgroundEdge::Left
+                } else {
+                    BackgroundEdge::Right
+                };
+                let offset = match tokens.get(index + 1) {
+                    Some(BackgroundPositionToken::Value(dimension)) => {
+                        index += 2;
+                        *dimension
+                    }
+                    _ => {
+                        index += 1;
+                        Dimension::Px(0.0)
+                    }
+                };
+                x = Some(BackgroundPositionComponent::Edge { edge, offset });
+            }
+            BackgroundPositionToken::Top | BackgroundPositionToken::Bottom => {
+                if y.is_some() {
+                    return Err(ValueError::invalid(
+                        property,
+                        "duplicate vertical background-position axis",
+                    ));
+                }
+                let edge = if matches!(tokens[index], BackgroundPositionToken::Top) {
+                    BackgroundEdge::Top
+                } else {
+                    BackgroundEdge::Bottom
+                };
+                let offset = match tokens.get(index + 1) {
+                    Some(BackgroundPositionToken::Value(dimension)) => {
+                        index += 2;
+                        *dimension
+                    }
+                    _ => {
+                        index += 1;
+                        Dimension::Px(0.0)
+                    }
+                };
+                y = Some(BackgroundPositionComponent::Edge { edge, offset });
+            }
+            BackgroundPositionToken::Value(_) => {
+                return Err(ValueError::invalid(
+                    property,
+                    "background-position edge syntax requires edge keywords",
+                ));
+            }
+        }
+    }
+    Ok(BackgroundPosition {
+        x: x.unwrap_or(center),
+        y: y.unwrap_or(center),
+    })
+}
+
+fn parse_background_position(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<PropertyValue, ValueError> {
+    let tokens: Vec<&Component> = background_tokens(components);
+    if tokens.is_empty() {
+        return Err(ValueError::invalid(
+            property,
+            "expected a background position",
+        ));
+    }
+    if tokens.len() > 4 {
+        return Err(ValueError::invalid(
+            property,
+            "background-position accepts one to four values",
+        ));
+    }
+    let parsed: Vec<BackgroundPositionToken> = tokens
+        .iter()
+        .map(|component| background_position_token(component, context, property))
+        .collect::<Result<_, _>>()?;
+    let position = match parsed.as_slice() {
+        [one] => {
+            let center = BackgroundPositionComponent::Relative(Dimension::Percent(0.5));
+            match *one {
+                BackgroundPositionToken::Left => BackgroundPosition {
+                    x: BackgroundPositionComponent::Relative(Dimension::Percent(0.0)),
+                    y: center,
+                },
+                BackgroundPositionToken::Right => BackgroundPosition {
+                    x: BackgroundPositionComponent::Relative(Dimension::Percent(1.0)),
+                    y: center,
+                },
+                BackgroundPositionToken::Center => BackgroundPosition {
+                    x: center,
+                    y: center,
+                },
+                BackgroundPositionToken::Top => BackgroundPosition {
+                    x: center,
+                    y: BackgroundPositionComponent::Relative(Dimension::Percent(0.0)),
+                },
+                BackgroundPositionToken::Bottom => BackgroundPosition {
+                    x: center,
+                    y: BackgroundPositionComponent::Relative(Dimension::Percent(1.0)),
+                },
+                BackgroundPositionToken::Value(dimension) => BackgroundPosition {
+                    x: BackgroundPositionComponent::Relative(dimension),
+                    y: center,
+                },
+            }
+        }
+        [first, second] => {
+            let (x_token, y_token) = match (*first, *second) {
+                (
+                    BackgroundPositionToken::Left | BackgroundPositionToken::Right,
+                    BackgroundPositionToken::Left | BackgroundPositionToken::Right,
+                ) => {
+                    return Err(ValueError::invalid(
+                        property,
+                        "background-position cannot have two horizontal keywords",
+                    ))
+                }
+                (
+                    BackgroundPositionToken::Top | BackgroundPositionToken::Bottom,
+                    BackgroundPositionToken::Top | BackgroundPositionToken::Bottom,
+                ) => {
+                    return Err(ValueError::invalid(
+                        property,
+                        "background-position cannot have two vertical keywords",
+                    ))
+                }
+                (
+                    first @ (BackgroundPositionToken::Left | BackgroundPositionToken::Right),
+                    second,
+                ) => (first, second),
+                (
+                    first @ (BackgroundPositionToken::Top | BackgroundPositionToken::Bottom),
+                    second,
+                ) => (second, first),
+                (first, second @ (BackgroundPositionToken::Top | BackgroundPositionToken::Bottom)) => {
+                    (first, second)
+                }
+                (
+                    first,
+                    second @ (BackgroundPositionToken::Left | BackgroundPositionToken::Right),
+                ) => (second, first),
+                (first, second) => (first, second),
+            };
+            BackgroundPosition {
+                x: horizontal_position_component(x_token, property)?,
+                y: vertical_position_component(y_token, property)?,
+            }
+        }
+        tokens => parse_background_position_edges(tokens, property)?,
+    };
+    Ok(PropertyValue::BackgroundPosition(position))
+}
+
+fn background_size_component(
+    component: &Component,
+    context: ResolveContext,
+    property: &str,
+) -> Result<Option<Dimension>, ValueError> {
+    if let Component::Ident(value) = component {
+        let lower = value.to_ascii_lowercase();
+        return match lower.as_str() {
+            "auto" => Ok(None),
+            "cover" | "contain" => Err(ValueError::invalid(
+                property,
+                "background-size cover or contain cannot be combined with other values",
+            )),
+            other => Err(ValueError::unsupported(
+                property,
+                format!("background-size: {other} is outside the supported subset"),
+            )),
+        };
+    }
+    let dimension = if let Some(dimension) = calc_dimension(component, context, property)? {
+        non_negative_calc_dimension(dimension, property)?
+    } else {
+        let token = length_token(component).ok_or_else(|| {
+            ValueError::unsupported(
+                property,
+                "expected auto, cover, contain, length, percentage, or calc()",
+            )
+        })?;
+        let dimension = resolve_length(token, context);
+        match dimension {
+            Dimension::Px(value) if value < 0.0 => {
+                return Err(ValueError::invalid(
+                    property,
+                    "background-size must not be negative",
+                ))
+            }
+            Dimension::Percent(fraction) if fraction < 0.0 => {
+                return Err(ValueError::invalid(
+                    property,
+                    "background-size must not be negative",
+                ))
+            }
+            _ => {}
+        }
+        dimension
+    };
+    if dimension.is_definitely_negative() {
+        return Err(ValueError::invalid(
+            property,
+            "background-size must not be negative",
+        ));
+    }
+    match dimension {
+        Dimension::Px(value) if !value.is_finite() => Err(ValueError::invalid(
+            property,
+            "background-size must be finite",
+        )),
+        Dimension::Percent(fraction) if !fraction.is_finite() => Err(ValueError::invalid(
+            property,
+            "background-size must be finite",
+        )),
+        Dimension::Calc { px, percent } if !px.is_finite() || !percent.is_finite() => {
+            Err(ValueError::invalid(property, "background-size must be finite"))
+        }
+        other => Ok(Some(other)),
+    }
+}
+
+fn parse_background_size(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<PropertyValue, ValueError> {
+    let tokens: Vec<&Component> = background_tokens(components);
+    if tokens.is_empty() {
+        return Err(ValueError::invalid(property, "expected a background size"));
+    }
+    if tokens.len() > 2 {
+        return Err(ValueError::invalid(
+            property,
+            "background-size accepts one or two values",
+        ));
+    }
+    if tokens.len() == 1 {
+        if let Component::Ident(value) = tokens[0] {
+            let lower = value.to_ascii_lowercase();
+            if lower == "cover" {
+                return Ok(PropertyValue::BackgroundSize(BackgroundSize::Cover));
+            }
+            if lower == "contain" {
+                return Ok(PropertyValue::BackgroundSize(BackgroundSize::Contain));
+            }
+        }
+    }
+    let first = background_size_component(tokens[0], context, property)?;
+    if tokens.len() == 1 {
+        if first.is_none() {
+            return Ok(PropertyValue::BackgroundSize(BackgroundSize::Auto));
+        }
+        return Ok(PropertyValue::BackgroundSize(BackgroundSize::Explicit {
+            width: first,
+            height: None,
+        }));
+    }
+    let second = background_size_component(tokens[1], context, property)?;
+    if first.is_none() && second.is_none() {
+        return Ok(PropertyValue::BackgroundSize(BackgroundSize::Auto));
+    }
+    Ok(PropertyValue::BackgroundSize(BackgroundSize::Explicit {
+        width: first,
+        height: second,
+    }))
+}
+
+fn parse_background_repeat(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let tokens: Vec<&Component> = background_tokens(components);
+    if tokens.is_empty() {
+        return Err(ValueError::invalid(
+            property,
+            "expected a background-repeat keyword",
+        ));
+    }
+    if tokens.len() > 1 {
+        return Err(ValueError::unsupported(
+            property,
+            "two-value background-repeat is not supported",
+        ));
+    }
+    match tokens[0] {
+        Component::Ident(value) => {
+            let lower = value.to_ascii_lowercase();
+            let repeat = match lower.as_str() {
+                "repeat" => BackgroundRepeat::Repeat,
+                "repeat-x" => BackgroundRepeat::RepeatX,
+                "repeat-y" => BackgroundRepeat::RepeatY,
+                "no-repeat" => BackgroundRepeat::NoRepeat,
+                "space" | "round" => {
+                    return Err(ValueError::unsupported(
+                        property,
+                        format!("background-repeat: {lower} is not supported"),
+                    ))
+                }
+                other => {
+                    return Err(ValueError::unsupported(
+                        property,
+                        format!("background-repeat: {other} is outside the supported subset"),
+                    ))
+                }
+            };
+            Ok(PropertyValue::BackgroundRepeat(repeat))
+        }
+        _ => Err(ValueError::invalid(
+            property,
+            "expected a background-repeat keyword",
         )),
     }
 }
@@ -2265,6 +2741,9 @@ pub(crate) fn parse_property(
         | PropertyId::Color
         | PropertyId::BackgroundColor => Ok(PropertyValue::Color(parse_color(components, context, name)?)),
         PropertyId::BackgroundImage => parse_background_image(components, context, name),
+        PropertyId::BackgroundPosition => parse_background_position(components, context, name),
+        PropertyId::BackgroundSize => parse_background_size(components, context, name),
+        PropertyId::BackgroundRepeat => parse_background_repeat(components, name),
         PropertyId::FontFamily => parse_font_family(components, name),
         PropertyId::FontSize => parse_font_size(components, context, name),
         PropertyId::FontWeight => parse_font_weight(components, name),
@@ -2587,18 +3066,43 @@ fn parse_background_shorthand(
     }
     let mut color = Color::TRANSPARENT;
     let mut gradient: Option<BackgroundImage> = None;
+    let mut chosen_position: Option<BackgroundPosition> = None;
+    let mut chosen_size: Option<BackgroundSize> = None;
+    let mut chosen_repeat: Option<BackgroundRepeat> = None;
+    let mut fallback_position: Option<BackgroundPosition> = None;
+    let mut fallback_size: Option<BackgroundSize> = None;
+    let mut fallback_repeat: Option<BackgroundRepeat> = None;
     let last = layers.len().saturating_sub(1);
     for (index, layer) in layers.iter().enumerate() {
         if trim(layer).is_empty() {
             return Err(ValueError::invalid(property, "empty background layer"));
         }
-        let groups = split_whitespace(layer);
         let mut layer_color = None;
         let mut layer_image: Option<BackgroundImage> = None;
-        for group in groups {
-            let component = single(&group)
-                .ok_or_else(|| ValueError::invalid(property, "unexpected background component"))?;
-            if let Some(parsed) = color_from_components(&group, context) {
+        let mut layer_repeat: Option<BackgroundRepeat> = None;
+        let mut position_tokens: Vec<Component> = Vec::new();
+        let mut size_tokens: Vec<Component> = Vec::new();
+        let mut saw_slash = false;
+        for component in layer.iter().filter(|component| {
+            !matches!(component, Component::Whitespace | Component::Comment)
+        }) {
+            if matches!(component, Component::Comma) {
+                return Err(ValueError::invalid(
+                    property,
+                    "unexpected background component",
+                ));
+            }
+            if matches!(component, Component::Delim('/')) {
+                if saw_slash {
+                    return Err(ValueError::invalid(
+                        property,
+                        "duplicate / in background shorthand",
+                    ));
+                }
+                saw_slash = true;
+                continue;
+            }
+            if let Some(parsed) = color_from_components(std::slice::from_ref(component), context) {
                 if index != last {
                     return Err(ValueError::invalid(
                         property,
@@ -2617,32 +3121,116 @@ fn parse_background_shorthand(
                 layer_image = Some(BackgroundImage::None);
                 continue;
             }
+            if let Component::Ident(value) = component {
+                let lower = value.to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "repeat" | "repeat-x" | "repeat-y" | "no-repeat" | "space" | "round"
+                ) {
+                    if lower == "space" || lower == "round" {
+                        return Err(ValueError::unsupported(
+                            property,
+                            format!("background-repeat: {lower} is not supported"),
+                        ));
+                    }
+                    if layer_repeat.is_some() {
+                        return Err(ValueError::unsupported(
+                            property,
+                            "two-value background-repeat is not supported",
+                        ));
+                    }
+                    let PropertyValue::BackgroundRepeat(repeat) =
+                        parse_background_repeat(std::slice::from_ref(component), property)?
+                    else {
+                        return Err(ValueError::invalid(
+                            property,
+                            "unexpected background repeat value",
+                        ));
+                    };
+                    layer_repeat = Some(repeat);
+                    continue;
+                }
+            }
+            if matches!(component, Component::Url(_)) {
+                return Err(ValueError::unsupported(
+                    property,
+                    "background url() images are not supported",
+                ));
+            }
             if let Some((name, inner)) = function_components(component) {
-                let parsed = if name.eq_ignore_ascii_case("linear-gradient") {
-                    parse_linear_gradient(inner, context)
+                if name.eq_ignore_ascii_case("linear-gradient") {
+                    let parsed = parse_linear_gradient(inner, context)
                         .map(BackgroundImage::LinearGradient)
-                        .ok_or_else(|| ValueError::unsupported(property, "unsupported gradient"))?
-                } else if name.eq_ignore_ascii_case("radial-gradient") {
-                    parse_radial_gradient(inner, context)
+                        .ok_or_else(|| ValueError::unsupported(property, "unsupported gradient"))?;
+                    if layer_image.is_some() {
+                        return Err(ValueError::invalid(property, "duplicate background image"));
+                    }
+                    layer_image = Some(parsed);
+                    continue;
+                }
+                if name.eq_ignore_ascii_case("radial-gradient") {
+                    let parsed = parse_radial_gradient(inner, context)
                         .map(BackgroundImage::RadialGradient)
-                        .ok_or_else(|| ValueError::unsupported(property, "unsupported gradient"))?
-                } else {
+                        .ok_or_else(|| ValueError::unsupported(property, "unsupported gradient"))?;
+                    if layer_image.is_some() {
+                        return Err(ValueError::invalid(property, "duplicate background image"));
+                    }
+                    layer_image = Some(parsed);
+                    continue;
+                }
+                if !name.eq_ignore_ascii_case("calc") {
                     return Err(ValueError::unsupported(
                         property,
-                        "background positions, repeats, and images are not supported",
+                        "background images other than linear-gradient() and radial-gradient() are not supported",
                     ));
-                };
-                if layer_image.is_some() {
-                    return Err(ValueError::invalid(property, "duplicate background image"));
                 }
-                layer_image = Some(parsed);
-                continue;
             }
-            return Err(ValueError::unsupported(
-                property,
-                "background positions, repeats, and images are not supported",
-            ));
+            if saw_slash {
+                size_tokens.push(component.clone());
+            } else {
+                position_tokens.push(component.clone());
+            }
         }
+        let mut layer_position = None;
+        if !position_tokens.is_empty() {
+            let PropertyValue::BackgroundPosition(position) =
+                parse_background_position(&position_tokens, context, property)?
+            else {
+                return Err(ValueError::invalid(
+                    property,
+                    "unexpected background-position value",
+                ));
+            };
+            layer_position = Some(position);
+        }
+        let mut layer_size = None;
+        if saw_slash {
+            if position_tokens.is_empty() {
+                return Err(ValueError::invalid(
+                    property,
+                    "background shorthand requires a position before /",
+                ));
+            }
+            if size_tokens.is_empty() {
+                return Err(ValueError::invalid(
+                    property,
+                    "expected background-size after /",
+                ));
+            }
+            let PropertyValue::BackgroundSize(size) =
+                parse_background_size(&size_tokens, context, property)?
+            else {
+                return Err(ValueError::invalid(
+                    property,
+                    "unexpected background-size value",
+                ));
+            };
+            layer_size = Some(size);
+        }
+        let has_gradient = matches!(
+            &layer_image,
+            Some(BackgroundImage::LinearGradient(_) | BackgroundImage::RadialGradient(_))
+        );
         match layer_image {
             // An explicit `none` layer contributes no gradient.
             Some(BackgroundImage::None) | None => {}
@@ -2656,6 +3244,27 @@ fn parse_background_shorthand(
                 gradient = Some(parsed);
             }
         }
+        if has_gradient {
+            chosen_position = Some(layer_position.unwrap_or_default());
+            chosen_size = Some(layer_size.unwrap_or_default());
+            chosen_repeat = Some(layer_repeat.unwrap_or_default());
+        } else {
+            if let Some(position) = layer_position {
+                if fallback_position.is_none() {
+                    fallback_position = Some(position);
+                }
+            }
+            if let Some(size) = layer_size {
+                if fallback_size.is_none() {
+                    fallback_size = Some(size);
+                }
+            }
+            if let Some(repeat) = layer_repeat {
+                if fallback_repeat.is_none() {
+                    fallback_repeat = Some(repeat);
+                }
+            }
+        }
         if let Some(parsed) = layer_color {
             color = parsed;
         }
@@ -2664,6 +3273,20 @@ fn parse_background_shorthand(
     Ok(vec![
         (PropertyId::BackgroundColor, PropertyValue::Color(color)),
         (PropertyId::BackgroundImage, PropertyValue::BackgroundImage(image)),
+        (
+            PropertyId::BackgroundPosition,
+            PropertyValue::BackgroundPosition(
+                chosen_position.or(fallback_position).unwrap_or_default(),
+            ),
+        ),
+        (
+            PropertyId::BackgroundSize,
+            PropertyValue::BackgroundSize(chosen_size.or(fallback_size).unwrap_or_default()),
+        ),
+        (
+            PropertyId::BackgroundRepeat,
+            PropertyValue::BackgroundRepeat(chosen_repeat.or(fallback_repeat).unwrap_or_default()),
+        ),
     ])
 }
 
