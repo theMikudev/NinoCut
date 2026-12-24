@@ -29,8 +29,9 @@
 //! uncompressed BMP (8-bit palette, 16-bit 555/565, 24-bit BGR, 32-bit BGRA),
 //! TGA (uncompressed/RLE true-color, grayscale, and color-mapped), DDS
 //! (uncompressed bitmask RGBA/BGRA/RGB/L8/A8, R5G6B5, DXT1/DXT3/DXT5,
-//! ATI2/BC5U, and DX10 basics), KTX2 (uncompressed 2D 8-bit
-//! R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB top-level mip), ICO/CUR
+//! ATI1/BC4U/BC4_UNORM, ATI2/BC5U, and DX10 basics), KTX2 (uncompressed 2D
+//! 8-bit R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB plus BC1_RGB/BC1_RGBA/BC3/
+//! BC4/BC5 block-compressed 2D top-level mip with partial-block crop), ICO/CUR
 //! (embedded PNG or BMP DIB entries; CUR hotspots validated and ignored for
 //! selection), XBM (bit 1 opaque black / bit 0 transparent, deterministic
 //! alpha-threshold encode), XPM (XPM3 palette subset with #RGB/#RRGGBB/#RRGGBBAA,

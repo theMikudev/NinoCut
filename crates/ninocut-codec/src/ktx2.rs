@@ -4,14 +4,23 @@
 //! the identifier, the level index, the bounded level data ranges, and the
 //! Khronos Data Format Descriptor (DFD) before allocating pixels. Only
 //! uncompressed (`supercompressionScheme == 0`) 2D single-face, non-array,
-//! non-3D textures in a small set of 8-bit `vkFormat` values are supported:
-//! `R8_UNORM` (9), `R8G8_UNORM` (16), `R8G8B8_UNORM`/`SRGB` (23/29),
-//! `B8G8R8_UNORM`/`SRGB` (30/36), `R8G8B8A8_UNORM`/`SRGB` (37/43), and
-//! `B8G8R8A8_UNORM`/`SRGB` (44/50). `typeSize` must be 1 (as required for
-//! unpacked 8-bit component formats), the DFD must be the Khronos basic
-//! RGBSDA block matching the format's bytesPlane and samples, and straight
-//! alpha is required. Only level 0 (the base mip) is decoded; trailing mip
-//! levels are ignored after their index entries and ranges are validated.
+//! non-3D textures are supported. Uncompressed formats are `R8_UNORM` (9),
+//! `R8G8_UNORM` (16), `R8G8B8_UNORM`/`SRGB` (23/29), `B8G8R8_UNORM`/`SRGB`
+//! (30/36), `R8G8B8A8_UNORM`/`SRGB` (37/43), and `B8G8R8A8_UNORM`/`SRGB`
+//! (44/50). Block-compressed formats are `BC1_RGB_UNORM`/`SRGB` (131/132),
+//! `BC1_RGBA_UNORM`/`SRGB` (133/134), `BC3_UNORM`/`SRGB` (137/138),
+//! `BC4_UNORM` (139), and `BC5_UNORM` (141); BC4/BC5 SNORM (140/142),
+//! BC6H/BC7, ETC, ASTC, and other formats are unsupported. `typeSize` must be
+//! 1 (as required for unpacked 8-bit and `_BLOCK` formats), the DFD must be
+//! the Khronos basic block matching the format's color model, texel block
+//! dimensions, bytesPlane, and samples (straight alpha), and sRGB vkFormats
+//! require the SRGB transfer function with LINEAR-qualified alpha samples.
+//! BC blocks reuse the DDS decoders: BC1_RGB's special value is opaque black
+//! while BC1_RGBA's is transparent; BC3 decodes color and interpolated alpha;
+//! BC4 outputs `[r,0,0,255]`; BC5 outputs `[r,g,0,255]`. Non-multiple-of-4
+//! dimensions crop partial blocks. sRGB bytes are returned as-is in RGBA8
+//! without linearization. Only level 0 (the base mip) is decoded; trailing
+//! mip levels are ignored after their index entries and ranges are validated.
 //!
 //! BasisLZ, Zstandard, ZLIB, vendor, and other supercompression schemes,
 //! `VK_FORMAT_UNDEFINED` (0), other `vkFormat` values, premultiplied-alpha
@@ -29,6 +38,7 @@
 //! Decoding and encoding are bounded to 256 MiB input/output, 16,384 pixels
 //! per side, and 64 Mi pixels.
 
+use crate::dds::{decode_blocks, DdsBlockCodec};
 use crate::{CodecError, ContainerFormat, Frame, MediaInfo};
 
 /// Maximum supported KTX2 side length in pixels.
@@ -58,11 +68,29 @@ const VK_FORMAT_R8G8B8A8_UNORM: u32 = 37;
 const VK_FORMAT_R8G8B8A8_SRGB: u32 = 43;
 const VK_FORMAT_B8G8R8A8_UNORM: u32 = 44;
 const VK_FORMAT_B8G8R8A8_SRGB: u32 = 50;
+const VK_FORMAT_BC1_RGB_UNORM_BLOCK: u32 = 131;
+const VK_FORMAT_BC1_RGB_SRGB_BLOCK: u32 = 132;
+const VK_FORMAT_BC1_RGBA_UNORM_BLOCK: u32 = 133;
+const VK_FORMAT_BC1_RGBA_SRGB_BLOCK: u32 = 134;
+const VK_FORMAT_BC3_UNORM_BLOCK: u32 = 137;
+const VK_FORMAT_BC3_SRGB_BLOCK: u32 = 138;
+const VK_FORMAT_BC4_UNORM_BLOCK: u32 = 139;
+const VK_FORMAT_BC4_SNORM_BLOCK: u32 = 140;
+const VK_FORMAT_BC5_UNORM_BLOCK: u32 = 141;
+const VK_FORMAT_BC5_SNORM_BLOCK: u32 = 142;
+const VK_FORMAT_BC6H_UFLOAT_BLOCK: u32 = 143;
+const VK_FORMAT_BC6H_SFLOAT_BLOCK: u32 = 144;
+const VK_FORMAT_BC7_UNORM_BLOCK: u32 = 145;
+const VK_FORMAT_BC7_SRGB_BLOCK: u32 = 146;
 
 const KHR_DF_VENDOR_ID_KHRONOS: u32 = 0;
 const KHR_DF_TYPE_BASIC_FORMAT: u32 = 0;
 const KHR_DF_MAX_BASIC_VERSION: u32 = 2;
 const KHR_DF_MODEL_RGBSDA: u8 = 1;
+const KHR_DF_MODEL_BC1A: u8 = 128;
+const KHR_DF_MODEL_BC3: u8 = 130;
+const KHR_DF_MODEL_BC4: u8 = 131;
+const KHR_DF_MODEL_BC5: u8 = 132;
 const KHR_DF_TRANSFER_UNSPECIFIED: u8 = 0;
 const KHR_DF_TRANSFER_LINEAR: u8 = 1;
 const KHR_DF_TRANSFER_SRGB: u8 = 2;
@@ -79,6 +107,9 @@ const KTX2_ENCODE_DFD_BYTES: usize = 4 + KTX2_ENCODE_DFD_BLOCK_BYTES;
 const KTX2_ENCODE_DFD_OFFSET: usize = KTX2_HEADER_BYTES + KTX2_LEVEL_INDEX_ENTRY_BYTES;
 const KTX2_ENCODE_LEVEL_OFFSET: usize = KTX2_ENCODE_DFD_OFFSET + KTX2_ENCODE_DFD_BYTES;
 
+const KTX2_BLOCK_DIMENSIONS_4X4X1: u32 = 0x0000_0303;
+const KHR_DF_CHANNEL_BC1A_ALPHA: u8 = 1;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ktx2Layout {
     R8,
@@ -89,22 +120,9 @@ enum Ktx2Layout {
     Bgra,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Ktx2Format {
-    vk_format: u32,
-    name: &'static str,
-    layout: Ktx2Layout,
-    bytes_per_pixel: u8,
-    srgb: bool,
-}
-
-impl Ktx2Format {
-    const fn is_srgb(self) -> bool {
-        self.srgb
-    }
-
+impl Ktx2Layout {
     fn memory_channels(self) -> &'static [u8] {
-        match self.layout {
+        match self {
             Ktx2Layout::R8 => &[KHR_DF_CHANNEL_RED],
             Ktx2Layout::R8G8 => &[KHR_DF_CHANNEL_RED, KHR_DF_CHANNEL_GREEN],
             Ktx2Layout::Rgb => &[
@@ -133,7 +151,7 @@ impl Ktx2Format {
     }
 
     fn decode_pixel(self, source: &[u8]) -> [u8; 4] {
-        match self.layout {
+        match self {
             Ktx2Layout::R8 => [source[0], 0, 0, 255],
             Ktx2Layout::R8G8 => [source[0], source[1], 0, 255],
             Ktx2Layout::Rgb => [source[0], source[1], source[2], 255],
@@ -142,9 +160,154 @@ impl Ktx2Format {
             Ktx2Layout::Bgra => [source[2], source[1], source[0], source[3]],
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ktx2Pixels {
+    Uncompressed(Ktx2Layout),
+    Blocks(DdsBlockCodec),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Ktx2ExpectedSample {
+    bit_offset: u16,
+    bit_length: u8,
+    channel: u8,
+    sample_upper: u32,
+}
+
+const KTX2_BLOCK_SAMPLE_UPPER: u32 = u32::MAX;
+
+static KTX2_BC1_RGB_SAMPLES: [Ktx2ExpectedSample; 1] = [Ktx2ExpectedSample {
+    bit_offset: 0,
+    bit_length: 64,
+    channel: KHR_DF_CHANNEL_RED,
+    sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
+}];
+static KTX2_BC1_RGBA_SAMPLES: [Ktx2ExpectedSample; 1] = [Ktx2ExpectedSample {
+    bit_offset: 0,
+    bit_length: 64,
+    channel: KHR_DF_CHANNEL_BC1A_ALPHA,
+    sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
+}];
+static KTX2_BC3_SAMPLES: [Ktx2ExpectedSample; 2] = [
+    Ktx2ExpectedSample {
+        bit_offset: 0,
+        bit_length: 64,
+        channel: KHR_DF_CHANNEL_ALPHA,
+        sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
+    },
+    Ktx2ExpectedSample {
+        bit_offset: 64,
+        bit_length: 64,
+        channel: KHR_DF_CHANNEL_RED,
+        sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
+    },
+];
+static KTX2_BC4_SAMPLES: [Ktx2ExpectedSample; 1] = [Ktx2ExpectedSample {
+    bit_offset: 0,
+    bit_length: 64,
+    channel: KHR_DF_CHANNEL_RED,
+    sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
+}];
+static KTX2_BC5_SAMPLES: [Ktx2ExpectedSample; 2] = [
+    Ktx2ExpectedSample {
+        bit_offset: 0,
+        bit_length: 64,
+        channel: KHR_DF_CHANNEL_RED,
+        sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
+    },
+    Ktx2ExpectedSample {
+        bit_offset: 64,
+        bit_length: 64,
+        channel: KHR_DF_CHANNEL_GREEN,
+        sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
+    },
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Ktx2Format {
+    vk_format: u32,
+    name: &'static str,
+    pixels: Ktx2Pixels,
+    texel_size: u8,
+    srgb: bool,
+}
+
+impl Ktx2Format {
+    const fn is_srgb(self) -> bool {
+        self.srgb
+    }
+
+    const fn is_block_compressed(self) -> bool {
+        match self.pixels {
+            Ktx2Pixels::Uncompressed(_) => false,
+            Ktx2Pixels::Blocks(_) => true,
+        }
+    }
+
+    const fn block_codec(self) -> Option<DdsBlockCodec> {
+        match self.pixels {
+            Ktx2Pixels::Uncompressed(_) => None,
+            Ktx2Pixels::Blocks(codec) => Some(codec),
+        }
+    }
 
     const fn bits_per_pixel(self) -> u16 {
-        self.bytes_per_pixel as u16 * 8
+        match self.pixels {
+            Ktx2Pixels::Uncompressed(_) => self.texel_size as u16 * 8,
+            Ktx2Pixels::Blocks(codec) => codec.bits_per_pixel(),
+        }
+    }
+
+    const fn compression_label(self) -> &'static str {
+        match self.pixels {
+            Ktx2Pixels::Uncompressed(_) => "raw",
+            Ktx2Pixels::Blocks(codec) => codec.compression_label(),
+        }
+    }
+
+    fn color_model(self) -> u8 {
+        match self.vk_format {
+            VK_FORMAT_BC1_RGB_UNORM_BLOCK
+            | VK_FORMAT_BC1_RGB_SRGB_BLOCK
+            | VK_FORMAT_BC1_RGBA_UNORM_BLOCK
+            | VK_FORMAT_BC1_RGBA_SRGB_BLOCK => KHR_DF_MODEL_BC1A,
+            VK_FORMAT_BC3_UNORM_BLOCK | VK_FORMAT_BC3_SRGB_BLOCK => KHR_DF_MODEL_BC3,
+            VK_FORMAT_BC4_UNORM_BLOCK => KHR_DF_MODEL_BC4,
+            VK_FORMAT_BC5_UNORM_BLOCK => KHR_DF_MODEL_BC5,
+            _ => KHR_DF_MODEL_RGBSDA,
+        }
+    }
+
+    fn block_dimensions(self) -> u32 {
+        if self.is_block_compressed() {
+            KTX2_BLOCK_DIMENSIONS_4X4X1
+        } else {
+            0
+        }
+    }
+
+    fn expected_block_samples(self) -> &'static [Ktx2ExpectedSample] {
+        match self.vk_format {
+            VK_FORMAT_BC1_RGB_UNORM_BLOCK | VK_FORMAT_BC1_RGB_SRGB_BLOCK => {
+                &KTX2_BC1_RGB_SAMPLES[..]
+            }
+            VK_FORMAT_BC1_RGBA_UNORM_BLOCK | VK_FORMAT_BC1_RGBA_SRGB_BLOCK => {
+                &KTX2_BC1_RGBA_SAMPLES[..]
+            }
+            VK_FORMAT_BC3_UNORM_BLOCK | VK_FORMAT_BC3_SRGB_BLOCK => &KTX2_BC3_SAMPLES[..],
+            VK_FORMAT_BC4_UNORM_BLOCK => &KTX2_BC4_SAMPLES[..],
+            VK_FORMAT_BC5_UNORM_BLOCK => &KTX2_BC5_SAMPLES[..],
+            _ => &[],
+        }
+    }
+
+    fn memory_channels(self) -> &'static [u8] {
+        match self.pixels {
+            Ktx2Pixels::Uncompressed(layout) => layout.memory_channels(),
+            Ktx2Pixels::Blocks(_) => &[],
+        }
     }
 }
 
@@ -164,73 +327,151 @@ fn map_vk_format(vk_format: u32) -> Result<Ktx2Format, CodecError> {
         VK_FORMAT_R8_UNORM => Ktx2Format {
             vk_format,
             name: "R8_UNORM",
-            layout: Ktx2Layout::R8,
-            bytes_per_pixel: 1,
+            pixels: Ktx2Pixels::Uncompressed(Ktx2Layout::R8),
+            texel_size: 1,
             srgb: false,
         },
         VK_FORMAT_R8G8_UNORM => Ktx2Format {
             vk_format,
             name: "R8G8_UNORM",
-            layout: Ktx2Layout::R8G8,
-            bytes_per_pixel: 2,
+            pixels: Ktx2Pixels::Uncompressed(Ktx2Layout::R8G8),
+            texel_size: 2,
             srgb: false,
         },
         VK_FORMAT_R8G8B8_UNORM => Ktx2Format {
             vk_format,
             name: "R8G8B8_UNORM",
-            layout: Ktx2Layout::Rgb,
-            bytes_per_pixel: 3,
+            pixels: Ktx2Pixels::Uncompressed(Ktx2Layout::Rgb),
+            texel_size: 3,
             srgb: false,
         },
         VK_FORMAT_R8G8B8_SRGB => Ktx2Format {
             vk_format,
             name: "R8G8B8_SRGB",
-            layout: Ktx2Layout::Rgb,
-            bytes_per_pixel: 3,
+            pixels: Ktx2Pixels::Uncompressed(Ktx2Layout::Rgb),
+            texel_size: 3,
             srgb: true,
         },
         VK_FORMAT_B8G8R8_UNORM => Ktx2Format {
             vk_format,
             name: "B8G8R8_UNORM",
-            layout: Ktx2Layout::Bgr,
-            bytes_per_pixel: 3,
+            pixels: Ktx2Pixels::Uncompressed(Ktx2Layout::Bgr),
+            texel_size: 3,
             srgb: false,
         },
         VK_FORMAT_B8G8R8_SRGB => Ktx2Format {
             vk_format,
             name: "B8G8R8_SRGB",
-            layout: Ktx2Layout::Bgr,
-            bytes_per_pixel: 3,
+            pixels: Ktx2Pixels::Uncompressed(Ktx2Layout::Bgr),
+            texel_size: 3,
             srgb: true,
         },
         VK_FORMAT_R8G8B8A8_UNORM => Ktx2Format {
             vk_format,
             name: "R8G8B8A8_UNORM",
-            layout: Ktx2Layout::Rgba,
-            bytes_per_pixel: 4,
+            pixels: Ktx2Pixels::Uncompressed(Ktx2Layout::Rgba),
+            texel_size: 4,
             srgb: false,
         },
         VK_FORMAT_R8G8B8A8_SRGB => Ktx2Format {
             vk_format,
             name: "R8G8B8A8_SRGB",
-            layout: Ktx2Layout::Rgba,
-            bytes_per_pixel: 4,
+            pixels: Ktx2Pixels::Uncompressed(Ktx2Layout::Rgba),
+            texel_size: 4,
             srgb: true,
         },
         VK_FORMAT_B8G8R8A8_UNORM => Ktx2Format {
             vk_format,
             name: "B8G8R8A8_UNORM",
-            layout: Ktx2Layout::Bgra,
-            bytes_per_pixel: 4,
+            pixels: Ktx2Pixels::Uncompressed(Ktx2Layout::Bgra),
+            texel_size: 4,
             srgb: false,
         },
         VK_FORMAT_B8G8R8A8_SRGB => Ktx2Format {
             vk_format,
             name: "B8G8R8A8_SRGB",
-            layout: Ktx2Layout::Bgra,
-            bytes_per_pixel: 4,
+            pixels: Ktx2Pixels::Uncompressed(Ktx2Layout::Bgra),
+            texel_size: 4,
             srgb: true,
         },
+        VK_FORMAT_BC1_RGB_UNORM_BLOCK => Ktx2Format {
+            vk_format,
+            name: "BC1_RGB_UNORM",
+            pixels: Ktx2Pixels::Blocks(DdsBlockCodec::Bc1Opaque),
+            texel_size: 8,
+            srgb: false,
+        },
+        VK_FORMAT_BC1_RGB_SRGB_BLOCK => Ktx2Format {
+            vk_format,
+            name: "BC1_RGB_SRGB",
+            pixels: Ktx2Pixels::Blocks(DdsBlockCodec::Bc1Opaque),
+            texel_size: 8,
+            srgb: true,
+        },
+        VK_FORMAT_BC1_RGBA_UNORM_BLOCK => Ktx2Format {
+            vk_format,
+            name: "BC1_RGBA_UNORM",
+            pixels: Ktx2Pixels::Blocks(DdsBlockCodec::Bc1),
+            texel_size: 8,
+            srgb: false,
+        },
+        VK_FORMAT_BC1_RGBA_SRGB_BLOCK => Ktx2Format {
+            vk_format,
+            name: "BC1_RGBA_SRGB",
+            pixels: Ktx2Pixels::Blocks(DdsBlockCodec::Bc1),
+            texel_size: 8,
+            srgb: true,
+        },
+        VK_FORMAT_BC3_UNORM_BLOCK => Ktx2Format {
+            vk_format,
+            name: "BC3_UNORM",
+            pixels: Ktx2Pixels::Blocks(DdsBlockCodec::Bc3),
+            texel_size: 16,
+            srgb: false,
+        },
+        VK_FORMAT_BC3_SRGB_BLOCK => Ktx2Format {
+            vk_format,
+            name: "BC3_SRGB",
+            pixels: Ktx2Pixels::Blocks(DdsBlockCodec::Bc3),
+            texel_size: 16,
+            srgb: true,
+        },
+        VK_FORMAT_BC4_UNORM_BLOCK => Ktx2Format {
+            vk_format,
+            name: "BC4_UNORM",
+            pixels: Ktx2Pixels::Blocks(DdsBlockCodec::Bc4),
+            texel_size: 8,
+            srgb: false,
+        },
+        VK_FORMAT_BC5_UNORM_BLOCK => Ktx2Format {
+            vk_format,
+            name: "BC5_UNORM",
+            pixels: Ktx2Pixels::Blocks(DdsBlockCodec::Bc5),
+            texel_size: 16,
+            srgb: false,
+        },
+        VK_FORMAT_BC4_SNORM_BLOCK => {
+            return Err(CodecError::Unsupported(
+                "KTX2 vkFormat 140 (BC4_SNORM) is not supported; only UNORM BC4 (139) is supported"
+                    .to_string(),
+            ));
+        }
+        VK_FORMAT_BC5_SNORM_BLOCK => {
+            return Err(CodecError::Unsupported(
+                "KTX2 vkFormat 142 (BC5_SNORM) is not supported; only UNORM BC5 (141) is supported"
+                    .to_string(),
+            ));
+        }
+        VK_FORMAT_BC6H_UFLOAT_BLOCK | VK_FORMAT_BC6H_SFLOAT_BLOCK => {
+            return Err(CodecError::Unsupported(format!(
+                "KTX2 vkFormat {vk_format} (BC6H) is not supported; supported formats are R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50), BC1_RGB_UNORM/SRGB (131/132), BC1_RGBA_UNORM/SRGB (133/134), BC3_UNORM/SRGB (137/138), BC4_UNORM (139), and BC5_UNORM (141)"
+            )));
+        }
+        VK_FORMAT_BC7_UNORM_BLOCK | VK_FORMAT_BC7_SRGB_BLOCK => {
+            return Err(CodecError::Unsupported(format!(
+                "KTX2 vkFormat {vk_format} (BC7) is not supported; supported formats are R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50), BC1_RGB_UNORM/SRGB (131/132), BC1_RGBA_UNORM/SRGB (133/134), BC3_UNORM/SRGB (137/138), BC4_UNORM (139), and BC5_UNORM (141)"
+            )));
+        }
         0 => {
             return Err(CodecError::Unsupported(
                 "KTX2 vkFormat 0 (VK_FORMAT_UNDEFINED) is not supported without a supported supercompression scheme"
@@ -239,7 +480,7 @@ fn map_vk_format(vk_format: u32) -> Result<Ktx2Format, CodecError> {
         }
         other => {
             return Err(CodecError::Unsupported(format!(
-                "KTX2 vkFormat {other} is not supported; supported formats are R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB (37/43), and B8G8R8A8_UNORM/SRGB (44/50)"
+                "KTX2 vkFormat {other} is not supported; supported formats are R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50), BC1_RGB_UNORM/SRGB (131/132), BC1_RGBA_UNORM/SRGB (133/134), BC3_UNORM/SRGB (137/138), BC4_UNORM (139), and BC5_UNORM (141)"
             )));
         }
     };
@@ -309,13 +550,36 @@ fn map_dimension_error(error: CodecError) -> CodecError {
     }
 }
 
-fn required_alignment(bytes_per_pixel: u8) -> usize {
-    let bpp = usize::from(bytes_per_pixel);
-    // lcm(bpp, 4) for 1..=4 byte texels.
-    match bpp {
-        1 | 2 | 4 => 4,
-        3 => 12,
-        _ => 4,
+fn required_alignment(texel_size: u8) -> usize {
+    let size = usize::from(texel_size);
+    // lcm(texel_size, 4); compressed 8/16-byte blocks align to 8/16.
+    let gcd = if size % 4 == 0 {
+        4
+    } else if size % 2 == 0 {
+        2
+    } else {
+        1
+    };
+    size / gcd * 4
+}
+
+fn expected_level0_size(
+    format: Ktx2Format,
+    width: u32,
+    height: u32,
+) -> Result<u64, CodecError> {
+    if let Some(codec) = format.block_codec() {
+        let blocks_x = (u64::from(width) + 3) / 4;
+        let blocks_y = (u64::from(height) + 3) / 4;
+        blocks_x
+            .checked_mul(blocks_y)
+            .and_then(|blocks| blocks.checked_mul(codec.block_bytes() as u64))
+            .ok_or_else(|| CodecError::Unsupported("KTX2 level 0 size overflows".to_string()))
+    } else {
+        u64::from(width)
+            .checked_mul(u64::from(height))
+            .and_then(|pixels| pixels.checked_mul(u64::from(format.texel_size)))
+            .ok_or_else(|| CodecError::Unsupported("KTX2 level 0 size overflows".to_string()))
     }
 }
 
@@ -347,10 +611,7 @@ fn parse_dfd(dfd: &[u8], format: Ktx2Format) -> Result<(), CodecError> {
         let version = word1 & 0xFFFF;
         let block_size = usize::try_from(word1 >> 16)
             .map_err(|_| CodecError::Decode("KTX2 DFD block size overflows".to_string()))?;
-        if block_size < 8
-            || block_size % 4 != 0
-            || block_size > dfd.len() - position
-        {
+        if block_size < 8 || block_size % 4 != 0 || block_size > dfd.len() - position {
             return Err(CodecError::Decode(format!(
                 "KTX2 DFD descriptor block size {block_size} is invalid"
             )));
@@ -380,9 +641,10 @@ fn parse_dfd(dfd: &[u8], format: Ktx2Format) -> Result<(), CodecError> {
             let plane_word0 = read_u32_le(dfd, position + 16, "DFD basic block")?;
             let plane_word1 = read_u32_le(dfd, position + 20, "DFD basic block")?;
 
-            if color_model != KHR_DF_MODEL_RGBSDA {
+            let expected_color_model = format.color_model();
+            if color_model != expected_color_model {
                 return Err(CodecError::Decode(format!(
-                    "KTX2 DFD color model {color_model} must be RGBSDA (1) for vkFormat {} ({})",
+                    "KTX2 DFD color model {color_model} must be {expected_color_model} for vkFormat {} ({})",
                     format.vk_format, format.name
                 )));
             }
@@ -412,98 +674,167 @@ fn parse_dfd(dfd: &[u8], format: Ktx2Format) -> Result<(), CodecError> {
                     "KTX2 DFD flags 0x{flags:02X} contain reserved bits"
                 )));
             }
-            if block_dimensions != 0 {
-                return Err(CodecError::Decode(
-                    "KTX2 DFD texel block dimensions must be 1x1x1x1 for uncompressed formats"
-                        .to_string(),
-                ));
+            let expected_block_dimensions = format.block_dimensions();
+            if block_dimensions != expected_block_dimensions {
+                return Err(CodecError::Decode(format!(
+                    "KTX2 DFD texel block dimensions 0x{block_dimensions:08X} must be 0x{expected_block_dimensions:08X} for vkFormat {} ({})",
+                    format.vk_format, format.name
+                )));
             }
-            if plane_word0 & 0xFF != u32::from(format.bytes_per_pixel)
+            let expected_plane = u32::from(format.texel_size);
+            if plane_word0 & 0xFF != expected_plane
                 || (plane_word0 >> 8) != 0
                 || plane_word1 != 0
             {
+                let unit = if format.is_block_compressed() {
+                    "texel block"
+                } else {
+                    "texel"
+                };
                 return Err(CodecError::Decode(format!(
-                    "KTX2 DFD bytesPlane does not match the {}-byte texel size of vkFormat {} ({})",
-                    format.bytes_per_pixel, format.vk_format, format.name
+                    "KTX2 DFD bytesPlane does not match the {}-byte {unit} size of vkFormat {} ({})",
+                    format.texel_size, format.vk_format, format.name
                 )));
             }
 
             let sample_count = (block_size - 24) / 16;
+            let expected_samples = format.expected_block_samples();
             let expected_channels = format.memory_channels();
-            if sample_count != expected_channels.len() {
+            let expected_sample_count = if format.is_block_compressed() {
+                expected_samples.len()
+            } else {
+                expected_channels.len()
+            };
+            if sample_count != expected_sample_count {
                 return Err(CodecError::Decode(format!(
                     "KTX2 DFD sample count {sample_count} does not match vkFormat {} ({}) which requires {} samples",
-                    format.vk_format,
-                    format.name,
-                    expected_channels.len()
+                    format.vk_format, format.name, expected_sample_count
                 )));
             }
-            let mut seen_mask = 0u8;
-            for sample_index in 0..sample_count {
-                let sample_offset = position + 24 + sample_index * 16;
-                let sample_word0 = read_u32_le(dfd, sample_offset, "DFD sample")?;
-                let sample_word1 = read_u32_le(dfd, sample_offset + 4, "DFD sample")?;
-                let lower = read_u32_le(dfd, sample_offset + 8, "DFD sample")?;
-                let upper = read_u32_le(dfd, sample_offset + 12, "DFD sample")?;
-                let bit_offset = (sample_word0 & 0xFFFF) as usize;
-                let bit_length = ((sample_word0 >> 16) & 0xFF) + 1;
-                let channel_byte = ((sample_word0 >> 24) & 0xFF) as u8;
-                if bit_length != 8 {
-                    return Err(CodecError::Decode(format!(
-                        "KTX2 DFD sample {sample_index} bit length must be 8 for 8-bit vkFormat {}",
-                        format.name
-                    )));
+            if format.is_block_compressed() {
+                for sample_index in 0..sample_count {
+                    let sample_offset = position + 24 + sample_index * 16;
+                    let sample_word0 = read_u32_le(dfd, sample_offset, "DFD sample")?;
+                    let sample_word1 = read_u32_le(dfd, sample_offset + 4, "DFD sample")?;
+                    let lower = read_u32_le(dfd, sample_offset + 8, "DFD sample")?;
+                    let upper = read_u32_le(dfd, sample_offset + 12, "DFD sample")?;
+                    let bit_offset = (sample_word0 & 0xFFFF) as usize;
+                    let bit_length = ((sample_word0 >> 16) & 0xFF) + 1;
+                    let channel_byte = ((sample_word0 >> 24) & 0xFF) as u8;
+                    let Some(&expected_sample) = expected_samples.get(sample_index) else {
+                        return Err(CodecError::Decode(format!(
+                            "KTX2 DFD sample {sample_index} is missing for block-compressed {}",
+                            format.name
+                        )));
+                    };
+                    if bit_length != u32::from(expected_sample.bit_length) {
+                        return Err(CodecError::Decode(format!(
+                            "KTX2 DFD sample {sample_index} bit length must be {} for block-compressed vkFormat {}",
+                            expected_sample.bit_length, format.name
+                        )));
+                    }
+                    if bit_offset != usize::from(expected_sample.bit_offset) {
+                        return Err(CodecError::Decode(format!(
+                            "KTX2 DFD sample {sample_index} bit offset {bit_offset} must be {} for block-compressed vkFormat {}",
+                            expected_sample.bit_offset, format.name
+                        )));
+                    }
+                    let qualifiers = if expected_sample.channel == KHR_DF_CHANNEL_ALPHA
+                        && format.is_srgb()
+                    {
+                        KHR_DF_SAMPLE_DATATYPE_LINEAR
+                    } else {
+                        0
+                    };
+                    let expected_byte = expected_sample.channel | qualifiers;
+                    if channel_byte != expected_byte {
+                        return Err(CodecError::Decode(format!(
+                            "KTX2 DFD sample {sample_index} channel/qualifiers 0x{channel_byte:02X} does not match expected 0x{expected_byte:02X} for block-compressed {}",
+                            format.name
+                        )));
+                    }
+                    if sample_word1 != 0 {
+                        return Err(CodecError::Decode(format!(
+                            "KTX2 DFD sample positions must be zero for 2D block-compressed vkFormat {} (sample {sample_index})",
+                            format.name
+                        )));
+                    }
+                    if lower != 0 || upper != expected_sample.sample_upper {
+                        return Err(CodecError::Decode(format!(
+                            "KTX2 DFD sample {sample_index} range must be 0..={} for block-compressed {}",
+                            expected_sample.sample_upper, format.name
+                        )));
+                    }
                 }
-                if bit_offset % 8 != 0 {
-                    return Err(CodecError::Decode(format!(
-                        "KTX2 DFD sample {sample_index} bit offset {bit_offset} is not byte-aligned"
-                    )));
+            } else {
+                let mut seen_mask = 0u8;
+                for sample_index in 0..sample_count {
+                    let sample_offset = position + 24 + sample_index * 16;
+                    let sample_word0 = read_u32_le(dfd, sample_offset, "DFD sample")?;
+                    let sample_word1 = read_u32_le(dfd, sample_offset + 4, "DFD sample")?;
+                    let lower = read_u32_le(dfd, sample_offset + 8, "DFD sample")?;
+                    let upper = read_u32_le(dfd, sample_offset + 12, "DFD sample")?;
+                    let bit_offset = (sample_word0 & 0xFFFF) as usize;
+                    let bit_length = ((sample_word0 >> 16) & 0xFF) + 1;
+                    let channel_byte = ((sample_word0 >> 24) & 0xFF) as u8;
+                    if bit_length != 8 {
+                        return Err(CodecError::Decode(format!(
+                            "KTX2 DFD sample {sample_index} bit length must be 8 for 8-bit vkFormat {}",
+                            format.name
+                        )));
+                    }
+                    if bit_offset % 8 != 0 {
+                        return Err(CodecError::Decode(format!(
+                            "KTX2 DFD sample {sample_index} bit offset {bit_offset} is not byte-aligned"
+                        )));
+                    }
+                    let byte_index = bit_offset / 8;
+                    if byte_index >= expected_channels.len() {
+                        return Err(CodecError::Decode(format!(
+                            "KTX2 DFD sample {sample_index} bit offset {bit_offset} is out of range for {}",
+                            format.name
+                        )));
+                    }
+                    let bit = 1u8 << byte_index;
+                    if seen_mask & bit != 0 {
+                        return Err(CodecError::Decode(format!(
+                            "KTX2 DFD contains duplicate samples for texel byte {byte_index}"
+                        )));
+                    }
+                    seen_mask |= bit;
+                    let expected_channel = expected_channels[byte_index];
+                    let qualifiers = if expected_channel == KHR_DF_CHANNEL_ALPHA && format.is_srgb()
+                    {
+                        KHR_DF_SAMPLE_DATATYPE_LINEAR
+                    } else {
+                        0
+                    };
+                    let expected_byte = expected_channel | qualifiers;
+                    if channel_byte != expected_byte {
+                        return Err(CodecError::Decode(format!(
+                            "KTX2 DFD sample {sample_index} channel/qualifiers 0x{channel_byte:02X} does not match expected 0x{expected_byte:02X} for texel byte {byte_index} of {}",
+                            format.name
+                        )));
+                    }
+                    if sample_word1 != 0 {
+                        return Err(CodecError::Decode(
+                            "KTX2 DFD sample positions must be zero for uncompressed 2D formats"
+                                .to_string(),
+                        ));
+                    }
+                    if lower != 0 || upper != 255 {
+                        return Err(CodecError::Decode(format!(
+                            "KTX2 DFD sample {sample_index} range must be 0..=255 for 8-bit normalized {}",
+                            format.name
+                        )));
+                    }
                 }
-                let byte_index = bit_offset / 8;
-                if byte_index >= expected_channels.len() {
-                    return Err(CodecError::Decode(format!(
-                        "KTX2 DFD sample {sample_index} bit offset {bit_offset} is out of range for {}",
-                        format.name
-                    )));
-                }
-                let bit = 1u8 << byte_index;
-                if seen_mask & bit != 0 {
-                    return Err(CodecError::Decode(format!(
-                        "KTX2 DFD contains duplicate samples for texel byte {byte_index}"
-                    )));
-                }
-                seen_mask |= bit;
-                let expected_channel = expected_channels[byte_index];
-                let qualifiers = if expected_channel == KHR_DF_CHANNEL_ALPHA && format.is_srgb() {
-                    KHR_DF_SAMPLE_DATATYPE_LINEAR
-                } else {
-                    0
-                };
-                let expected_byte = expected_channel | qualifiers;
-                if channel_byte != expected_byte {
-                    return Err(CodecError::Decode(format!(
-                        "KTX2 DFD sample {sample_index} channel/qualifiers 0x{channel_byte:02X} does not match expected 0x{expected_byte:02X} for texel byte {byte_index} of {}",
-                        format.name
-                    )));
-                }
-                if sample_word1 != 0 {
+                let expected_mask = (1u8 << expected_channels.len()) - 1;
+                if seen_mask != expected_mask {
                     return Err(CodecError::Decode(
-                        "KTX2 DFD sample positions must be zero for uncompressed 2D formats"
-                            .to_string(),
+                        "KTX2 DFD samples do not cover every texel byte".to_string(),
                     ));
                 }
-                if lower != 0 || upper != 255 {
-                    return Err(CodecError::Decode(format!(
-                        "KTX2 DFD sample {sample_index} range must be 0..=255 for 8-bit normalized {}",
-                        format.name
-                    )));
-                }
-            }
-            let expected_mask = (1u8 << expected_channels.len()) - 1;
-            if seen_mask != expected_mask {
-                return Err(CodecError::Decode(
-                    "KTX2 DFD samples do not cover every texel byte".to_string(),
-                ));
             }
             parsed_basic = true;
         }
@@ -660,11 +991,17 @@ fn parse_ktx2(bytes: &[u8]) -> Result<Ktx2Header, CodecError> {
             )));
         }
     }
-    let pixels = validate_dimensions(width, height).map_err(map_dimension_error)?;
+    validate_dimensions(width, height).map_err(map_dimension_error)?;
     let format = map_vk_format(vk_format)?;
     if type_size != 1 {
         return Err(CodecError::Decode(format!(
             "KTX2 typeSize {type_size} must be 1 for vkFormat {} ({})",
+            format.vk_format, format.name
+        )));
+    }
+    if format.is_block_compressed() && level_count == 0 {
+        return Err(CodecError::Decode(format!(
+            "KTX2 levelCount 0 is not allowed for block-compressed vkFormat {} ({})",
             format.vk_format, format.name
         )));
     }
@@ -753,13 +1090,11 @@ fn parse_ktx2(bytes: &[u8]) -> Result<Ktx2Header, CodecError> {
         ));
     }
 
-    let alignment = required_alignment(format.bytes_per_pixel);
+    let alignment = required_alignment(format.texel_size);
     let mut seen_ranges: Vec<(usize, usize)> = Vec::new();
     let mut level0_offset = 0usize;
     let mut level0_length = 0usize;
-    let level0_expected = pixels
-        .checked_mul(u64::from(format.bytes_per_pixel))
-        .ok_or_else(|| CodecError::Unsupported("KTX2 level 0 size overflows".to_string()))?;
+    let level0_expected = expected_level0_size(format, width, height)?;
     for level in 0..mip_levels {
         let entry_offset = KTX2_HEADER_BYTES
             + usize::try_from(level)
@@ -776,6 +1111,14 @@ fn parse_ktx2(bytes: &[u8]) -> Result<Ktx2Header, CodecError> {
         if byte_length == 0 {
             return Err(CodecError::Decode(format!(
                 "KTX2 level {level} byteLength must be positive"
+            )));
+        }
+        if format.is_block_compressed()
+            && byte_length % u64::from(format.texel_size) != 0
+        {
+            return Err(CodecError::Decode(format!(
+                "KTX2 level {level} byteLength {byte_length} must be a multiple of the {}-byte block size for {}",
+                format.texel_size, format.name
             )));
         }
         if level == 0 && byte_length != level0_expected {
@@ -835,8 +1178,10 @@ fn parse_ktx2(bytes: &[u8]) -> Result<Ktx2Header, CodecError> {
 /// Decode a KTX2 stream into an RGBA8 frame (straight alpha).
 ///
 /// Only level 0 (the base mip) is decoded; trailing mip levels are ignored
-/// after their level index entries and bounds are validated. Compressed
-/// supercompression schemes, unsupported formats, cubemaps, arrays, 3D/1D
+/// after their level index entries and bounds are validated. Block-compressed
+/// BC1/BC3/BC4/BC5 level 0 crops partial blocks for dimensions not divisible
+/// by four; sRGB variants return their stored encoded bytes unchanged.
+/// Supercompression schemes, unsupported formats, cubemaps, arrays, 3D/1D
 /// textures, premultiplied alpha, and resource limit violations return
 /// `CodecError::Unsupported`. Malformed or truncated input returns
 /// `CodecError::Decode`.
@@ -856,22 +1201,35 @@ pub fn decode_ktx2(bytes: &[u8]) -> Result<Frame, CodecError> {
     let data = bytes
         .get(header.level0_offset..data_end)
         .ok_or_else(|| CodecError::Decode("truncated KTX2 level 0 data".to_string()))?;
-    let bytes_per_pixel = usize::from(header.format.bytes_per_pixel);
-    let expected_data_length = usize::try_from(pixels)
-        .ok()
-        .and_then(|count| count.checked_mul(bytes_per_pixel))
-        .ok_or_else(|| CodecError::Decode("KTX2 level 0 size overflows".to_string()))?;
+    let expected_data_length = usize::try_from(expected_level0_size(
+        header.format,
+        header.width,
+        header.height,
+    )?)
+    .map_err(|_| CodecError::Decode("KTX2 level 0 size overflows".to_string()))?;
     if data.len() != expected_data_length {
         return Err(CodecError::Decode(
             "KTX2 level 0 data size does not match dimensions".to_string(),
         ));
     }
     let mut rgba = vec![0u8; output_bytes];
-    let mut destination = 0usize;
-    for source in data.chunks_exact(bytes_per_pixel) {
-        let pixel = header.format.decode_pixel(source);
-        rgba[destination..destination + 4].copy_from_slice(&pixel);
-        destination += 4;
+    match header.format.pixels {
+        Ktx2Pixels::Uncompressed(layout) => {
+            let bytes_per_pixel = usize::from(header.format.texel_size);
+            let mut destination = 0usize;
+            for source in data.chunks_exact(bytes_per_pixel) {
+                let pixel = layout.decode_pixel(source);
+                rgba[destination..destination + 4].copy_from_slice(&pixel);
+                destination += 4;
+            }
+        }
+        Ktx2Pixels::Blocks(codec) => {
+            let width = usize::try_from(header.width)
+                .map_err(|_| CodecError::Decode("KTX2 width overflows".to_string()))?;
+            let height = usize::try_from(header.height)
+                .map_err(|_| CodecError::Decode("KTX2 height overflows".to_string()))?;
+            decode_blocks(codec, data, width, height, &mut rgba)?;
+        }
     }
     Frame::new(header.width, header.height, rgba)
         .map_err(|error| CodecError::Decode(error.to_string()))
@@ -990,5 +1348,7 @@ pub(crate) fn probe_ktx2(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
     info.image_type_size = Some(header.type_size);
     info.image_mip_levels = Some(header.mip_levels);
     info.video_bits_per_pixel = Some(header.format.bits_per_pixel());
+    info.image_compression = Some(header.format.compression_label().to_string());
+    info.video_pixel_format = Some(header.format.name.to_string());
     Ok(info)
 }

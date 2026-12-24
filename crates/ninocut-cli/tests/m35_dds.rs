@@ -120,6 +120,10 @@ fn assert_capability(session: &TestSession, name: &str, extensions: Value) {
     let notes = entry["notes"].as_str().unwrap();
     assert!(notes.contains("A8R8G8B8"), "{notes}");
     assert!(notes.contains("DXT1"), "{notes}");
+    assert!(notes.contains("ATI1"), "{notes}");
+    assert!(notes.contains("BC4U"), "{notes}");
+    assert!(notes.contains("BC4_UNORM"), "{notes}");
+    assert!(notes.contains("BC4_SNORM"), "{notes}");
     assert!(notes.contains("DX10"), "{notes}");
     assert!(notes.to_lowercase().contains("cubemaps"), "{notes}");
 }
@@ -172,6 +176,15 @@ fn dxt1_dds_4x4() -> Vec<u8> {
         bits |= (index % 4) << (2 * index);
     }
     out.extend_from_slice(&bits.to_le_bytes());
+    out
+}
+
+fn bc4_dds_4x4(fourcc: [u8; 4], alpha: u8) -> Vec<u8> {
+    let mut out = dxt1_dds_4x4();
+    out.truncate(128);
+    out[84..88].copy_from_slice(&fourcc);
+    // alpha0 = alpha, alpha1 = 0, all selectors = 0 -> [alpha, 0, 0, 255].
+    out.extend_from_slice(&[alpha, 0, 0, 0, 0, 0, 0, 0]);
     out
 }
 
@@ -280,6 +293,58 @@ fn codec_dds_probe_convert_frames_assets_and_capabilities() {
     assert_eq!(&compressed_frame.rgba()[0..4], &[255, 0, 0, 255]);
     assert_eq!(&compressed_frame.rgba()[4..8], &[0, 0, 255, 255]);
     assert_eq!(&compressed_frame.rgba()[8..12], &[170, 0, 85, 255]);
+
+    // Handcrafted BC4 (ATI1/BC4U) compressed DDS probe/convert and signed rejection.
+    let bc4 = root.join("bc4.dds");
+    let bc4_bytes = bc4_dds_4x4(*b"ATI1", 200);
+    std::fs::write(&bc4, &bc4_bytes).unwrap();
+    let bc4_probe = ok(&session, &["codec", "probe", &path_str(&bc4)]);
+    assert_eq!(bc4_probe["format"], "dds");
+    assert_eq!(bc4_probe["info"]["video_bits_per_pixel"], 4);
+    assert_eq!(bc4_probe["info"]["video_pixel_format"], "ATI1");
+    assert_eq!(bc4_probe["info"]["image_compression"], "bc4");
+    let bc4u = root.join("bc4u.dds");
+    std::fs::write(&bc4u, bc4_dds_4x4(*b"BC4U", 200)).unwrap();
+    let bc4u_probe = ok(&session, &["codec", "probe", &path_str(&bc4u)]);
+    assert_eq!(bc4u_probe["info"]["video_pixel_format"], "BC4U");
+    assert_eq!(bc4u_probe["info"]["video_bits_per_pixel"], 4);
+    let bc4_png = root.join("bc4.png");
+    let converted = ok(
+        &session,
+        &[
+            "codec",
+            "convert",
+            &path_str(&bc4),
+            &path_str(&bc4_png),
+        ],
+    );
+    assert_eq!(converted["input_format"], "dds");
+    let bc4_frame = ninocut_codec::decode_png(&std::fs::read(&bc4_png).unwrap()).unwrap();
+    assert_eq!((bc4_frame.width(), bc4_frame.height()), (4, 4));
+    assert_eq!(&bc4_frame.rgba()[0..4], &[200, 0, 0, 255]);
+    let signed = root.join("signed.dds");
+    let mut signed_bytes = bc4_bytes.clone();
+    signed_bytes[84..88].copy_from_slice(b"BC4S");
+    std::fs::write(&signed, signed_bytes).unwrap();
+    let signed_out = root.join("signed.png");
+    let failure = err(
+        &session,
+        &[
+            "codec",
+            "convert",
+            &path_str(&signed),
+            &path_str(&signed_out),
+        ],
+        "not_implemented",
+    );
+    assert!(
+        failure["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("BC4S"),
+        "{failure}"
+    );
+    assert!(!signed_out.exists());
 
     // codec frames DDS one-frame input.
     let frames_out = root.join("frames-out");
@@ -435,6 +500,69 @@ fn codec_dds_probe_convert_frames_assets_and_capabilities() {
     assert!(pixel[0].abs_diff(200) <= 1, "{pixel:?}");
     assert!(pixel[1].abs_diff(100) <= 1, "{pixel:?}");
     assert!(pixel[2].abs_diff(50) <= 1, "{pixel:?}");
+    assert_eq!(pixel[3], 255);
+
+    // Compressed BC4 DDS asset import + engine rendering/validation.
+    let imported_bc4 = ok(
+        &session,
+        &[
+            "asset",
+            "import",
+            &path_str(&bc4),
+            "--id",
+            "pic_bc4",
+            "--filename",
+            "pic_bc4.dds",
+        ],
+    );
+    assert_eq!(imported_bc4["kind"], "image_dds");
+    ok(
+        &session,
+        &[
+            "node",
+            "create",
+            "--kind",
+            "image",
+            "--id",
+            "photo_bc4",
+            "--asset",
+            "pic_bc4",
+            "--size",
+            "8,8",
+            "--fit",
+            "fill",
+        ],
+    );
+    let rendered_bc4 = root.join("asset-render-dds-bc4.png");
+    let rendered = ok(
+        &session,
+        &[
+            "render",
+            "start",
+            "--output",
+            &path_str(&rendered_bc4),
+            "--frame",
+            "0",
+            "--backend",
+            "cpu",
+        ],
+    );
+    let warnings = rendered["warnings"].as_array().unwrap();
+    assert!(
+        !warnings.iter().any(|warning| {
+            warning["code"].as_str().is_some_and(|code| {
+                code.contains("missing") || code.contains("invalid") || code.contains("decode")
+            })
+        }),
+        "BC4 DDS image asset render must load cleanly: {warnings:?}"
+    );
+    let image = ninocut_codec::decode_png(&std::fs::read(&rendered_bc4).unwrap()).unwrap();
+    assert_eq!((image.width(), image.height()), (8, 8));
+    let center = (((4 * image.width()) + 4) * 4) as usize;
+    let pixel = &image.rgba()[center..center + 4];
+    assert!(pixel[0].abs_diff(200) <= 1, "{pixel:?}");
+    assert_eq!(pixel[1], 0, "{pixel:?}");
+    assert_eq!(pixel[2], 0, "{pixel:?}");
     assert_eq!(pixel[3], 255);
 
     let validated = ok(&session, &["project", "validate", "--stats"]);

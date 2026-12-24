@@ -18,17 +18,21 @@
 //! - `DDPF_ALPHA` 8-bit A8 (decoded to RGBA `[0, 0, 0, a]`).
 //! - FourCC `DXT1` (BC1, 4 bpp, including the 1-bit transparent mode),
 //!   `DXT3` (BC2, 8 bpp, explicit 4-bit alpha), `DXT5` (BC3, 8 bpp,
-//!   interpolated alpha), and `ATI2`/`BC5U` (BC5, 8 bpp, two BC4 blocks
-//!   decoded to `[r, g, 0, 255]`). BC2/BC3 color blocks always use the
-//!   4-color BC1 mode.
+//!   interpolated alpha), `ATI1`/`BC4U` (BC4 UNORM, 4 bpp, one 8-byte block
+//!   decoded to `[r, 0, 0, 255]`), and `ATI2`/`BC5U` (BC5 UNORM, 8 bpp,
+//!   two BC4 blocks decoded to `[r, g, 0, 255]`). Signed `BC4S` is rejected as
+//!   unsupported. BC2/BC3 color blocks always use the 4-color BC1 mode. Block
+//!   grids crop dimensions not divisible by four and require every block
+//!   byte to be present.
 //! - `DX10` extended header with DXGI formats `R8G8B8A8_UNORM` (28),
 //!   `R8G8B8A8_UNORM_SRGB` (29), `B8G8R8A8_UNORM` (87),
 //!   `B8G8R8X8_UNORM` (88), `B8G8R8A8_UNORM_SRGB` (91),
 //!   `B8G8R8X8_UNORM_SRGB` (93), `BC1_UNORM` (71), `BC1_UNORM_SRGB` (72),
 //!   `BC2_UNORM` (74), `BC2_UNORM_SRGB` (75), `BC3_UNORM` (77),
-//!   `BC3_UNORM_SRGB` (78), and `BC5_UNORM` (83). DX10 resource dimension
-//!   must be `TEXTURE2D` (3), array size must be 1, cubemaps are rejected,
-//!   and alpha mode `OPAQUE` forces alpha 255.
+//!   `BC3_UNORM_SRGB` (78), `BC4_UNORM` (80), and `BC5_UNORM` (83). Signed
+//!   `BC4_SNORM` (81) and `BC5_SNORM` (84) are rejected as unsupported.
+//!   DX10 resource dimension must be `TEXTURE2D` (3), array size must be 1,
+//!   cubemaps are rejected, and alpha mode `OPAQUE` forces alpha 255.
 //!
 //! Encoding writes a deterministic uncompressed 128-byte-header DDS with
 //! A8R8G8B8 masks (R 0x00FF0000, G 0x0000FF00, B 0x000000FF, A 0xFF000000),
@@ -92,6 +96,9 @@ const DDSCAPS_KNOWN_FLAGS: u32 = DDSCAPS_COMPLEX | DDSCAPS_TEXTURE | DDSCAPS_MIP
 const FOURCC_DXT1: u32 = u32::from_le_bytes(*b"DXT1");
 const FOURCC_DXT3: u32 = u32::from_le_bytes(*b"DXT3");
 const FOURCC_DXT5: u32 = u32::from_le_bytes(*b"DXT5");
+const FOURCC_ATI1: u32 = u32::from_le_bytes(*b"ATI1");
+const FOURCC_BC4U: u32 = u32::from_le_bytes(*b"BC4U");
+const FOURCC_BC4S: u32 = u32::from_le_bytes(*b"BC4S");
 const FOURCC_ATI2: u32 = u32::from_le_bytes(*b"ATI2");
 const FOURCC_BC5U: u32 = u32::from_le_bytes(*b"BC5U");
 const FOURCC_DX10: u32 = u32::from_le_bytes(*b"DX10");
@@ -144,25 +151,37 @@ impl DdsRgbFormat {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DdsBlockCodec {
+pub(crate) enum DdsBlockCodec {
     Bc1,
+    Bc1Opaque,
     Bc2,
     Bc3,
+    Bc4,
     Bc5,
 }
 
 impl DdsBlockCodec {
-    const fn block_bytes(self) -> usize {
+    pub(crate) const fn block_bytes(self) -> usize {
         match self {
-            Self::Bc1 => 8,
+            Self::Bc1 | Self::Bc1Opaque | Self::Bc4 => 8,
             Self::Bc2 | Self::Bc3 | Self::Bc5 => 16,
         }
     }
 
-    const fn bits_per_pixel(self) -> u16 {
+    pub(crate) const fn bits_per_pixel(self) -> u16 {
         match self {
-            Self::Bc1 => 4,
+            Self::Bc1 | Self::Bc1Opaque | Self::Bc4 => 4,
             Self::Bc2 | Self::Bc3 | Self::Bc5 => 8,
+        }
+    }
+
+    pub(crate) const fn compression_label(self) -> &'static str {
+        match self {
+            Self::Bc1 | Self::Bc1Opaque => "bc1",
+            Self::Bc2 => "bc2",
+            Self::Bc3 => "bc3",
+            Self::Bc4 => "bc4",
+            Self::Bc5 => "bc5",
         }
     }
 }
@@ -428,11 +447,28 @@ fn parse_dx10_format(
                 "BC3_UNORM_SRGB"
             },
         ),
+        80 => (
+            DdsPixelFormat::Blocks(DdsBlockCodec::Bc4),
+            4,
+            "BC4_UNORM",
+        ),
+        81 => {
+            return Err(CodecError::Unsupported(
+                "DDS DX10 BC4_SNORM (81) is not supported; only BC4_UNORM is supported"
+                    .to_string(),
+            ));
+        }
         83 => (
             DdsPixelFormat::Blocks(DdsBlockCodec::Bc5),
             8,
             "BC5_UNORM",
         ),
+        84 => {
+            return Err(CodecError::Unsupported(
+                "DDS DX10 BC5_SNORM (84) is not supported; only BC5_UNORM is supported"
+                    .to_string(),
+            ));
+        }
         87 | 91 => (
             DdsPixelFormat::Uncompressed(DdsRgbFormat {
                 r_mask: 0x00FF_0000,
@@ -638,6 +674,24 @@ fn parse_dds(bytes: &[u8]) -> Result<DdsHeader, CodecError> {
                         8,
                         "DXT5".to_string(),
                     ),
+                    FOURCC_ATI1 => (
+                        DDS_BASE_HEADER_BYTES,
+                        DdsPixelFormat::Blocks(DdsBlockCodec::Bc4),
+                        4,
+                        "ATI1".to_string(),
+                    ),
+                    FOURCC_BC4U => (
+                        DDS_BASE_HEADER_BYTES,
+                        DdsPixelFormat::Blocks(DdsBlockCodec::Bc4),
+                        4,
+                        "BC4U".to_string(),
+                    ),
+                    FOURCC_BC4S => {
+                        return Err(CodecError::Unsupported(
+                            "DDS FourCC 'BC4S' (signed BC4) is not supported; only UNORM BC4 (ATI1/BC4U) is supported"
+                                .to_string(),
+                        ));
+                    }
                     FOURCC_ATI2 => (
                         DDS_BASE_HEADER_BYTES,
                         DdsPixelFormat::Blocks(DdsBlockCodec::Bc5),
@@ -652,7 +706,7 @@ fn parse_dds(bytes: &[u8]) -> Result<DdsHeader, CodecError> {
                     ),
                     other => {
                         return Err(CodecError::Unsupported(format!(
-                            "DDS FourCC '{}' is not supported; supported are DXT1, DXT3, DXT5, ATI2, BC5U, and DX10",
+                            "DDS FourCC '{}' is not supported; supported are DXT1, DXT3, DXT5, ATI1, BC4U, ATI2, BC5U, and DX10",
                             fourcc_text(other)
                         )));
                     }
@@ -928,6 +982,13 @@ fn decode_dxt1_block(block: &[u8], out: &mut [[u8; 4]; 16]) {
     decode_bc1_color(block, false, out);
 }
 
+fn decode_bc1_opaque_block(block: &[u8], out: &mut [[u8; 4]; 16]) {
+    decode_bc1_color(block, false, out);
+    for pixel in out.iter_mut() {
+        pixel[3] = 255;
+    }
+}
+
 fn decode_dxt3_block(block: &[u8], out: &mut [[u8; 4]; 16]) {
     let mut color = [[0u8; 4]; 16];
     decode_bc1_color(&block[8..16], true, &mut color);
@@ -950,6 +1011,13 @@ fn decode_dxt5_block(block: &[u8], out: &mut [[u8; 4]; 16]) {
     }
 }
 
+fn decode_bc4_block(block: &[u8], out: &mut [[u8; 4]; 16]) {
+    let red = decode_bc4_alpha(&block[0..8]);
+    for index in 0..16usize {
+        out[index] = [red[index], 0, 0, 255];
+    }
+}
+
 fn decode_bc5_block(block: &[u8], out: &mut [[u8; 4]; 16]) {
     let red = decode_bc4_alpha(&block[0..8]);
     let green = decode_bc4_alpha(&block[8..16]);
@@ -961,13 +1029,17 @@ fn decode_bc5_block(block: &[u8], out: &mut [[u8; 4]; 16]) {
 fn decode_block(codec: DdsBlockCodec, block: &[u8], out: &mut [[u8; 4]; 16]) {
     match codec {
         DdsBlockCodec::Bc1 => decode_dxt1_block(block, out),
+        DdsBlockCodec::Bc1Opaque => decode_bc1_opaque_block(block, out),
         DdsBlockCodec::Bc2 => decode_dxt3_block(block, out),
         DdsBlockCodec::Bc3 => decode_dxt5_block(block, out),
+        DdsBlockCodec::Bc4 => decode_bc4_block(block, out),
         DdsBlockCodec::Bc5 => decode_bc5_block(block, out),
     }
 }
 
-fn decode_blocks(
+/// Decode a grid of BC blocks into a tightly packed RGBA8 buffer, cropping
+/// partial blocks at the width and height.
+pub(crate) fn decode_blocks(
     codec: DdsBlockCodec,
     data: &[u8],
     width: usize,
@@ -983,7 +1055,7 @@ fn decode_blocks(
         for block_x in 0..blocks_x {
             let block = data
                 .get(offset..offset + block_bytes)
-                .ok_or_else(|| CodecError::Decode("truncated DDS compressed pixel data".to_string()))?;
+                .ok_or_else(|| CodecError::Decode("truncated compressed pixel data".to_string()))?;
             offset += block_bytes;
             decode_block(codec, block, &mut pixels);
             for pixel_y in 0..4usize {
@@ -1167,6 +1239,10 @@ pub(crate) fn probe_dds(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
     info.has_video = true;
     info.video_codec = Some("dds".to_string());
     info.video_bits_per_pixel = Some(header.bits_per_pixel);
+    info.image_compression = Some(match header.pixel_format {
+        DdsPixelFormat::Uncompressed(_) => "raw".to_string(),
+        DdsPixelFormat::Blocks(codec) => codec.compression_label().to_string(),
+    });
     info.video_pixel_format = Some(header.pixel_format_label);
     Ok(info)
 }

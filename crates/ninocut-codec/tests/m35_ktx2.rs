@@ -55,11 +55,39 @@ fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
     bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }
 
+#[derive(Clone, Copy)]
+struct CompressedDfd {
+    block_bytes: u8,
+    color_model: u8,
+    samples: &'static [(u32, u8, u8)],
+}
+
 struct FormatSpec {
     vk_format: u32,
     bytes_per_pixel: u8,
     channels: &'static [u8],
     srgb: bool,
+    compressed: Option<CompressedDfd>,
+}
+
+fn compressed_format(
+    vk_format: u32,
+    block_bytes: u8,
+    color_model: u8,
+    samples: &'static [(u32, u8, u8)],
+    srgb: bool,
+) -> FormatSpec {
+    FormatSpec {
+        vk_format,
+        bytes_per_pixel: block_bytes,
+        channels: &[],
+        srgb,
+        compressed: Some(CompressedDfd {
+            block_bytes,
+            color_model,
+            samples,
+        }),
+    }
 }
 
 fn format_spec(vk_format: u32) -> FormatSpec {
@@ -69,61 +97,79 @@ fn format_spec(vk_format: u32) -> FormatSpec {
             bytes_per_pixel: 1,
             channels: &[0],
             srgb: false,
+            compressed: None,
         },
         16 => FormatSpec {
             vk_format,
             bytes_per_pixel: 2,
             channels: &[0, 1],
             srgb: false,
+            compressed: None,
         },
         23 => FormatSpec {
             vk_format,
             bytes_per_pixel: 3,
             channels: &[0, 1, 2],
             srgb: false,
+            compressed: None,
         },
         29 => FormatSpec {
             vk_format,
             bytes_per_pixel: 3,
             channels: &[0, 1, 2],
             srgb: true,
+            compressed: None,
         },
         30 => FormatSpec {
             vk_format,
             bytes_per_pixel: 3,
             channels: &[2, 1, 0],
             srgb: false,
+            compressed: None,
         },
         36 => FormatSpec {
             vk_format,
             bytes_per_pixel: 3,
             channels: &[2, 1, 0],
             srgb: true,
+            compressed: None,
         },
         37 => FormatSpec {
             vk_format,
             bytes_per_pixel: 4,
             channels: &[0, 1, 2, 15],
             srgb: false,
+            compressed: None,
         },
         43 => FormatSpec {
             vk_format,
             bytes_per_pixel: 4,
             channels: &[0, 1, 2, 15],
             srgb: true,
+            compressed: None,
         },
         44 => FormatSpec {
             vk_format,
             bytes_per_pixel: 4,
             channels: &[2, 1, 0, 15],
             srgb: false,
+            compressed: None,
         },
         50 => FormatSpec {
             vk_format,
             bytes_per_pixel: 4,
             channels: &[2, 1, 0, 15],
             srgb: true,
+            compressed: None,
         },
+        131 => compressed_format(131, 8, 128, &[(0, 64, 0)], false),
+        132 => compressed_format(132, 8, 128, &[(0, 64, 0)], true),
+        133 => compressed_format(133, 8, 128, &[(0, 64, 1)], false),
+        134 => compressed_format(134, 8, 128, &[(0, 64, 1)], true),
+        137 => compressed_format(137, 16, 130, &[(0, 64, 15), (64, 64, 0)], false),
+        138 => compressed_format(138, 16, 130, &[(0, 64, 15), (64, 64, 0)], true),
+        139 => compressed_format(139, 8, 131, &[(0, 64, 0)], false),
+        141 => compressed_format(141, 16, 132, &[(0, 64, 0), (64, 64, 1)], false),
         _ => panic!("unsupported test vkFormat {vk_format}"),
     }
 }
@@ -131,34 +177,66 @@ fn format_spec(vk_format: u32) -> FormatSpec {
 fn alignment(bytes_per_pixel: u8) -> usize {
     match bytes_per_pixel {
         3 => 12,
+        8 => 8,
+        16 => 16,
         _ => 4,
     }
 }
 
 fn build_dfd(spec: &FormatSpec) -> Vec<u8> {
-    let block_bytes = 24 + 16 * spec.channels.len();
+    let sample_count = match spec.compressed {
+        Some(compressed) => compressed.samples.len(),
+        None => spec.channels.len(),
+    };
+    let block_bytes = 24 + 16 * sample_count;
     let mut dfd = Vec::new();
     push_u32(&mut dfd, (4 + block_bytes) as u32);
     push_u32(&mut dfd, 0); // vendorId 0, descriptorType 0
     push_u32(&mut dfd, 2 | ((block_bytes as u32) << 16));
     let transfer = if spec.srgb { 2u32 } else { 1u32 };
-    push_u32(&mut dfd, 1 | (1 << 8) | (transfer << 16));
-    push_u32(&mut dfd, 0);
-    push_u32(&mut dfd, u32::from(spec.bytes_per_pixel));
-    push_u32(&mut dfd, 0);
-    for (byte_index, channel) in spec.channels.iter().enumerate() {
-        let channel_byte = if *channel == 15 && spec.srgb {
-            *channel | 0x10
-        } else {
-            *channel
-        };
+    if let Some(compressed) = spec.compressed {
         push_u32(
             &mut dfd,
-            (byte_index as u32 * 8) | (7 << 16) | (u32::from(channel_byte) << 24),
+            u32::from(compressed.color_model) | (1 << 8) | (transfer << 16),
         );
+        push_u32(&mut dfd, 0x0000_0303);
+        push_u32(&mut dfd, u32::from(compressed.block_bytes));
         push_u32(&mut dfd, 0);
+        for &(bit_offset, bit_length, channel) in compressed.samples {
+            let channel_byte = if channel == 15 && spec.srgb {
+                channel | 0x10
+            } else {
+                channel
+            };
+            push_u32(
+                &mut dfd,
+                bit_offset
+                    | ((u32::from(bit_length) - 1) << 16)
+                    | (u32::from(channel_byte) << 24),
+            );
+            push_u32(&mut dfd, 0);
+            push_u32(&mut dfd, 0);
+            push_u32(&mut dfd, u32::MAX);
+        }
+    } else {
+        push_u32(&mut dfd, 1 | (1 << 8) | (transfer << 16));
         push_u32(&mut dfd, 0);
-        push_u32(&mut dfd, 255);
+        push_u32(&mut dfd, u32::from(spec.bytes_per_pixel));
+        push_u32(&mut dfd, 0);
+        for (byte_index, channel) in spec.channels.iter().enumerate() {
+            let channel_byte = if *channel == 15 && spec.srgb {
+                *channel | 0x10
+            } else {
+                *channel
+            };
+            push_u32(
+                &mut dfd,
+                (byte_index as u32 * 8) | (7 << 16) | (u32::from(channel_byte) << 24),
+            );
+            push_u32(&mut dfd, 0);
+            push_u32(&mut dfd, 0);
+            push_u32(&mut dfd, 255);
+        }
     }
     assert_eq!(dfd.len(), 4 + block_bytes);
     dfd
@@ -173,7 +251,14 @@ fn build_ktx2_with_metadata(
     trailing_levels: &[&[u8]],
 ) -> Vec<u8> {
     let spec = format_spec(vk_format);
-    let expected_level0 = width as usize * height as usize * spec.bytes_per_pixel as usize;
+    let expected_level0 = match spec.compressed {
+        Some(compressed) => {
+            let blocks_x = (width as usize + 3) / 4;
+            let blocks_y = (height as usize + 3) / 4;
+            blocks_x * blocks_y * compressed.block_bytes as usize
+        }
+        None => width as usize * height as usize * spec.bytes_per_pixel as usize,
+    };
     assert_eq!(level0.len(), expected_level0);
     let level_count = 1 + trailing_levels.len() as u32;
     let index_end = 80 + 24 * level_count as usize;
@@ -232,6 +317,30 @@ fn build_ktx2_with_metadata(
 
 fn build_ktx2(vk_format: u32, width: u32, height: u32, level0: &[u8]) -> Vec<u8> {
     build_ktx2_with_metadata(vk_format, width, height, level0, &[], &[])
+}
+
+fn bc1_block(color0: u16, color1: u16, indices: &[u8; 16]) -> Vec<u8> {
+    let mut bits = 0u32;
+    for (index, selector) in indices.iter().enumerate() {
+        bits |= u32::from(*selector & 0x3) << (2 * index as u32);
+    }
+    let mut out = Vec::with_capacity(8);
+    out.extend_from_slice(&color0.to_le_bytes());
+    out.extend_from_slice(&color1.to_le_bytes());
+    out.extend_from_slice(&bits.to_le_bytes());
+    out
+}
+
+fn bc4_block(alpha0: u8, alpha1: u8, indices: &[u8; 16]) -> Vec<u8> {
+    let mut bits = 0u64;
+    for (index, selector) in indices.iter().enumerate() {
+        bits |= u64::from(*selector & 0x7) << (3 * index as u32);
+    }
+    let mut out = Vec::with_capacity(8);
+    out.push(alpha0);
+    out.push(alpha1);
+    out.extend_from_slice(&bits.to_le_bytes()[..6]);
+    out
 }
 
 fn expect_decode<T>(result: Result<T, CodecError>, fragment: &str) {
@@ -735,4 +844,355 @@ fn ktx2_rejects_unsupported_features_and_oversized_dimensions() {
 
     let oversized = Frame::black(MAX_KTX2_DIMENSION + 1, 1).unwrap();
     expect_unsupported(encode_ktx2(&oversized), "side limit");
+}
+
+#[test]
+fn ktx2_decodes_bc1_rgb_and_rgba_blocks_and_srgb() {
+    let indices: [u8; 16] = [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3];
+    let four_color = bc1_block(0xF800, 0x001F, &indices);
+    let palette = [
+        [255u8, 0, 0, 255],
+        [0, 0, 255, 255],
+        [170, 0, 85, 255],
+        [85, 0, 170, 255],
+    ];
+    for (vk_format, label) in [
+        (131u32, "BC1_RGB_UNORM"),
+        (132, "BC1_RGB_SRGB"),
+        (133, "BC1_RGBA_UNORM"),
+        (134, "BC1_RGBA_SRGB"),
+    ] {
+        let fixture = build_ktx2(vk_format, 4, 4, &four_color);
+        let frame = decode_ktx2(&fixture)
+            .unwrap_or_else(|error| panic!("decode vkFormat {vk_format}: {error:?}"));
+        for index in 0..16usize {
+            assert_eq!(
+                &frame.rgba()[index * 4..index * 4 + 4],
+                &palette[index % 4],
+                "vkFormat {vk_format}"
+            );
+        }
+        let info = probe_media(&fixture).unwrap();
+        assert_eq!(info.image_vk_format, Some(vk_format));
+        assert_eq!(info.image_type_size, Some(1));
+        assert_eq!(info.image_mip_levels, Some(1));
+        assert_eq!(info.video_bits_per_pixel, Some(4));
+        assert_eq!(info.video_pixel_format.as_deref(), Some(label));
+        assert_eq!(info.image_compression.as_deref(), Some("bc1"));
+    }
+
+    // 3-color mode: BC1_RGB uses opaque black, BC1_RGBA uses the 1-bit
+    // transparent special value; SRGB variants preserve raw bytes.
+    let three_color = bc1_block(0x001F, 0xF800, &indices);
+    let rgb = decode_ktx2(&build_ktx2(131, 4, 4, &three_color)).unwrap();
+    let rgba = decode_ktx2(&build_ktx2(133, 4, 4, &three_color)).unwrap();
+    let srgb_rgb = decode_ktx2(&build_ktx2(132, 4, 4, &three_color)).unwrap();
+    let srgb_rgba = decode_ktx2(&build_ktx2(134, 4, 4, &three_color)).unwrap();
+    assert_eq!(srgb_rgb, rgb);
+    assert_eq!(srgb_rgba, rgba);
+    let base = [[0u8, 0, 255, 255], [255, 0, 0, 255], [127, 0, 127, 255]];
+    for index in 0..16usize {
+        let selector = index % 4;
+        let offset = index * 4;
+        if selector < 3 {
+            assert_eq!(&rgb.rgba()[offset..offset + 4], &base[selector]);
+            assert_eq!(&rgba.rgba()[offset..offset + 4], &base[selector]);
+        } else {
+            assert_eq!(&rgb.rgba()[offset..offset + 4], &[0, 0, 0, 255]);
+            assert_eq!(&rgba.rgba()[offset..offset + 4], &[0, 0, 0, 0]);
+        }
+    }
+
+    // Non-multiple-of-4 dimensions crop partial blocks.
+    let mut grid = bc1_block(0xF800, 0x0000, &[0; 16]);
+    grid.extend_from_slice(&bc1_block(0x001F, 0x0000, &[0; 16]));
+    let odd = build_ktx2(133, 5, 3, &grid);
+    let frame = decode_ktx2(&odd).unwrap();
+    assert_eq!((frame.width(), frame.height()), (5, 3));
+    for y in 0..3usize {
+        for x in 0..5usize {
+            let expected = if x < 4 {
+                [255u8, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            };
+            let offset = (y * 5 + x) * 4;
+            assert_eq!(&frame.rgba()[offset..offset + 4], &expected);
+        }
+    }
+}
+
+#[test]
+fn ktx2_decodes_bc3_bc4_and_bc5_blocks() {
+    let alpha_indices: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7];
+    let white = bc1_block(0xFFFF, 0x0000, &[0; 16]);
+
+    // BC3: interpolated alpha (8-value mode) + white color block.
+    let mut bc3 = bc4_block(200, 100, &alpha_indices);
+    bc3.extend_from_slice(&white);
+    let alpha_palette = [200u8, 100, 185, 171, 157, 142, 128, 114];
+    for (vk_format, label) in [(137u32, "BC3_UNORM"), (138, "BC3_SRGB")] {
+        let fixture = build_ktx2(vk_format, 4, 4, &bc3);
+        let frame = decode_ktx2(&fixture).unwrap();
+        for index in 0..16usize {
+            let offset = index * 4;
+            assert_eq!(
+                &frame.rgba()[offset..offset + 4],
+                &[255, 255, 255, alpha_palette[index % 8]]
+            );
+        }
+        let info = probe_media(&fixture).unwrap();
+        assert_eq!(info.image_vk_format, Some(vk_format));
+        assert_eq!(info.video_bits_per_pixel, Some(8));
+        assert_eq!(info.video_pixel_format.as_deref(), Some(label));
+        assert_eq!(info.image_compression.as_deref(), Some("bc3"));
+    }
+
+    // BC3: 6-value alpha mode (a0 <= a1).
+    let mut bc3_six = bc4_block(50, 200, &alpha_indices);
+    bc3_six.extend_from_slice(&white);
+    let frame = decode_ktx2(&build_ktx2(137, 4, 4, &bc3_six)).unwrap();
+    let six = [50u8, 200, 80, 110, 140, 170, 0, 255];
+    for index in 0..16usize {
+        let offset = index * 4;
+        assert_eq!(
+            &frame.rgba()[offset..offset + 4],
+            &[255, 255, 255, six[index % 8]]
+        );
+    }
+
+    // BC3 odd 5x3 block grid crops partial blocks.
+    let mut bc3_grid = bc4_block(200, 100, &[0; 16]);
+    bc3_grid.extend_from_slice(&white);
+    bc3_grid.extend_from_slice(&bc4_block(50, 10, &[0; 16]));
+    bc3_grid.extend_from_slice(&white);
+    let frame = decode_ktx2(&build_ktx2(137, 5, 3, &bc3_grid)).unwrap();
+    for y in 0..3usize {
+        for x in 0..5usize {
+            let alpha = if x < 4 { 200 } else { 50 };
+            let offset = (y * 5 + x) * 4;
+            assert_eq!(&frame.rgba()[offset..offset + 4], &[255, 255, 255, alpha]);
+        }
+    }
+
+    // BC4 single-channel: R only, G/B=0, A=255.
+    let red_indices: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7];
+    let red_palette = [255u8, 0, 218, 182, 145, 109, 72, 36];
+    let bc4 = bc4_block(255, 0, &red_indices);
+    let fixture = build_ktx2(139, 4, 4, &bc4);
+    let frame = decode_ktx2(&fixture).unwrap();
+    for index in 0..16usize {
+        let offset = index * 4;
+        assert_eq!(
+            &frame.rgba()[offset..offset + 4],
+            &[red_palette[usize::from(red_indices[index])], 0, 0, 255]
+        );
+    }
+    let info = probe_media(&fixture).unwrap();
+    assert_eq!(info.image_vk_format, Some(139));
+    assert_eq!(info.video_bits_per_pixel, Some(4));
+    assert_eq!(info.video_pixel_format.as_deref(), Some("BC4_UNORM"));
+    assert_eq!(info.image_compression.as_deref(), Some("bc4"));
+    let mut bc4_grid = bc4_block(200, 0, &[0; 16]);
+    bc4_grid.extend_from_slice(&bc4_block(50, 0, &[0; 16]));
+    let frame = decode_ktx2(&build_ktx2(139, 5, 3, &bc4_grid)).unwrap();
+    for y in 0..3usize {
+        for x in 0..5usize {
+            let red = if x < 4 { 200 } else { 50 };
+            let offset = (y * 5 + x) * 4;
+            assert_eq!(&frame.rgba()[offset..offset + 4], &[red, 0, 0, 255]);
+        }
+    }
+
+    // BC5 dual-channel: R/G decoded, B=0, A=255.
+    let green_indices: [u8; 16] = [0, 2, 4, 6, 1, 3, 5, 7, 0, 2, 4, 6, 1, 3, 5, 7];
+    let green_palette = [0u8, 255, 51, 102, 153, 204, 0, 255];
+    let mut bc5 = bc4_block(255, 0, &red_indices);
+    bc5.extend_from_slice(&bc4_block(0, 255, &green_indices));
+    let fixture = build_ktx2(141, 4, 4, &bc5);
+    let frame = decode_ktx2(&fixture).unwrap();
+    for index in 0..16usize {
+        let offset = index * 4;
+        let expected = [
+            red_palette[usize::from(red_indices[index])],
+            green_palette[usize::from(green_indices[index])],
+            0,
+            255,
+        ];
+        assert_eq!(&frame.rgba()[offset..offset + 4], &expected);
+    }
+    let info = probe_media(&fixture).unwrap();
+    assert_eq!(info.image_vk_format, Some(141));
+    assert_eq!(info.video_bits_per_pixel, Some(8));
+    assert_eq!(info.video_pixel_format.as_deref(), Some("BC5_UNORM"));
+    assert_eq!(info.image_compression.as_deref(), Some("bc5"));
+    let mut bc5_grid = bc4_block(200, 0, &[0; 16]);
+    bc5_grid.extend_from_slice(&bc4_block(100, 0, &[0; 16]));
+    bc5_grid.extend_from_slice(&bc4_block(50, 0, &[0; 16]));
+    bc5_grid.extend_from_slice(&bc4_block(25, 0, &[0; 16]));
+    let frame = decode_ktx2(&build_ktx2(141, 5, 3, &bc5_grid)).unwrap();
+    for y in 0..3usize {
+        for x in 0..5usize {
+            let (red, green) = if x < 4 { (200, 100) } else { (50, 25) };
+            let offset = (y * 5 + x) * 4;
+            assert_eq!(&frame.rgba()[offset..offset + 4], &[red, green, 0, 255]);
+        }
+    }
+}
+
+#[test]
+fn ktx2_rejects_compressed_dfd_and_level_index_errors() {
+    let bc1 = bc1_block(0x001F, 0xF800, &[0; 16]);
+    let valid = build_ktx2(133, 4, 4, &bc1);
+    assert_eq!(
+        u32::from_le_bytes(valid[OFF_DFD_OFFSET..OFF_DFD_OFFSET + 4].try_into().unwrap()),
+        104
+    );
+    assert_eq!(
+        u32::from_le_bytes(valid[OFF_DFD_LENGTH..OFF_DFD_LENGTH + 4].try_into().unwrap()),
+        44
+    );
+    assert_eq!(
+        u64::from_le_bytes(valid[OFF_LEVEL0_OFFSET..OFF_LEVEL0_OFFSET + 8].try_into().unwrap()),
+        152
+    );
+    assert_eq!(
+        u64::from_le_bytes(valid[OFF_LEVEL0_LENGTH..OFF_LEVEL0_LENGTH + 8].try_into().unwrap()),
+        8
+    );
+    assert!(decode_ktx2(&valid).is_ok());
+    let probe = probe_media(&valid).unwrap();
+    assert_eq!(probe.image_vk_format, Some(133));
+    assert_eq!(probe.video_bits_per_pixel, Some(4));
+
+    let mut bad = valid.clone();
+    bad[OFF_DFD_WORD2] = 1;
+    expect_decode(decode_ktx2(&bad), "color model");
+    let mut bad = valid.clone();
+    bad[OFF_DFD_WORD2] = 130;
+    expect_decode(decode_ktx2(&bad), "color model");
+    let mut bad = valid.clone();
+    bad[OFF_DFD_WORD2 + 2] = 2;
+    expect_decode(decode_ktx2(&bad), "transfer function");
+    let mut srgb = build_ktx2(134, 4, 4, &bc1);
+    srgb[OFF_DFD_WORD2 + 2] = 1;
+    expect_decode(decode_ktx2(&srgb), "transfer function");
+    let mut bad = valid.clone();
+    bad[OFF_DFD_WORD2 + 3] = 2;
+    expect_decode(decode_ktx2(&bad), "flags");
+    let mut bad = valid.clone();
+    bad[OFF_DFD_WORD2 + 3] = 1;
+    expect_unsupported(decode_ktx2(&bad), "premultiplied");
+    let mut bad = valid.clone();
+    put_u32(&mut bad, OFF_DFD_WORD3, 0);
+    expect_decode(decode_ktx2(&bad), "texel block dimensions");
+    let mut bad = valid.clone();
+    put_u32(&mut bad, OFF_DFD_WORD3, 0x0000_0302);
+    expect_decode(decode_ktx2(&bad), "texel block dimensions");
+    let mut bad = valid.clone();
+    put_u32(&mut bad, OFF_DFD_WORD4, 16);
+    expect_decode(decode_ktx2(&bad), "bytesplane");
+    let mut bad = valid.clone();
+    bad[OFF_DFD_WORD4 + 1] = 1;
+    expect_decode(decode_ktx2(&bad), "bytesplane");
+    let mut bad = valid.clone();
+    put_u32(&mut bad, OFF_DFD_WORD1, 2 | (24 << 16));
+    expect_decode(decode_ktx2(&bad), "sample count");
+    let mut bad = valid.clone();
+    bad[OFF_DFD_SAMPLE0 + 2] = 7;
+    expect_decode(decode_ktx2(&bad), "bit length");
+    let mut bad = valid.clone();
+    bad[OFF_DFD_SAMPLE0 + 1] = 1;
+    expect_decode(decode_ktx2(&bad), "bit offset");
+    let mut bad = valid.clone();
+    bad[OFF_DFD_SAMPLE0 + 3] = 0;
+    expect_decode(decode_ktx2(&bad), "channel");
+    let mut bad = valid.clone();
+    bad[OFF_DFD_SAMPLE0 + 4] = 1;
+    expect_decode(decode_ktx2(&bad), "sample positions");
+    let mut bad = valid.clone();
+    bad[OFF_DFD_SAMPLE0 + 8] = 1;
+    expect_decode(decode_ktx2(&bad), "range");
+    let mut bad = valid.clone();
+    put_u32(&mut bad, OFF_DFD_SAMPLE0 + 12, 255);
+    expect_decode(decode_ktx2(&bad), "range");
+
+    // BC3 SRGB alpha samples must carry the LINEAR qualifier.
+    let alpha_indices: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7];
+    let mut bc3 = bc4_block(200, 100, &alpha_indices);
+    bc3.extend_from_slice(&bc1_block(0xFFFF, 0x0000, &[0; 16]));
+    let bc3_srgb = build_ktx2(138, 4, 4, &bc3);
+    let mut bad = bc3_srgb.clone();
+    bad[OFF_DFD_SAMPLE0 + 3] = 15;
+    expect_decode(decode_ktx2(&bad), "channel");
+    assert!(decode_ktx2(&bc3_srgb).is_ok());
+
+    // BC5 channels must be red then green at offsets 0/64.
+    let mut bc5 = bc4_block(255, 0, &[0; 16]);
+    bc5.extend_from_slice(&bc4_block(0, 255, &[0; 16]));
+    let mut bad = build_ktx2(141, 4, 4, &bc5);
+    bad[OFF_DFD_SAMPLE0 + 3] = 1;
+    bad[OFF_DFD_SAMPLE0 + 16 + 3] = 0;
+    expect_decode(decode_ktx2(&bad), "channel");
+
+    let mut bad = valid.clone();
+    put_u32(&mut bad, OFF_TYPE_SIZE, 2);
+    expect_decode(decode_ktx2(&bad), "typesize");
+    let mut bad = valid.clone();
+    put_u32(&mut bad, OFF_LEVELS, 0);
+    expect_decode(decode_ktx2(&bad), "levelcount 0");
+
+    let mut truncated = valid.clone();
+    truncated.pop();
+    expect_decode(decode_ktx2(&truncated), "truncated");
+    expect_decode(probe_media(&truncated), "truncated");
+    let mut bad = valid.clone();
+    put_u64(&mut bad, OFF_LEVEL0_LENGTH, 16);
+    put_u64(&mut bad, OFF_LEVEL0_UNCOMPRESSED, 16);
+    expect_decode(decode_ktx2(&bad), "level 0 data size");
+    let mut bad = valid.clone();
+    put_u64(&mut bad, OFF_LEVEL0_LENGTH, 4);
+    put_u64(&mut bad, OFF_LEVEL0_UNCOMPRESSED, 4);
+    expect_decode(decode_ktx2(&bad), "multiple of the 8-byte block size");
+    let mut bad = valid.clone();
+    put_u64(&mut bad, OFF_LEVEL0_OFFSET, 148);
+    expect_decode(decode_ktx2(&bad), "aligned to 8 bytes");
+    let mut bad = valid.clone();
+    put_u64(&mut bad, OFF_LEVEL0_OFFSET, 104);
+    expect_decode(decode_ktx2(&bad), "overlaps");
+    let mut bad = valid.clone();
+    put_u64(&mut bad, OFF_LEVEL0_OFFSET, 999_999);
+    expect_decode(decode_ktx2(&bad), "truncated");
+
+    let trailing = [0xAAu8; 8];
+    let multi = build_ktx2_with_metadata(133, 4, 4, &bc1, &[], &[&trailing]);
+    let frame = decode_ktx2(&multi).unwrap();
+    assert_eq!(&frame.rgba()[0..4], &[0, 0, 255, 255]);
+    assert_eq!(probe_media(&multi).unwrap().image_mip_levels, Some(2));
+    let level1_length = 80 + 24 + 8;
+    let mut bad = multi.clone();
+    put_u64(&mut bad, level1_length, 3);
+    put_u64(&mut bad, level1_length + 8, 3);
+    expect_decode(decode_ktx2(&bad), "multiple of the 8-byte block size");
+}
+
+#[test]
+fn ktx2_rejects_unsupported_compressed_formats() {
+    let bc1 = bc1_block(0x001F, 0xF800, &[0; 16]);
+    let valid = build_ktx2(133, 4, 4, &bc1);
+    for vk_format in [135u32, 136, 140, 142, 143, 144, 145, 146, 147, 157] {
+        let mut bytes = valid.clone();
+        put_u32(&mut bytes, OFF_VK_FORMAT, vk_format);
+        expect_unsupported(
+            decode_ktx2(&bytes),
+            &format!("vkformat {vk_format}"),
+        );
+        expect_unsupported(probe_media(&bytes), "not supported");
+    }
+    for (scheme, fragment) in [(1u32, "basislz"), (2, "zstandard"), (3, "zlib")] {
+        let mut bytes = valid.clone();
+        put_u32(&mut bytes, OFF_SCHEME, scheme);
+        expect_unsupported(decode_ktx2(&bytes), fragment);
+        expect_unsupported(probe_media(&bytes), fragment);
+    }
 }

@@ -1830,8 +1830,8 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   `image_color_type` (grayscale/rgb/indexed/grayscale_alpha/rgba), audio sample rate/channels/sample frames/duration,
   additive `audio_bits_per_sample` (FLAC-in-MP4/M4A), additive Ogg `stream_count`,
   optional `video_codec`/`audio_codec` labels (includes `cur`/(`xbm`/`xpm`/`pcx` image formats) plus DDS additive
-  `video_bits_per_pixel`/`video_pixel_format`, KTX2 additive
-  `image_vk_format`/`image_type_size`/`image_mip_levels`, and QOI/Netpbm/PSD/PCX/Sun Raster/SGI RGB
+  `video_bits_per_pixel`/`video_pixel_format`/`image_compression`, KTX2 additive
+  `image_vk_format`/`image_type_size`/`image_mip_levels`/`video_bits_per_pixel`/`video_pixel_format`/`image_compression`, and QOI/Netpbm/PSD/PCX/Sun Raster/SGI RGB
   additive `image_channels` (QOI 3|4, Netpbm source depth, PSD header count, PCX 1 indexed/3 rgb/4 rgba, Sun Raster 1/3/4, SGI RGB 1/2/3/4) with QOI
   `image_colorspace` (srgb|linear; null for other formats), PSD
   `image_color_mode` (rgb/grayscale/cmyk) and `image_compression` (raw/rle; null
@@ -1915,16 +1915,21 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   encodes deterministic 32-bit BGRA; DDS decodes legacy uncompressed bitmask
   formats (A8R8G8B8/X8R8G8B8/A8B8G8R8/X8B8G8R8, 24-bit RGB, 16-bit
   R5G6B5/A1R5G5B5/A4R4G4B4, generic contiguous masks, L8, A8), DXT1/BC1,
-  DXT3/BC2, DXT5/BC3, ATI2/BC5U, and basic DX10 formats (top-level mip only;
-  cubemaps/volume/arrays/DX10 1D/3D/premultiplied/unsupported typed
-  `unsupported`) and encodes deterministic uncompressed A8R8G8B8 BGRA with
-  straight alpha; KTX2 decodes uncompressed 2D 8-bit R8/R8G8/RGB/BGR/RGBA/BGRA
-  UNORM/SRGB vkFormat values (9/16/23/29/30/36/37/43/44/50) with strict
-  identifier/header/index/DFD/KVD validation, straight alpha, and level 0 only,
-  and encodes deterministic uncompressed VK_FORMAT_R8G8B8A8_UNORM (37)
-  preserving straight alpha (BasisLZ/Zstandard/ZLIB/other supercompression,
-  VK_FORMAT_UNDEFINED, other vkFormat, premultiplied alpha, 1D/3D/array/
-  cubemaps typed `unsupported`); TGA decodes uncompressed/RLE true-color
+  DXT3/BC2, DXT5/BC3, ATI1/BC4U, ATI2/BC5U, and basic DX10 formats including
+  BC4_UNORM (top-level mip only, strict block bounds, odd crop; signed
+  BC4S/BC4_SNORM/BC5_SNORM, cubemaps/volume/arrays/DX10
+  1D/3D/premultiplied/unsupported typed `unsupported`) and encodes deterministic
+  uncompressed A8R8G8B8 BGRA with straight alpha; KTX2 decodes 2D 8-bit
+  uncompressed R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB vkFormat values
+  (9/16/23/29/30/36/37/43/44/50) and block-compressed BC1_RGB/BC1_RGBA/BC3/
+  BC4/BC5 UNORM/SRGB (131/132/133/134/137/138/139/141; BC1A/BC3/BC4/BC5 DFD
+  models, 4x4x1 blocks, block-aligned level 0, partial-block crop, SRGB
+  transfer/linear alpha validation, straight alpha, level 0 only) with strict
+  identifier/header/index/DFD/KVD validation, and encodes deterministic
+  uncompressed VK_FORMAT_R8G8B8A8_UNORM (37) preserving straight alpha
+  (BasisLZ/Zstandard/ZLIB/other supercompression, VK_FORMAT_UNDEFINED, other
+  vkFormat including BC4_SNORM/BC5_SNORM/BC6H/BC7/ETC/ASTC, premultiplied
+  alpha, 1D/3D/array/cubemaps typed `unsupported`); TGA decodes uncompressed/RLE true-color
   24/32-bit, 8-bit grayscale and 8-bit color-mapped with all origins and encodes
   deterministic 24-bit (opaque) or 32-bit BGRA (alpha) TGA; ICO decodes type-1
   multi-entry PNG/BMP-DIB (deterministic largest area, highest depth, lowest

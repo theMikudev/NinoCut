@@ -33,7 +33,7 @@ pub struct MediaInfo {
     /// `grayscale`, or `cmyk`).
     pub image_color_mode: Option<String>,
     /// Image data compression when declared by metadata (for example PSD
-    /// `raw` or `rle`).
+    /// `raw` or `rle`; DDS/KTX2 `raw` or `bc1`..`bc5`).
     pub image_compression: Option<String>,
     /// Image channel/component count when declared by metadata (for example
     /// QOI 3 or 4, or Netpbm PBM/PGM 1, PPM 3, and PAM depth).
@@ -42,10 +42,10 @@ pub struct MediaInfo {
     /// `srgb` or `linear`).
     pub image_colorspace: Option<String>,
     /// KTX2 `vkFormat` Vulkan enum value when reported (for example 37 for
-    /// `VK_FORMAT_R8G8B8A8_UNORM`).
+    /// `VK_FORMAT_R8G8B8A8_UNORM` or 139 for `VK_FORMAT_BC4_UNORM_BLOCK`).
     pub image_vk_format: Option<u32>,
     /// KTX2 `typeSize` header field when reported (always 1 for the
-    /// supported unpacked 8-bit component formats).
+    /// supported unpacked 8-bit and block-compressed formats).
     pub image_type_size: Option<u32>,
     /// KTX2 effective mip level count when reported (`max(1, levelCount)`).
     pub image_mip_levels: Option<u32>,
@@ -63,7 +63,8 @@ pub struct MediaInfo {
     /// uncompressed bit depth or BC block bits per pixel).
     pub video_bits_per_pixel: Option<u16>,
     /// Video/image pixel format label when reported (for example
-    /// `A8R8G8B8`, `R8G8B8A8_UNORM`, or `DXT5` for DDS).
+    /// `A8R8G8B8`, `DXT5`, or `BC4_UNORM` for DDS, or `R8G8B8A8_UNORM`/
+    /// `BC1_RGB_UNORM` for KTX2).
     pub video_pixel_format: Option<String>,
     /// Native audio codec label when an audio track is present (for example
     /// `pcm`, `float`, `mp3`, `flac`, `aac`, `opus`, or `vorbis`).

@@ -13,6 +13,122 @@ const KTX2_IDENTIFIER: [u8; 12] = [
     0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A,
 ];
 
+fn push_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_u64(out: &mut Vec<u8>, value: u64) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn bc1_block(color0: u16, color1: u16, indices: &[u8; 16]) -> Vec<u8> {
+    let mut bits = 0u32;
+    for (index, selector) in indices.iter().enumerate() {
+        bits |= u32::from(*selector & 0x3) << (2 * index as u32);
+    }
+    let mut out = Vec::with_capacity(8);
+    out.extend_from_slice(&color0.to_le_bytes());
+    out.extend_from_slice(&color1.to_le_bytes());
+    out.extend_from_slice(&bits.to_le_bytes());
+    out
+}
+
+fn bc4_block(alpha0: u8, alpha1: u8, indices: &[u8; 16]) -> Vec<u8> {
+    let mut bits = 0u64;
+    for (index, selector) in indices.iter().enumerate() {
+        bits |= u64::from(*selector & 0x7) << (3 * index as u32);
+    }
+    let mut out = Vec::with_capacity(8);
+    out.push(alpha0);
+    out.push(alpha1);
+    out.extend_from_slice(&bits.to_le_bytes()[..6]);
+    out
+}
+
+fn compressed_ktx2_dfd(vk_format: u32) -> Vec<u8> {
+    let (block_bytes, model, samples): (u8, u8, &[(u32, u8, u8)]) = match vk_format {
+        131 | 132 => (8, 128, &[(0, 64, 0)]),
+        133 | 134 => (8, 128, &[(0, 64, 1)]),
+        137 | 138 => (16, 130, &[(0, 64, 15), (64, 64, 0)]),
+        139 => (8, 131, &[(0, 64, 0)]),
+        141 => (16, 132, &[(0, 64, 0), (64, 64, 1)]),
+        _ => panic!("unsupported test vkFormat {vk_format}"),
+    };
+    let srgb = matches!(vk_format, 132 | 134 | 138);
+    let transfer = if srgb { 2u32 } else { 1u32 };
+    let block = 24 + 16 * samples.len();
+    let mut dfd = Vec::new();
+    push_u32(&mut dfd, (4 + block) as u32);
+    push_u32(&mut dfd, 0);
+    push_u32(&mut dfd, 2 | ((block as u32) << 16));
+    push_u32(
+        &mut dfd,
+        u32::from(model) | (1 << 8) | (transfer << 16),
+    );
+    push_u32(&mut dfd, 0x0000_0303);
+    push_u32(&mut dfd, u32::from(block_bytes));
+    push_u32(&mut dfd, 0);
+    for &(bit_offset, bit_length, channel) in samples {
+        let channel_byte = if channel == 15 && srgb {
+            channel | 0x10
+        } else {
+            channel
+        };
+        push_u32(
+            &mut dfd,
+            bit_offset
+                | ((u32::from(bit_length) - 1) << 16)
+                | (u32::from(channel_byte) << 24),
+        );
+        push_u32(&mut dfd, 0);
+        push_u32(&mut dfd, 0);
+        push_u32(&mut dfd, u32::MAX);
+    }
+    dfd
+}
+
+fn build_compressed_ktx2(vk_format: u32, width: u32, height: u32, level0: &[u8]) -> Vec<u8> {
+    let block_bytes = if matches!(vk_format, 137 | 138 | 141) {
+        16usize
+    } else {
+        8usize
+    };
+    let expected =
+        (((width as usize + 3) / 4) * ((height as usize + 3) / 4)) * block_bytes;
+    assert_eq!(level0.len(), expected);
+    let dfd = compressed_ktx2_dfd(vk_format);
+    let dfd_offset = 80 + 24;
+    let dfd_end = dfd_offset + dfd.len();
+    let align = block_bytes;
+    let level0_offset = (dfd_end + align - 1) / align * align;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&KTX2_IDENTIFIER);
+    push_u32(&mut bytes, vk_format);
+    push_u32(&mut bytes, 1);
+    push_u32(&mut bytes, width);
+    push_u32(&mut bytes, height);
+    push_u32(&mut bytes, 0);
+    push_u32(&mut bytes, 0);
+    push_u32(&mut bytes, 1);
+    push_u32(&mut bytes, 1);
+    push_u32(&mut bytes, 0);
+    push_u32(&mut bytes, dfd_offset as u32);
+    push_u32(&mut bytes, dfd.len() as u32);
+    push_u32(&mut bytes, 0);
+    push_u32(&mut bytes, 0);
+    push_u64(&mut bytes, 0);
+    push_u64(&mut bytes, 0);
+    push_u64(&mut bytes, level0_offset as u64);
+    push_u64(&mut bytes, level0.len() as u64);
+    push_u64(&mut bytes, level0.len() as u64);
+    bytes.extend_from_slice(&dfd);
+    while bytes.len() < level0_offset {
+        bytes.push(0);
+    }
+    bytes.extend_from_slice(level0);
+    bytes
+}
+
 fn session_output(session: &TestSession, args: &[&str]) -> Output {
     session
         .command()
@@ -125,6 +241,13 @@ fn assert_capability(session: &TestSession, name: &str, extensions: Value) {
     assert!(notes.contains("KTX2"), "{notes}");
     assert!(notes.contains("vkFormat"), "{notes}");
     assert!(notes.contains("R8G8B8A8_UNORM"), "{notes}");
+    assert!(notes.contains("BC1_RGB_UNORM"), "{notes}");
+    assert!(notes.contains("BC1_RGBA_UNORM"), "{notes}");
+    assert!(notes.contains("BC3_UNORM"), "{notes}");
+    assert!(notes.contains("BC4_UNORM"), "{notes}");
+    assert!(notes.contains("BC4_SNORM"), "{notes}");
+    assert!(notes.contains("BC6H"), "{notes}");
+    assert!(notes.contains("BC7"), "{notes}");
     assert!(notes.contains("BasisLZ"), "{notes}");
     assert!(notes.contains("Zstandard"), "{notes}");
     assert!(notes.contains("supercompression"), "{notes}");
@@ -348,6 +471,84 @@ fn codec_ktx2_probe_convert_frames_assets_and_capabilities() {
     );
     assert!(!bad_out.exists());
 
+    // Handcrafted BC4 and BC1_RGBA block-compressed KTX2 probe/convert/frames.
+    let bc4_path = root.join("bc4.ktx2");
+    let bc4_bytes = build_compressed_ktx2(139, 4, 4, &bc4_block(200, 0, &[0; 16]));
+    std::fs::write(&bc4_path, &bc4_bytes).unwrap();
+    let bc4_probe = ok(&session, &["codec", "probe", &path_str(&bc4_path)]);
+    assert_eq!(bc4_probe["format"], "ktx2");
+    assert_eq!(bc4_probe["info"]["image_vk_format"], 139);
+    assert_eq!(bc4_probe["info"]["image_type_size"], 1);
+    assert_eq!(bc4_probe["info"]["image_mip_levels"], 1);
+    assert_eq!(bc4_probe["info"]["video_bits_per_pixel"], 4);
+    assert_eq!(bc4_probe["info"]["video_pixel_format"], "BC4_UNORM");
+    assert_eq!(bc4_probe["info"]["image_compression"], "bc4");
+    let bc4_png = root.join("bc4.png");
+    let converted = ok(
+        &session,
+        &[
+            "codec",
+            "convert",
+            &path_str(&bc4_path),
+            &path_str(&bc4_png),
+        ],
+    );
+    assert_eq!(converted["input_format"], "ktx2");
+    let bc4_frame = ninocut_codec::decode_png(&std::fs::read(&bc4_png).unwrap()).unwrap();
+    assert_eq!((bc4_frame.width(), bc4_frame.height()), (4, 4));
+    assert_eq!(&bc4_frame.rgba()[0..4], &[200, 0, 0, 255]);
+    let compressed_frames_out = root.join("compressed-frames-out");
+    let extracted = ok(
+        &session,
+        &[
+            "codec",
+            "frames",
+            &path_str(&bc4_path),
+            &path_str(&compressed_frames_out),
+        ],
+    );
+    assert_eq!(extracted["format"], "ktx2");
+    assert_eq!(extracted["frames"], 1);
+    let extracted_frame = ninocut_codec::decode_png(
+        &std::fs::read(compressed_frames_out.join("frame-000000.png")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(&extracted_frame.rgba()[0..4], &[200, 0, 0, 255]);
+    let bc1_path = root.join("bc1.ktx2");
+    std::fs::write(
+        &bc1_path,
+        build_compressed_ktx2(133, 4, 4, &bc1_block(0x001F, 0xF800, &[0; 16])),
+    )
+    .unwrap();
+    let bc1_probe = ok(&session, &["codec", "probe", &path_str(&bc1_path)]);
+    assert_eq!(bc1_probe["info"]["image_vk_format"], 133);
+    assert_eq!(bc1_probe["info"]["video_bits_per_pixel"], 4);
+    assert_eq!(bc1_probe["info"]["video_pixel_format"], "BC1_RGBA_UNORM");
+    assert_eq!(bc1_probe["info"]["image_compression"], "bc1");
+    let mut snorm_bytes = bc4_bytes.clone();
+    snorm_bytes[12..16].copy_from_slice(&140u32.to_le_bytes());
+    let snorm = root.join("bc4_snorm.ktx2");
+    std::fs::write(&snorm, snorm_bytes).unwrap();
+    let snorm_out = root.join("bc4_snorm.png");
+    let failure = err(
+        &session,
+        &[
+            "codec",
+            "convert",
+            &path_str(&snorm),
+            &path_str(&snorm_out),
+        ],
+        "not_implemented",
+    );
+    assert!(
+        failure["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("BC4_SNORM"),
+        "{failure}"
+    );
+    assert!(!snorm_out.exists());
+
     // Asset import + engine image rendering from KTX2.
     let imported = ok(
         &session,
@@ -409,6 +610,69 @@ fn codec_ktx2_probe_convert_frames_assets_and_capabilities() {
     assert!(pixel[0].abs_diff(200) <= 1, "{pixel:?}");
     assert!(pixel[1].abs_diff(100) <= 1, "{pixel:?}");
     assert!(pixel[2].abs_diff(50) <= 1, "{pixel:?}");
+    assert_eq!(pixel[3], 255);
+
+    // Compressed BC4 KTX2 asset import + engine rendering/validation.
+    let imported_bc4 = ok(
+        &session,
+        &[
+            "asset",
+            "import",
+            &path_str(&bc4_path),
+            "--id",
+            "pic_ktx2_bc4",
+            "--filename",
+            "pic_bc4.ktx2",
+        ],
+    );
+    assert_eq!(imported_bc4["kind"], "image_ktx2");
+    ok(
+        &session,
+        &[
+            "node",
+            "create",
+            "--kind",
+            "image",
+            "--id",
+            "photo_ktx2_bc4",
+            "--asset",
+            "pic_ktx2_bc4",
+            "--size",
+            "8,8",
+            "--fit",
+            "fill",
+        ],
+    );
+    let rendered_bc4 = root.join("asset-render-ktx2-bc4.png");
+    let rendered = ok(
+        &session,
+        &[
+            "render",
+            "start",
+            "--output",
+            &path_str(&rendered_bc4),
+            "--frame",
+            "0",
+            "--backend",
+            "cpu",
+        ],
+    );
+    let warnings = rendered["warnings"].as_array().unwrap();
+    assert!(
+        !warnings.iter().any(|warning| {
+            warning["code"].as_str().is_some_and(|code| {
+                code.contains("missing") || code.contains("invalid") || code.contains("decode")
+            })
+        }),
+        "BC4 KTX2 image asset render must load cleanly: {warnings:?}"
+    );
+    let image = ninocut_codec::decode_png(&std::fs::read(&rendered_bc4).unwrap()).unwrap();
+    assert_eq!((image.width(), image.height()), (8, 8));
+    let center = (((4 * image.width()) + 4) * 4) as usize;
+    let pixel = &image.rgba()[center..center + 4];
+    assert!(pixel[0].abs_diff(200) <= 1, "{pixel:?}");
+    assert_eq!(pixel[1], 0, "{pixel:?}");
+    assert_eq!(pixel[2], 0, "{pixel:?}");
     assert_eq!(pixel[3], 255);
 
     let validated = ok(&session, &["project", "validate", "--stats"]);

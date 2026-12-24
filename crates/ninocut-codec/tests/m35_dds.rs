@@ -723,6 +723,135 @@ fn dds_decodes_dxt1_dxt3_dxt5_and_bc5_blocks() {
     );
 }
 
+
+#[test]
+fn dds_decodes_bc4_unorm_blocks() {
+    let red_indices = [0u8, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7];
+    let block = bc4_block(255, 0, &red_indices);
+    let palette = [255u8, 0, 218, 182, 145, 109, 72, 36];
+    let ati1 = legacy_dds(
+        4,
+        4,
+        DDPF_FOURCC,
+        u32::from_le_bytes(*b"ATI1"),
+        0,
+        [0; 4],
+        &block,
+    );
+    let frame = decode_dds(&ati1).unwrap();
+    for index in 0..16usize {
+        let offset = index * 4;
+        assert_eq!(
+            &frame.rgba()[offset..offset + 4],
+            &[palette[usize::from(red_indices[index])], 0, 0, 255]
+        );
+    }
+    let info = probe_media(&ati1).unwrap();
+    assert_eq!(info.video_bits_per_pixel, Some(4));
+    assert_eq!(info.video_pixel_format.as_deref(), Some("ATI1"));
+    assert_eq!(info.image_compression.as_deref(), Some("bc4"));
+
+    let bc4u = legacy_dds(
+        4,
+        4,
+        DDPF_FOURCC,
+        u32::from_le_bytes(*b"BC4U"),
+        0,
+        [0; 4],
+        &block,
+    );
+    assert_eq!(decode_dds(&bc4u).unwrap(), frame);
+    let info = probe_media(&bc4u).unwrap();
+    assert_eq!(info.video_bits_per_pixel, Some(4));
+    assert_eq!(info.video_pixel_format.as_deref(), Some("BC4U"));
+    assert_eq!(info.image_compression.as_deref(), Some("bc4"));
+
+    let dx10 = dx10_dds(4, 4, 80, 3, 0, 1, 0, &block);
+    assert_eq!(decode_dds(&dx10).unwrap(), frame);
+    let info = probe_media(&dx10).unwrap();
+    assert_eq!(info.video_bits_per_pixel, Some(4));
+    assert_eq!(info.video_pixel_format.as_deref(), Some("BC4_UNORM"));
+    assert_eq!(info.image_compression.as_deref(), Some("bc4"));
+
+    // Non-multiple-of-4 grid requires two blocks and crops to 5x3.
+    let mut grid = bc4_block(200, 0, &[0; 16]);
+    grid.extend_from_slice(&bc4_block(50, 0, &[0; 16]));
+    let odd = legacy_dds(
+        5,
+        3,
+        DDPF_FOURCC,
+        u32::from_le_bytes(*b"ATI1"),
+        0,
+        [0; 4],
+        &grid,
+    );
+    let frame = decode_dds(&odd).unwrap();
+    assert_eq!((frame.width(), frame.height()), (5, 3));
+    for y in 0..3usize {
+        for x in 0..5usize {
+            let expected = if x < 4 {
+                [200u8, 0, 0, 255]
+            } else {
+                [50, 0, 0, 255]
+            };
+            let offset = (y * 5 + x) * 4;
+            assert_eq!(&frame.rgba()[offset..offset + 4], &expected);
+        }
+    }
+
+    // Short block payloads fail strictly; signed variants are unsupported.
+    let short = legacy_dds(
+        5,
+        3,
+        DDPF_FOURCC,
+        u32::from_le_bytes(*b"ATI1"),
+        0,
+        [0; 4],
+        &grid[..8],
+    );
+    expect_decode(decode_dds(&short), "truncated");
+    let short = legacy_dds(
+        4,
+        4,
+        DDPF_FOURCC,
+        u32::from_le_bytes(*b"BC4U"),
+        0,
+        [0; 4],
+        &block[..7],
+    );
+    expect_decode(decode_dds(&short), "truncated");
+    let bc4s = legacy_dds(
+        4,
+        4,
+        DDPF_FOURCC,
+        u32::from_le_bytes(*b"BC4S"),
+        0,
+        [0; 4],
+        &block,
+    );
+    expect_unsupported(decode_dds(&bc4s), "signed bc4");
+    expect_unsupported(decode_dds(&dx10_dds(4, 4, 81, 3, 0, 1, 0, &block)), "bc4_snorm");
+    expect_unsupported(
+        decode_dds(&dx10_dds(4, 4, 84, 3, 0, 1, 0, &[0; 16])),
+        "bc5_snorm",
+    );
+
+    let mut compressed = legacy_dds(
+        4,
+        4,
+        DDPF_FOURCC,
+        u32::from_le_bytes(*b"BC4U"),
+        0,
+        [0; 4],
+        &block,
+    );
+    put_u32(&mut compressed, OFF_FLAGS, 0x0000_1007 | DDSD_LINEARSIZE);
+    put_u32(&mut compressed, OFF_PITCH, 8);
+    assert!(decode_dds(&compressed).is_ok());
+    put_u32(&mut compressed, OFF_PITCH, 16);
+    expect_decode(decode_dds(&compressed), "linear size");
+}
+
 #[test]
 fn dds_decodes_dx10_basic_formats() {
     let rgba = dx10_dds(
@@ -1006,8 +1135,8 @@ fn dds_rejects_malformed_truncated_unsupported_and_oversized_inputs() {
     // Unsupported formats/features.
     let dxt2 = legacy_dds(4, 4, DDPF_FOURCC, u32::from_le_bytes(*b"DXT2"), 0, [0; 4], &[0; 16]);
     expect_unsupported(decode_dds(&dxt2), "dxt2");
-    let bc4 = legacy_dds(4, 4, DDPF_FOURCC, u32::from_le_bytes(*b"BC4U"), 0, [0; 4], &[0; 8]);
-    expect_unsupported(decode_dds(&bc4), "bc4u");
+    let bc4s = legacy_dds(4, 4, DDPF_FOURCC, u32::from_le_bytes(*b"BC4S"), 0, [0; 4], &[0; 8]);
+    expect_unsupported(decode_dds(&bc4s), "signed bc4");
     let yuv = legacy_dds(1, 1, DDPF_YUV, 0, 0, [0; 4], &[0; 4]);
     expect_unsupported(decode_dds(&yuv), "yuv");
     let lum_alpha = legacy_dds(1, 1, DDPF_LUMINANCE | DDPF_ALPHAPIXELS, 0, 8, [0xFF, 0, 0, 0xFF], &[0, 0]);
@@ -1068,6 +1197,10 @@ fn dds_rejects_malformed_truncated_unsupported_and_oversized_inputs() {
     expect_decode(decode_dds(&bad_dx10), "alpha mode");
     let bad_dx10 = dx10_dds(1, 1, 28, 9, 0, 1, 0, &[0; 4]);
     expect_decode(decode_dds(&bad_dx10), "resource dimension");
+    let bad_dx10 = dx10_dds(4, 4, 81, 3, 0, 1, 0, &[0; 8]);
+    expect_unsupported(decode_dds(&bad_dx10), "bc4_snorm");
+    let bad_dx10 = dx10_dds(4, 4, 84, 3, 0, 1, 0, &[0; 16]);
+    expect_unsupported(decode_dds(&bad_dx10), "bc5_snorm");
 
     // Oversized dimensions and compressed bombs are rejected before decoding.
     let mut oversized_side = valid.clone();
