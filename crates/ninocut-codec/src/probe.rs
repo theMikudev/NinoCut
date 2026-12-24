@@ -36,6 +36,7 @@ pub enum ContainerFormat {
     SgiRgb,
     Xwd,
     Dpx,
+    Cineon,
     Psd,
     Avi,
     Mp4,
@@ -190,6 +191,8 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         ContainerFormat::Xwd
     } else if crate::dpx::looks_like_dpx(prefix) {
         ContainerFormat::Dpx
+    } else if crate::cineon::looks_like_cineon(prefix) {
+        ContainerFormat::Cineon
     } else {
         ContainerFormat::Unknown
     }
