@@ -52,7 +52,9 @@
 //! header, verbatim/RLE bpc=1, 1..=4 channels to straight RGBA8, deterministic
 //! 24-bit RGB verbatim encode), XWD (X Window Dump v7 header, ZPixmap/XYBitmap/
 //! XYPixmap, TrueColor masks/indexed tables/grayscale, deterministic 32-bit
-//! little-endian TrueColor encode), QOI
+//! little-endian TrueColor encode), DPX (big/little-endian header, 8/10/16-bit
+//! single-element Luma/RGB/RGBA/ABGR raw data with packed and filled 10-bit
+//! packings, deterministic 10-bit RGB filled Method A big-endian encode), QOI
 //! (lossless RGB/RGBA straight-alpha decode/encode), Netpbm (P1-P7
 //! PBM/PGM/PPM/PAM decode, deterministic P6 PPM encode), PSD (v1 composite
 //! RGB/Grayscale/CMYK 8/16-bit Raw/RLE decode, deterministic minimal RGB8/RGBA8
@@ -83,6 +85,7 @@ mod avif;
 mod av1_ffi;
 mod avi;
 mod bmp;
+mod dpx;
 mod caf;
 mod dds;
 mod flac;
@@ -283,6 +286,10 @@ pub use xbm::{
 pub use xpm::{
     MAX_XPM_COLORS, MAX_XPM_DIMENSION, MAX_XPM_INPUT_BYTES, MAX_XPM_OUTPUT_BYTES, MAX_XPM_PIXELS,
     decode_xpm, encode_xpm,
+};
+pub use dpx::{
+    MAX_DPX_DIMENSION, MAX_DPX_INPUT_BYTES, MAX_DPX_OUTPUT_BYTES, MAX_DPX_PIXELS,
+    MAX_DPX_WORKING_BYTES, decode_dpx, encode_dpx,
 };
 pub use xwd::{
     MAX_XWD_COLORS, MAX_XWD_DIMENSION, MAX_XWD_INPUT_BYTES, MAX_XWD_OUTPUT_BYTES,
