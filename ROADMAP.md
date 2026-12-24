@@ -2260,8 +2260,23 @@ Seven read-only audits on M37–M40 work and four fix branches landed:
 - **Codecs (CI 51537989148):** DDS DX10 OPAQUE blocks force alpha 255;
   TGA idLength 0x0A TGA/PCX disambiguation in engine; zero-mask A8 DDS;
   KTX2 trailing mip size validation; asset import help/capabilities list all
-  extensions. Remaining non-blocking optimization findings from the audits are
-  documented in the audit reports for future performance passes.
+  extensions.
+- **Audit2 performance hardening (CIs 51616842508/51615671641/51617864458):**
+  DDS precomputed pixel decoders, bounded/streamed codec probes with parser
+  budget prechecks, native media cache reusing bytes/probe info, BC interior
+  fast path, Sun Raster row-streaming RLE, PCX in-place indexed expansion + bit
+  LUT + encoder prealloc; HTML layout borrowed/deque pieces + lazy suffix/
+  galloping metrics and Cow/span tab expansion; feedback single-pass scene
+  evaluation; QA single validation/text cache/no pair clones; audio react
+  windowed mixdown; motion blur subframe text raster cache; events follow
+  metadata/observation cache; template apply/vary clone/serialization
+  reduction; streamed collect verification/readback; single-serialization
+  patch/template save; decode-one-at-a-time static asset metadata; validate
+  stats bounded single parse/no Node clones; single-pass checkpoint summary.
+  Remaining limits: external same-size/mtime edits after follow recheck window,
+  audio decoders still full-decode before range trim, GPU motion-blur
+  accumulation architecture unchanged; other optimization findings remain in
+  audit reports.
 
 ## 11. Status and change policy
 

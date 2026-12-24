@@ -309,6 +309,26 @@ may contain breaking changes.
 
 ### Fixed
 
+- **Audit2 performance hardening (branch CIs 51616842508/51615671641/51617864458):**
+  codec: DDS precomputed channel decoders (no per-pixel 64-bit divisions), bounded
+  4 KiB-prefix/header-only `probe_media_path` with existing stream parser budget
+  prechecks and 1 GiB AVI/MP4 probe cap, `NativeAssetCache` reusing source bytes
+  and probe info per render, DDS/KTX2 BC interior fast path, Sun Raster RLE
+  row-streaming decode, PCX in-place indexed expansion/bit LUT/encoder
+  preallocation. Render/HTML/QA: HTML layout VecDeque/borrowed styles + lazy
+  suffix/galloping metrics (no O(n²) long-token breaking), tab expansion Cow +
+  span measuring, feedback single-pass `evaluate_scene_at_frame` + matte map,
+  QA single validation + cached text metrics + no pair-string clones, audio
+  react windowed mono mixdown, motion blur static text raster cache across
+  subframes. Project/CLI: `events --follow` metadata/observation cache with
+  same-tick recheck, template apply/vary single clone/streamed revision hash,
+  streamed collect archive verify/readback and EntryStore drop, prepared-bytes
+  patch/template save, static diagnostics decode-one-at-a-time metadata,
+  `validate --stats` bounded single parse + no full Node clones, single-pass
+  checkpoint summary. Tests/docs updated; remaining limits (same-size/mtime
+  external edits after recheck window, audio decoders still full-decode before
+  range trim, full GPU motion-blur accumulation not changed) documented.
+
 - **M37–M40 audit hardening (audits 2026-12-24):**
   **Security (branch CI 51547014578):** bounded CSS component/calc/unary
   nesting recursion (no stack overflow on untrusted HTML/CSS); symlink-safe
