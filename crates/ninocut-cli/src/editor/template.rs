@@ -13,7 +13,7 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use ninocut_core::{AssetId, Color, ErrorCode, ErrorInfo, NodeId, Vec2, Vec3};
-use ninocut_engine::{Project, SceneRenderer};
+use ninocut_engine::{EngineError, Project, SceneRenderer};
 use ninocut_scene::{ContentHash, Node, NodeKind, Scene, SceneError};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -4190,6 +4190,36 @@ fn validated_scene_hash(scene: &Scene) -> Result<String, ErrorInfo> {
     Ok(ContentHash::of(&bytes).to_hex())
 }
 
+struct Sha256Sink {
+    hasher: Sha256,
+}
+
+impl Write for Sha256Sink {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.hasher.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Compute the exact revision hash of `project.to_json_pretty() + "\n"` by
+/// streaming the pretty serializer directly into SHA-256 without retaining a
+/// second full project JSON string per variant.
+fn pretty_project_revision(project: &Project) -> Result<String, ErrorInfo> {
+    let mut sink = Sha256Sink {
+        hasher: Sha256::new(),
+    };
+    serde_json::to_writer_pretty(&mut sink, project).map_err(|error| {
+        engine_error(EngineError::invalid(format!("serialize project: {error}")))
+    })?;
+    sink.hasher.update(b"\n");
+    let digest = sink.hasher.finalize();
+    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 /// Resolve slot values, apply all bound node edits to an in-memory project
 /// clone, validate it, and compute changes/visibility/text-layout/warning
 /// diagnostics exactly like `project template apply`, without touching disk
@@ -5484,10 +5514,7 @@ fn build_variation_variant_report(
     match staged {
         Ok(staged) => {
             let after_revision = if staged.changed {
-                let mut projected_json =
-                    staged.project.to_json_pretty().map_err(engine_error)?;
-                projected_json.push('\n');
-                sha256_hex(projected_json.as_bytes())
+                pretty_project_revision(&staged.project)?
             } else {
                 before_revision.to_owned()
             };
@@ -5943,5 +5970,13 @@ mod tests {
             validated_scene_hash(&scene).unwrap(),
             scene.content_hash_hex().unwrap()
         );
+    }
+
+    #[test]
+    fn streamed_pretty_revision_matches_serialized_project_hash() {
+        let project = Project::new("Streamed", 64.0, 36.0).unwrap();
+        let pretty = project.to_json_pretty().unwrap();
+        let expected = sha256_hex(format!("{pretty}\n").as_bytes());
+        assert_eq!(pretty_project_revision(&project).unwrap(), expected);
     }
 }
