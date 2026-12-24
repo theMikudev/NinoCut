@@ -735,7 +735,7 @@ mod tests {
         let error = Project::save_pretty_json(&path, &oversized)
             .expect_err("oversized project must fail typed before writing");
         assert!(
-            matches!(error, crate::EngineError::Invalid(message) if message.contains("save limit")),
+            matches!(&error, crate::EngineError::Invalid(message) if message.contains("save limit")),
             "{error}"
         );
         assert_eq!(std::fs::read(&path).unwrap(), b"original bytes");
@@ -778,7 +778,7 @@ mod tests {
                 .is_symlink(),
             true
         );
-        assert!(Project::load(&path).unwrap().name == "Safe");
+        assert_eq!(Project::load(&path).unwrap().name, "Safe");
         let _ = std::fs::remove_dir_all(root);
     }
 
