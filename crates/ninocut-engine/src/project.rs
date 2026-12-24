@@ -400,7 +400,7 @@ fn load_project_asset(
         .to_ascii_lowercase();
     if matches!(
         extension.as_str(),
-        "png" | "gif" | "webp" | "jpg" | "jpeg" | "bmp" | "dds" | "ktx2" | "tga" | "ico" | "cur" | "xbm" | "xpm" | "pcx" | "xwd" | "ras" | "sun" | "sgi" | "rgb" | "bw" | "rgba" | "tif" | "tiff" | "exr" | "hdr" | "pic" | "icns" | "avif" | "heic" | "heif" | "qoi" | "pnm" | "ppm" | "pgm" | "pbm" | "pam" | "psd"
+        "png" | "gif" | "webp" | "jpg" | "jpeg" | "bmp" | "dds" | "ktx2" | "tga" | "ico" | "cur" | "xbm" | "xpm" | "pcx" | "xwd" | "dpx" | "ras" | "sun" | "sgi" | "rgb" | "bw" | "rgba" | "tif" | "tiff" | "exr" | "hdr" | "pic" | "icns" | "avif" | "heic" | "heif" | "qoi" | "pnm" | "ppm" | "pgm" | "pbm" | "pam" | "psd"
     ) {
         match asset_map.load_image(asset.clone(), &path) {
             Ok(_) => {
@@ -454,7 +454,7 @@ fn load_project_asset(
         Err(ProjectAssetWarning {
             asset: asset.to_string(),
             message: format!(
-                "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, MKV, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, OGA, or OPUS (H.264, MPEG-TS .ts and FLV .flv video, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), TIFF, OpenEXR, HDR/PIC, ICNS, AVIF, QOI, Netpbm, PSD, and HEIC/HEIF images, and AIFF/AIFC/CAF audio are also supported)"
+                "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, MKV, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, OGA, or OPUS (H.264, MPEG-TS .ts and FLV .flv video, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), TIFF, OpenEXR, HDR/PIC, ICNS, AVIF, QOI, Netpbm, PSD, and HEIC/HEIF images, and AIFF/AIFC/CAF audio are also supported)"
             ),
         })
     }

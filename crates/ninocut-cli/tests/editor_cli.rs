@@ -222,7 +222,7 @@ fn asset_import_capability_lists_all_supported_extensions() {
         .collect();
     let expected = [
         "png", "gif", "webp", "jpg", "jpeg", "bmp", "dds", "ktx2", "tga", "ico",
-        "cur", "xbm", "xpm", "pcx", "xwd", "ras", "sun", "sgi", "rgb", "bw", "rgba",
+        "cur", "xbm", "xpm", "pcx", "dpx", "xwd", "ras", "sun", "sgi", "rgb", "bw", "rgba",
         "tif", "tiff", "exr", "hdr", "pic", "icns", "avif", "heic", "heif",
         "qoi", "pnm", "ppm", "pgm", "pbm", "pam", "psd", "glb", "gltf", "mp4",
         "mkv", "webm", "avi", "mov", "ogv", "ivf", "h264", "hevc", "h265",
