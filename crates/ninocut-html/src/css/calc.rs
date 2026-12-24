@@ -741,7 +741,7 @@ mod tests {
     fn rejects_excessive_unary_nesting_without_panicking() {
         let expression = format!(
             "calc({}1px)",
-            "-".repeat(MAX_CALC_UNARY_DEPTH + 4)
+            "- ".repeat(MAX_CALC_UNARY_DEPTH + 4)
         );
         let error = eval(&expression).expect_err("too deeply nested unary signs");
         assert_eq!(error.kind, ValueErrorKind::Invalid);
@@ -749,7 +749,7 @@ mod tests {
         // Within the budget the sign chain still evaluates.
         let expression = format!(
             "calc({}10px)",
-            "-".repeat(MAX_CALC_UNARY_DEPTH)
+            "- ".repeat(MAX_CALC_UNARY_DEPTH)
         );
         assert_px(&expression, 10.0);
     }
