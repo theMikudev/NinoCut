@@ -158,8 +158,8 @@ fn dashed_and_dotted_borders_use_deterministic_patterns_cpu_gpu() {
 
 #[test]
 fn dashed_pattern_cap_scales_huge_sides_and_warns() {
-    let markup = r#"<body style="margin:0"><div style="position:absolute;left:0;top:0;width:4096px;height:10px;background:#000000;border-top:1px dotted #ff0000"></div></body>"#;
-    let (scene, _) = scene_with_html("borders-cap", markup, Vec2::new(4096.0, 12.0));
+    let markup = r#"<body style="margin:0"><div style="position:absolute;left:0;top:0;width:1024px;height:10px;background:#000000;border-top:1px dotted #ff0000"></div></body>"#;
+    let (scene, _) = scene_with_html("borders-cap", markup, Vec2::new(1024.0, 12.0));
     let rendered = render_cpu(&scene);
     let warnings = border_warnings(&rendered);
     assert!(
@@ -168,12 +168,12 @@ fn dashed_pattern_cap_scales_huge_sides_and_warns() {
         rendered.warnings
     );
     let frame = &rendered.frame;
-    // Nominal period 2 would need 2048 dots; scaled period = 4096/256 = 16
-    // with square dots of length 8 and gaps of 8.
-    assert_pixel_near(frame, 7, 0, [255, 0, 0, 255], 2, "scaled dot");
-    assert_pixel_near(frame, 8, 0, [0, 0, 0, 255], 2, "scaled gap");
-    assert_pixel_near(frame, 16, 0, [255, 0, 0, 255], 2, "scaled second dot");
-    assert_pixel_near(frame, 24, 0, [0, 0, 0, 255], 2, "scaled second gap");
+    // Nominal period 2 would need 512 dots; scaled period = 1024/256 = 4
+    // with dots of length 2 and gaps of 2.
+    assert_pixel_near(frame, 1, 0, [255, 0, 0, 255], 2, "scaled dot");
+    assert_pixel_near(frame, 2, 0, [0, 0, 0, 255], 2, "scaled gap");
+    assert_pixel_near(frame, 4, 0, [255, 0, 0, 255], 2, "scaled second dot");
+    assert_pixel_near(frame, 6, 0, [0, 0, 0, 255], 2, "scaled second gap");
     assert_gpu_parity(&scene, frame, "capped dotted border");
 }
 
