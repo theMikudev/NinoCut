@@ -576,10 +576,28 @@ fn observe_project(path: &Path) -> ObservedProject {
     }
 }
 
+/// Filesystems can round modification timestamps to a coarse clock tick, so
+/// two same-size writes in quick succession may share a metadata fingerprint.
+/// Re-check content only while the recorded timestamp is fresh; once it ages
+/// past this window steady-state polls rely only on the metadata fingerprint.
+const RECENT_MODIFICATION_RECHECK_WINDOW: Duration = Duration::from_secs(2);
+
+fn fingerprint_is_recently_modified(fingerprint: &ProjectFileFingerprint) -> bool {
+    match fingerprint.modified {
+        Some(modified) => match SystemTime::now().duration_since(modified) {
+            Ok(age) => age <= RECENT_MODIFICATION_RECHECK_WINDOW,
+            Err(_) => true,
+        },
+        None => true,
+    }
+}
+
 /// Reuse the previous observation without reading, hashing, or parsing when
 /// the file's cheap metadata fingerprint is unchanged. Any metadata difference
 /// (including disappearing, reappearing, or size changes) falls back to a full
-/// observation, preserving the same payloads and change detection.
+/// observation. Freshly modified fingerprints also fall back to a full
+/// observation to close the same-size coarse-timestamp race, preserving the
+/// same payloads and reliable change detection.
 fn observe_project_cached(path: &Path, previous: &ObservedProject) -> ObservedProject {
     let metadata = match std::fs::metadata(path) {
         Ok(metadata) => metadata,
@@ -594,7 +612,9 @@ fn observe_project_cached(path: &Path, previous: &ObservedProject) -> ObservedPr
         }
     };
     let fingerprint = project_file_fingerprint(&metadata);
-    if previous.fingerprint.as_ref() == Some(&fingerprint) {
+    if previous.fingerprint.as_ref() == Some(&fingerprint)
+        && !fingerprint_is_recently_modified(&fingerprint)
+    {
         return previous.clone();
     }
     observe_project_with_metadata(path, metadata)
