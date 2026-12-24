@@ -522,7 +522,7 @@ fn xwd_indexed_palettes_and_xy_formats_decode() {
     spec_gray_pal.ncolors = 2;
     let mut tail_gray_pal = Vec::new();
     tail_gray_pal.extend_from_slice(&color_entry(0, 0, 0, 0, true));
-    tail_gray_pal.extend_from_slice(&color_entry(1, 255, 255, 255, true));
+    tail_gray_pal.extend_from_slice(&color_entry(1, 0xFFFF, 0xFFFF, 0xFFFF, true));
     tail_gray_pal.extend_from_slice(&[0, 1]);
     let frame = decode_xwd(&spec_gray_pal.stream(&tail_gray_pal)).expect("decode gray palette");
     assert_pixel(&frame, 0, 0, [0, 0, 0, 255]);
