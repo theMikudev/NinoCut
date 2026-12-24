@@ -438,7 +438,7 @@ pub fn parse_declared_value(
     context: ValueContext,
 ) -> Result<PropertyValue, ValueError> {
     let components = super::syntax::components(value)
-        .map_err(|error| ValueError::invalid(property, error.to_string()))?;
+        .map_err(|error| ValueError::invalid(property.as_str(), error.to_string()))?;
     parse_property(
         property,
         &components,

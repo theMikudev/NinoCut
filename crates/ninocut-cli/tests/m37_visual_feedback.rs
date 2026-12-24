@@ -852,7 +852,6 @@ fn feedback_rejects_symlinked_feedback_directory_without_outside_writes() {
     let evidence_dir = session.root.join("evidence");
     std::fs::create_dir_all(&evidence_dir).unwrap();
     if !create_dir_symlink(&outside, &evidence_dir.join("feedback")) {
-        let _ = std::fs::remove_dir_all(&session.root);
         return;
     }
     let output = inspect_command(
@@ -880,7 +879,6 @@ fn frame_evidence_rejects_symlinked_frame_directory_without_outside_writes() {
     let evidence_dir = session.root.join("evidence");
     std::fs::create_dir_all(&evidence_dir).unwrap();
     if !create_dir_symlink(&outside, &evidence_dir.join("frame-000000")) {
-        let _ = std::fs::remove_dir_all(&session.root);
         return;
     }
     let output = session
