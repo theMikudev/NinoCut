@@ -2189,9 +2189,32 @@ Progress:
   `white-space: pre` overridable by author CSS. Limits: no full UAX #14/CJK
   per-character/bidi rules; `keep-all` behaves like `normal` (soft breaks only
   at whitespace/explicit newlines); pre-wrap trailing-space hanging remains
-  approximated. Tests/docs/html-scenes skill updated. Remaining M40 scope:
-  further HTML import subset gaps and special export improvements (precomp/
-  export limitations).
+  approximated. Tests/docs/html-scenes skill updated.
+- **CSS calc() support v1 (implemented, branch CI 51522633490):**
+  parser/evaluator (`crates/ninocut-html/src/css/calc.rs`) for case-insensitive
+  calc() with nested calc()/parentheses, unary +/- and binary + - * / standard
+  precedence, decimal/exponent numbers, whitespace rules for +/-; units px,
+  %,
+  em, rem, vw, vh (unitless where valid), mixed length+percentage represented
+  as Dimension::Calc {px,percent} resolved deterministically in layout/paint,
+  var() substitution works before parsing; typed contextual invalid_value/
+  unsupported_value diagnostics for divide-by-zero/malformed/type mismatch/
+  non-finite/overflow/nesting and fallback to prior declaration; no panics/NaN.
+  Supported properties: width/height/min/max, margin/padding longhands+
+  shorthands, top/right/bottom/left, font-size/line-height/font shorthand,
+  border-radius longhands/shorthand, gap/row-gap/column-gap, flex-basis/flex
+  basis, translate/translateX/translateY, border-width/border width parts
+  (absolute units), grid-template-columns/rows track sizes; applied across
+  cascade/inheritance/compute/layout/intrinsic sizing/forced states/appended
+  rendering/materialization/HTML-frame semantic export (engine clamps resolved
+  calc border radii non-negative). Limits: no min/max/clamp/env/attr/trig/
+  advanced math, no ch/ex/vmin/vmax/cm/mm/in/pt (plain vw/vh outside calc
+  still unsupported), no inset shorthand/calc in colors/shadows/gradients/
+  opacity/flex-grow/shrink/outside listed properties, negative values rejected
+  for non-negative properties, mixed length+percentage uses existing layout
+  clamping; remaining UAX #14/CJK/bidi line-breaking limits. Tests/docs/
+  html-scenes skill updated. Remaining M40 scope: further HTML import subset
+  gaps and special export improvements (precomp/export limitations).
 
 ## 11. Status and change policy
 

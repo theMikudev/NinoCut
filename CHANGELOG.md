@@ -9,6 +9,19 @@ may contain breaking changes.
 
 ### Added
 
+- **CSS calc() v1 (M40, branch CI 51522633490):** HTML/CSS parser/evaluator
+  supports nested calc() with + - * / precedence, parentheses, unary signs,
+  px/%/em/rem/vw/vh/unitless values, var() substitution and mixed
+  length-percentage resolution across width/height/min/max, margin/padding,
+  insets, font-size/line-height/font shorthand, border-radius, gap/flex-basis/
+  flex basis, translate transforms, border widths and grid track sizes in
+  cascade/layout/intrinsic sizing/rendering/materialization/semantic export.
+  Typed contextual diagnostics for malformed/unsupported/overflow/divide-by-
+  zero with fallback. Limits: no min/max/clamp/env/attr or extra units, no
+  calc in colors/shadows/gradients/opacity/flex-grow/shrink/unlisted
+  properties; UAX #14/CJK/bidi line-breaking limits remain. Docs/skills/tests
+  updated.
+
 - **Audio-reactive animation v1 (M38, branch CI 51503871518):**
   `ninocut audio react` analyzes a project asset or session-contained audio
   source deterministically (per-frame Hann window + radix-2 FFT; rms/peak/
