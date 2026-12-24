@@ -47,7 +47,9 @@
 //! 8-bit 4-plane straight RGBA decode, deterministic 24-bit RGB RLE encode),
 //! Sun Raster (big-endian 32-byte header, raw types 0/1/3 and byte-run RLE
 //! type 2, 1/8/24/32-bit depths, equal-RGB colormaps, deterministic 24-bit
-//! BGR standard encode), QOI
+//! BGR standard encode), SGI RGB (.sgi/.rgb/.bw/.rgba big-endian 512-byte
+//! header, verbatim/RLE bpc=1, 1..=4 channels to straight RGBA8, deterministic
+//! 24-bit RGB verbatim encode), QOI
 //! (lossless RGB/RGBA straight-alpha decode/encode), Netpbm (P1-P7
 //! PBM/PGM/PPM/PAM decode, deterministic P6 PPM encode), PSD (v1 composite
 //! RGB/Grayscale/CMYK 8/16-bit Raw/RLE decode, deterministic minimal RGB8/RGBA8
@@ -113,6 +115,7 @@ mod probe;
 mod psd;
 mod qoi;
 mod prores;
+mod sgi;
 mod sunraster;
 mod tga;
 mod theora;
@@ -255,6 +258,10 @@ pub use psd::{
 pub use qoi::{
     MAX_QOI_DIMENSION, MAX_QOI_INPUT_BYTES, MAX_QOI_OUTPUT_BYTES, MAX_QOI_PIXELS, decode_qoi,
     encode_qoi,
+};
+pub use sgi::{
+    MAX_SGI_DIMENSION, MAX_SGI_INPUT_BYTES, MAX_SGI_OUTPUT_BYTES, MAX_SGI_PIXELS,
+    MAX_SGI_WORKING_BYTES, decode_sgi_rgb, encode_sgi_rgb,
 };
 pub use sunraster::{
     MAX_SUNRASTER_COLORS, MAX_SUNRASTER_DIMENSION, MAX_SUNRASTER_INPUT_BYTES,
