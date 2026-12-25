@@ -2,8 +2,8 @@
 //! background-repeat v1 parsing, cascade, shorthand, and diagnostics.
 
 use ninocut_html::style::{
-    BackgroundEdge, BackgroundPosition, BackgroundPositionComponent, BackgroundRepeat,
-    BackgroundSize, Dimension,
+    BackgroundClip, BackgroundEdge, BackgroundOrigin, BackgroundPosition,
+    BackgroundPositionComponent, BackgroundRepeat, BackgroundRepeatAxis, BackgroundSize, Dimension,
 };
 use ninocut_html::{compile, Compilation, CompileOptions, DiagnosticCode, NodeId, Size};
 
@@ -60,7 +60,7 @@ fn has_code(compilation: &Compilation, code: DiagnosticCode) -> bool {
 #[test]
 fn background_placement_defaults_and_non_inheritance() {
     let compilation = compile_with(
-        r#"<div id="parent" style="background-color:#112233;background-image:linear-gradient(#ff0000,#0000ff);background-position:right 10px bottom 20px;background-size:30px 20px;background-repeat:repeat-x"><div id="child" style="width:10px;height:10px"></div></div>"#,
+        r#"<div id="parent" style="background-color:#112233;background-image:linear-gradient(#ff0000,#0000ff);background-position:right 10px bottom 20px;background-size:30px 20px;background-repeat:repeat-x;background-origin:border-box;background-clip:content-box"><div id="child" style="width:10px;height:10px"></div></div>"#,
         "",
     );
     assert!(
@@ -69,7 +69,9 @@ fn background_placement_defaults_and_non_inheritance() {
         compilation.diagnostics
     );
     let parent = style(&compilation, "parent");
-    assert_eq!(parent.background_repeat, BackgroundRepeat::RepeatX);
+    assert_eq!(parent.background_repeat, BackgroundRepeat::repeat_x());
+    assert_eq!(parent.background_origin, BackgroundOrigin::BorderBox);
+    assert_eq!(parent.background_clip, BackgroundClip::ContentBox);
     match parent.background_position.x {
         BackgroundPositionComponent::Edge {
             edge: BackgroundEdge::Right,
@@ -94,7 +96,9 @@ fn background_placement_defaults_and_non_inheritance() {
     let child = style(&compilation, "child");
     assert_eq!(child.background_position, BackgroundPosition::default());
     assert_eq!(child.background_size, BackgroundSize::Auto);
-    assert_eq!(child.background_repeat, BackgroundRepeat::Repeat);
+    assert_eq!(child.background_repeat, BackgroundRepeat::repeat());
+    assert_eq!(child.background_origin, BackgroundOrigin::PaddingBox);
+    assert_eq!(child.background_clip, BackgroundClip::BorderBox);
     assert_eq!(
         child.background_image,
         ninocut_html::BackgroundImage::None
@@ -301,14 +305,208 @@ fn background_repeat_longhand_keywords_and_defaults() {
         "{:?}",
         compilation.diagnostics
     );
-    assert_eq!(style(&compilation, "a").background_repeat, BackgroundRepeat::Repeat);
-    assert_eq!(style(&compilation, "b").background_repeat, BackgroundRepeat::RepeatX);
-    assert_eq!(style(&compilation, "c").background_repeat, BackgroundRepeat::RepeatY);
-    assert_eq!(style(&compilation, "d").background_repeat, BackgroundRepeat::NoRepeat);
+    assert_eq!(style(&compilation, "a").background_repeat, BackgroundRepeat::repeat());
+    assert_eq!(style(&compilation, "b").background_repeat, BackgroundRepeat::repeat_x());
+    assert_eq!(style(&compilation, "c").background_repeat, BackgroundRepeat::repeat_y());
+    assert_eq!(style(&compilation, "d").background_repeat, BackgroundRepeat::no_repeat());
     let reset = style(&compilation, "e");
-    assert_eq!(reset.background_repeat, BackgroundRepeat::Repeat);
+    assert_eq!(reset.background_repeat, BackgroundRepeat::repeat());
     assert_eq!(reset.background_position, BackgroundPosition::default());
     assert_eq!(reset.background_size, BackgroundSize::Auto);
+}
+
+#[test]
+fn background_repeat_two_value_and_space_round_syntax() {
+    let compilation = compile_with(
+        r#"<div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div><div id="e"></div><div id="f"></div><div id="g"></div>"#,
+        r#"
+        #a { background-repeat: space; }
+        #b { background-repeat: round; }
+        #c { background-repeat: space round; }
+        #d { background-repeat: round no-repeat; }
+        #e { background-repeat: no-repeat space; }
+        #f { background-repeat: repeat-x; }
+        #g { background-repeat: repeat no-repeat; }
+        "#,
+    );
+    assert!(
+        compilation.diagnostics.is_empty(),
+        "{:?}",
+        compilation.diagnostics
+    );
+    let axis = |x, y| BackgroundRepeat {
+        x,
+        y,
+    };
+    assert_eq!(
+        style(&compilation, "a").background_repeat,
+        axis(BackgroundRepeatAxis::Space, BackgroundRepeatAxis::Space)
+    );
+    assert_eq!(
+        style(&compilation, "b").background_repeat,
+        axis(BackgroundRepeatAxis::Round, BackgroundRepeatAxis::Round)
+    );
+    assert_eq!(
+        style(&compilation, "c").background_repeat,
+        axis(BackgroundRepeatAxis::Space, BackgroundRepeatAxis::Round)
+    );
+    assert_eq!(
+        style(&compilation, "d").background_repeat,
+        axis(BackgroundRepeatAxis::Round, BackgroundRepeatAxis::NoRepeat)
+    );
+    assert_eq!(
+        style(&compilation, "e").background_repeat,
+        axis(BackgroundRepeatAxis::NoRepeat, BackgroundRepeatAxis::Space)
+    );
+    let f = style(&compilation, "f");
+    assert_eq!(f.background_repeat, BackgroundRepeat::repeat_x());
+    assert_eq!(
+        style(&compilation, "g").background_repeat,
+        BackgroundRepeat::repeat_x()
+    );
+
+    // repeat-x/repeat-y are single-keyword shorthands and cannot take a
+    // second axis value.
+    for css in [
+        "#a { background-repeat: repeat-x space; }",
+        "#a { background-repeat: space repeat-y; }",
+    ] {
+        let compilation = compile_with(r#"<div id="a"></div>"#, css);
+        assert!(
+            has_code(&compilation, DiagnosticCode::InvalidValue),
+            "expected invalid value for {css}: {:?}",
+            compilation.diagnostics
+        );
+    }
+
+    // Serialization collapses known pairs to the canonical keyword and uses
+    // the two-value form otherwise.
+    assert_eq!(BackgroundRepeat::repeat().as_css(), "repeat");
+    assert_eq!(BackgroundRepeat::repeat_x().as_css(), "repeat-x");
+    assert_eq!(BackgroundRepeat::repeat_y().as_css(), "repeat-y");
+    assert_eq!(BackgroundRepeat::no_repeat().as_css(), "no-repeat");
+    assert_eq!(
+        axis(BackgroundRepeatAxis::Space, BackgroundRepeatAxis::Round).as_css(),
+        "space round"
+    );
+    assert_eq!(
+        axis(BackgroundRepeatAxis::NoRepeat, BackgroundRepeatAxis::Round).as_css(),
+        "no-repeat round"
+    );
+}
+
+#[test]
+fn background_origin_and_clip_longhands_default_and_cascade() {
+    let compilation = compile_with(
+        r#"<div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div><div id="e"></div><div id="f"></div>"#,
+        r#"
+        #a { background-origin: border-box; background-clip: padding-box; }
+        #b { background-origin: content-box; background-clip: content-box; }
+        #c { background-origin: padding-box; }
+        #d { background-clip: border-box; }
+        #e { background-origin: content-box; background: #112233; }
+        #f { background-origin: border-box; background-origin: content-box; }
+        "#,
+    );
+    assert!(
+        compilation.diagnostics.is_empty(),
+        "{:?}",
+        compilation.diagnostics
+    );
+    let a = style(&compilation, "a");
+    assert_eq!(a.background_origin, BackgroundOrigin::BorderBox);
+    assert_eq!(a.background_clip, BackgroundClip::PaddingBox);
+    let b = style(&compilation, "b");
+    assert_eq!(b.background_origin, BackgroundOrigin::ContentBox);
+    assert_eq!(b.background_clip, BackgroundClip::ContentBox);
+    assert_eq!(style(&compilation, "c").background_origin, BackgroundOrigin::PaddingBox);
+    assert_eq!(style(&compilation, "d").background_clip, BackgroundClip::BorderBox);
+    // The shorthand resets both longhands to their initial values.
+    let e = style(&compilation, "e");
+    assert_eq!(e.background_origin, BackgroundOrigin::PaddingBox);
+    assert_eq!(e.background_clip, BackgroundClip::BorderBox);
+    // Later declaration wins.
+    assert_eq!(style(&compilation, "f").background_origin, BackgroundOrigin::ContentBox);
+
+    let invalid = compile_with(
+        r#"<div id="a"></div><div id="b"></div>"#,
+        r#"
+        #a { background-origin: padding-box border-box; }
+        #b { background-clip: 10px; }
+        "#,
+    );
+    assert!(has_code(&invalid, DiagnosticCode::InvalidValue));
+}
+
+#[test]
+fn background_shorthand_accepts_repeat_pairs_and_origin_clip_keywords() {
+    let compilation = compile_with(
+        r#"<div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div><div id="e"></div>"#,
+        r#"
+        #a { background: content-box linear-gradient(90deg,#ff0000,#0000ff); }
+        #b { background: padding-box border-box linear-gradient(90deg,#ff0000,#0000ff) space round; }
+        #c { background: linear-gradient(90deg,#ff0000,#0000ff) center / 20px 20px space no-repeat border-box; }
+        #d { background: #112233 round; }
+        #e { background: linear-gradient(90deg,#ff0000,#0000ff) no-repeat content-box; }
+        "#,
+    );
+    assert!(
+        compilation.diagnostics.is_empty(),
+        "{:?}",
+        compilation.diagnostics
+    );
+    let a = style(&compilation, "a");
+    assert_eq!(a.background_origin, BackgroundOrigin::ContentBox);
+    // A single box keyword sets origin and clip.
+    assert_eq!(a.background_clip, BackgroundClip::ContentBox);
+    let b = style(&compilation, "b");
+    assert_eq!(b.background_origin, BackgroundOrigin::PaddingBox);
+    assert_eq!(b.background_clip, BackgroundClip::BorderBox);
+    assert_eq!(
+        b.background_repeat,
+        BackgroundRepeat {
+            x: BackgroundRepeatAxis::Space,
+            y: BackgroundRepeatAxis::Round,
+        }
+    );
+    let c = style(&compilation, "c");
+    assert_eq!(
+        c.background_repeat,
+        BackgroundRepeat {
+            x: BackgroundRepeatAxis::Space,
+            y: BackgroundRepeatAxis::NoRepeat,
+        }
+    );
+    assert_eq!(c.background_origin, BackgroundOrigin::BorderBox);
+    assert_eq!(c.background_clip, BackgroundClip::BorderBox);
+    assert_eq!(
+        c.background_size,
+        BackgroundSize::Explicit {
+            width: Some(Dimension::Px(20.0)),
+            height: Some(Dimension::Px(20.0)),
+        }
+    );
+    let d = style(&compilation, "d");
+    assert_eq!(d.background_repeat, BackgroundRepeat {
+        x: BackgroundRepeatAxis::Round,
+        y: BackgroundRepeatAxis::Round,
+    });
+    assert_eq!(d.background_color.to_srgba8(), [17, 34, 51, 255]);
+    let e = style(&compilation, "e");
+    assert_eq!(e.background_repeat, BackgroundRepeat::no_repeat());
+    assert_eq!(e.background_origin, BackgroundOrigin::ContentBox);
+    assert_eq!(e.background_clip, BackgroundClip::ContentBox);
+
+    let too_many_boxes = compile_with(
+        r#"<div id="a"></div>"#,
+        "#a { background: linear-gradient(#ff0000,#0000ff) content-box padding-box border-box; }",
+    );
+    assert!(has_code(&too_many_boxes, DiagnosticCode::InvalidValue));
+    let text_clip = compile_with(
+        r#"<div id="a"></div>"#,
+        "#a { background: linear-gradient(#ff0000,#0000ff) text; }",
+    );
+    assert!(has_code(&text_clip, DiagnosticCode::UnsupportedValue));
 }
 
 #[test]
@@ -329,7 +527,7 @@ fn background_shorthand_parses_position_size_repeat_and_color_fallback() {
     let a = style(&compilation, "a");
     relative_percent(a.background_position, 0.5, 0.5);
     assert_eq!(a.background_size, BackgroundSize::Cover);
-    assert_eq!(a.background_repeat, BackgroundRepeat::NoRepeat);
+    assert_eq!(a.background_repeat, BackgroundRepeat::no_repeat());
     assert_eq!(a.background_color.to_srgba8(), [17, 34, 51, 255]);
     assert!(matches!(
         a.background_image,
@@ -351,14 +549,14 @@ fn background_shorthand_parses_position_size_repeat_and_color_fallback() {
             height: Some(Dimension::Px(20.0)),
         }
     );
-    assert_eq!(b.background_repeat, BackgroundRepeat::RepeatX);
+    assert_eq!(b.background_repeat, BackgroundRepeat::repeat_x());
     assert_eq!(b.background_color.to_srgba8(), [17, 34, 51, 255]);
     assert_eq!(b.background_image, ninocut_html::BackgroundImage::None);
 
     let c = style(&compilation, "c");
     assert_eq!(c.background_position, BackgroundPosition::default());
     assert_eq!(c.background_size, BackgroundSize::Auto);
-    assert_eq!(c.background_repeat, BackgroundRepeat::Repeat);
+    assert_eq!(c.background_repeat, BackgroundRepeat::repeat());
     assert_eq!(c.background_color.to_srgba8(), [5, 6, 8, 255]);
     assert!(matches!(
         c.background_image,
@@ -387,7 +585,7 @@ fn background_shorthand_compact_slash_and_order_variants() {
     relative_percent(a.background_position, 0.5, 0.5);
 
     let b = style(&compilation, "b");
-    assert_eq!(b.background_repeat, BackgroundRepeat::NoRepeat);
+    assert_eq!(b.background_repeat, BackgroundRepeat::no_repeat());
     assert!(matches!(
         b.background_image,
         ninocut_html::BackgroundImage::LinearGradient(_)
@@ -408,7 +606,7 @@ fn background_shorthand_compact_slash_and_order_variants() {
     );
 
     let c = style(&compilation, "c");
-    assert_eq!(c.background_repeat, BackgroundRepeat::RepeatY);
+    assert_eq!(c.background_repeat, BackgroundRepeat::repeat_y());
     match (c.background_position.x, c.background_size) {
         (
             BackgroundPositionComponent::Relative(Dimension::Px(px)),
@@ -452,6 +650,7 @@ fn background_placement_invalid_and_unsupported_values_are_typed() {
         "#a { background-size: cover 50%; }",
         "#a { background-position: 1px 2px 3px 4px 5px; }",
         "#a { background-position: left 10px right 20px; }",
+        "#a { background-repeat: repeat space round; }",
     ] {
         let compilation = compile_with(r#"<div id="a"></div>"#, css);
         assert!(
@@ -464,9 +663,9 @@ fn background_placement_invalid_and_unsupported_values_are_typed() {
     for css in [
         "#a { background-size: stretch; }",
         "#a { background-position: beyond; }",
-        "#a { background-repeat: space; }",
-        "#a { background-repeat: round; }",
-        "#a { background-repeat: repeat no-repeat; }",
+        "#a { background-repeat: stretch; }",
+        "#a { background-origin: text; }",
+        "#a { background-clip: text; }",
         "#a { background: url(image.png); }",
         "#a { background: linear-gradient(#ff0000,#0000ff) url(image.png); }",
     ] {

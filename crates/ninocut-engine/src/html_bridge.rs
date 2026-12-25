@@ -10,8 +10,9 @@ use ninocut_scene::{
     TextAlign as SceneTextAlign, TextStyle as SceneTextStyle, TextBoxSize,
 };
 use ninocut_html::style::{
-    BackgroundEdge, BackgroundImage, BackgroundPosition, BackgroundPositionComponent,
-    BackgroundRepeat, BackgroundSize, BorderStyle, ComputedStyle, GradientStop as HtmlGradientStop,
+    BackgroundBox, BackgroundClip, BackgroundEdge, BackgroundImage, BackgroundOrigin,
+    BackgroundPosition, BackgroundPositionComponent, BackgroundRepeat, BackgroundRepeatAxis,
+    BackgroundSize, BorderStyle, ComputedStyle, GradientStop as HtmlGradientStop,
     Overflow, RadialShape as HtmlRadialShape, TransformOp, TextAlign as HtmlTextAlign,
     TextStyle as HtmlTextStyle,
 };
@@ -1552,46 +1553,154 @@ fn background_gradient(style: &ComputedStyle, image_size: Vec2) -> Option<Gradie
     }
 }
 
-fn background_tile_range(
-    image_origin: f32,
-    tile_size: f32,
+/// Local box rect for a background origin/clip selection.
+pub(crate) fn background_box_rect(
+    layout_box: &LayoutBox,
+    box_kind: BackgroundBox,
+) -> Rect {
+    match box_kind {
+        BackgroundBox::BorderBox => layout_box.border_box(),
+        BackgroundBox::PaddingBox => layout_box.padding_box(),
+        BackgroundBox::ContentBox => layout_box.content,
+    }
+}
+
+/// One axis of a resolved background tile grid.
+///
+/// Tile `i` starts at `start + i * step` and has extent `size`. `count` is an
+/// `f64` because a tiny tile can produce an astronomically large repeat count;
+/// the caller caps materialization at `MAX_BACKGROUND_REPEAT_TILES`.
+#[derive(Debug, Clone, Copy)]
+enum BackgroundAxisPlan {
+    /// No tile on this axis.
+    Empty,
+    /// One tile at `start`.
+    Single { start: f32, size: f32 },
+    /// A repeating series of `count` tiles.
+    Series {
+        start: f32,
+        size: f32,
+        step: f32,
+        count: f64,
+    },
+}
+
+impl BackgroundAxisPlan {
+    fn count(self) -> f64 {
+        match self {
+            Self::Empty => 0.0,
+            Self::Single { .. } => 1.0,
+            Self::Series { count, .. } => count,
+        }
+    }
+}
+
+/// Minimum resolved tile extent; smaller tiles are treated as empty.
+const MIN_BACKGROUND_TILE_SIZE: f32 = 1.0e-4;
+
+/// Resolve one repeat axis into a tile grid.
+///
+/// `repeat` tiles are anchored at the image position and cover the painting
+/// (clip) box. `space` and `round` fit tiles to the positioning (origin) box:
+/// `space` keeps the image size, pins the first and last tile to the origin
+/// box edges and distributes the leftover space evenly between tiles (N-1
+/// gaps, fractional gaps stay fractional); `round` rescales the tile to
+/// `area / N` with `N = round(area / image)` (nearest integer, ties away
+/// from zero) and a minimum of one tile. When the image is larger than the
+/// positioning area, `space` paints one image at its position and `round`
+/// scales it down to exactly one tile.
+#[allow(clippy::too_many_arguments)]
+fn background_axis_plan(
+    axis: BackgroundRepeatAxis,
+    image_start: f32,
+    image_size: f32,
+    area_start: f32,
+    area_size: f32,
     paint_start: f32,
     paint_end: f32,
-    repeating: bool,
-) -> Option<(i64, i64)> {
-    if !image_origin.is_finite()
-        || !tile_size.is_finite()
-        || !(tile_size > 1.0e-6)
+) -> BackgroundAxisPlan {
+    if !image_start.is_finite()
+        || !image_size.is_finite()
+        || !(image_size > MIN_BACKGROUND_TILE_SIZE)
+        || !area_start.is_finite()
+        || !area_size.is_finite()
+        || !(area_size > 0.0)
         || !paint_start.is_finite()
         || !paint_end.is_finite()
         || !(paint_end > paint_start)
     {
-        return None;
+        return BackgroundAxisPlan::Empty;
     }
-    if repeating {
-        let start =
-            ((f64::from(paint_start) - f64::from(image_origin)) / f64::from(tile_size)).floor();
-        let end =
-            ((f64::from(paint_end) - f64::from(image_origin)) / f64::from(tile_size)).ceil() - 1.0;
-        if !start.is_finite() || !end.is_finite() || end < start {
-            return None;
+    match axis {
+        BackgroundRepeatAxis::NoRepeat => {
+            if image_start + image_size > paint_start && image_start < paint_end {
+                BackgroundAxisPlan::Single {
+                    start: image_start,
+                    size: image_size,
+                }
+            } else {
+                BackgroundAxisPlan::Empty
+            }
         }
-        let clamp = |value: f64| -> i64 { value.clamp(-1.0e12, 1.0e12) as i64 };
-        let start = clamp(start);
-        let end = clamp(end);
-        if end < start {
-            return None;
+        BackgroundRepeatAxis::Repeat => {
+            let start =
+                ((f64::from(paint_start) - f64::from(image_start)) / f64::from(image_size)).floor();
+            let end =
+                ((f64::from(paint_end) - f64::from(image_start)) / f64::from(image_size)).ceil()
+                    - 1.0;
+            if !start.is_finite() || !end.is_finite() || end < start {
+                return BackgroundAxisPlan::Empty;
+            }
+            // Clamp far-out indices so the tile origin stays finite; the tile
+            // cap already bounds how many are painted.
+            let start = start.clamp(-1.0e9, 1.0e9);
+            let end = end.clamp(-1.0e9, 1.0e9);
+            if end < start {
+                return BackgroundAxisPlan::Empty;
+            }
+            BackgroundAxisPlan::Series {
+                start: (f64::from(image_start) + start * f64::from(image_size)) as f32,
+                size: image_size,
+                step: image_size,
+                count: end - start + 1.0,
+            }
         }
-        Some((start, end))
-    } else {
-        let left = f64::from(image_origin);
-        let right = left + f64::from(tile_size);
-        let paint_left = f64::from(paint_start);
-        let paint_right = f64::from(paint_end);
-        if right > paint_left && left < paint_right {
-            Some((0, 0))
-        } else {
-            None
+        BackgroundRepeatAxis::Space => {
+            let fit = (f64::from(area_size) / f64::from(image_size)).floor();
+            if fit < 1.0 {
+                return BackgroundAxisPlan::Single {
+                    start: image_start,
+                    size: image_size,
+                };
+            }
+            let count = fit.min(1.0e9);
+            let gap = if count > 1.0 {
+                (f64::from(area_size) - count * f64::from(image_size)) / (count - 1.0)
+            } else {
+                0.0
+            };
+            BackgroundAxisPlan::Series {
+                start: area_start,
+                size: image_size,
+                step: (f64::from(image_size) + gap) as f32,
+                count,
+            }
+        }
+        BackgroundRepeatAxis::Round => {
+            let fit = (f64::from(area_size) / f64::from(image_size))
+                .round()
+                .max(1.0)
+                .min(1.0e9);
+            let size = (f64::from(area_size) / fit) as f32;
+            if !size.is_finite() || !(size > MIN_BACKGROUND_TILE_SIZE) {
+                return BackgroundAxisPlan::Empty;
+            }
+            BackgroundAxisPlan::Series {
+                start: area_start,
+                size,
+                step: size,
+                count: fit,
+            }
         }
     }
 }
@@ -1615,7 +1724,9 @@ fn paint_background_gradient(
     let padding = layout_box.padding_box();
     let default_properties = style.background_position == BackgroundPosition::default()
         && style.background_size == BackgroundSize::Auto
-        && style.background_repeat == BackgroundRepeat::Repeat;
+        && style.background_repeat == BackgroundRepeat::repeat()
+        && style.background_origin == BackgroundOrigin::PaddingBox
+        && style.background_clip == BackgroundClip::BorderBox;
     let same_box = (padding.x - border.x).abs() <= 1.0e-4
         && (padding.y - border.y).abs() <= 1.0e-4
         && (padding.width - border.width).abs() <= 1.0e-4
@@ -1643,14 +1754,18 @@ fn paint_background_gradient(
         );
         return;
     }
-    if !(padding.width > 0.0)
-        || !(padding.height > 0.0)
+    let origin_rect = background_box_rect(layout_box, style.background_origin.as_box());
+    let clip_rect = background_box_rect(layout_box, style.background_clip.as_box());
+    if !(origin_rect.width > 0.0)
+        || !(origin_rect.height > 0.0)
+        || !(clip_rect.width > 0.0)
+        || !(clip_rect.height > 0.0)
         || !(border.width > 0.0)
         || !(border.height > 0.0)
     {
         return;
     }
-    let area = Vec2::new(padding.width, padding.height);
+    let area = Vec2::new(origin_rect.width, origin_rect.height);
     let Some(image_size) = resolve_background_size(style.background_size, area) else {
         return;
     };
@@ -1661,35 +1776,38 @@ fn paint_background_gradient(
     let Some(base_gradient) = background_gradient(style, image_size) else {
         return;
     };
-    let area_x = origin.x + padding.x;
-    let area_y = origin.y + padding.y;
+    let area_x = origin.x + origin_rect.x;
+    let area_y = origin.y + origin_rect.y;
     let image_x = area_x + offset.x;
     let image_y = area_y + offset.y;
-    let paint_left = origin.x + border.x;
-    let paint_top = origin.y + border.y;
-    let paint_right = paint_left + border.width;
-    let paint_bottom = paint_top + border.height;
-    let repeat_x = matches!(
-        style.background_repeat,
-        BackgroundRepeat::Repeat | BackgroundRepeat::RepeatX
+    let paint_left = origin.x + clip_rect.x;
+    let paint_top = origin.y + clip_rect.y;
+    let paint_right = paint_left + clip_rect.width;
+    let paint_bottom = paint_top + clip_rect.height;
+    let x_plan = background_axis_plan(
+        style.background_repeat.x,
+        image_x,
+        image_size.x,
+        area_x,
+        origin_rect.width,
+        paint_left,
+        paint_right,
     );
-    let repeat_y = matches!(
-        style.background_repeat,
-        BackgroundRepeat::Repeat | BackgroundRepeat::RepeatY
+    let y_plan = background_axis_plan(
+        style.background_repeat.y,
+        image_y,
+        image_size.y,
+        area_y,
+        origin_rect.height,
+        paint_top,
+        paint_bottom,
     );
-    let Some((x_min, x_max)) =
-        background_tile_range(image_x, image_size.x, paint_left, paint_right, repeat_x)
-    else {
+    let x_count = x_plan.count();
+    let y_count = y_plan.count();
+    if !(x_count > 0.0) || !(y_count > 0.0) {
         return;
-    };
-    let Some((y_min, y_max)) =
-        background_tile_range(image_y, image_size.y, paint_top, paint_bottom, repeat_y)
-    else {
-        return;
-    };
-    let x_count = x_max.saturating_sub(x_min).saturating_add(1);
-    let y_count = y_max.saturating_sub(y_min).saturating_add(1);
-    let total_tiles = (x_count as f64) * (y_count as f64);
+    }
+    let total_tiles = x_count * y_count;
     let capped = !total_tiles.is_finite() || total_tiles > MAX_BACKGROUND_REPEAT_TILES as f64;
     if capped {
         push_warning(
@@ -1699,18 +1817,26 @@ fn paint_background_gradient(
             "background-repeat requires more than 256 tiles for the background image; only the first 256 repeat tiles are painted",
         );
     }
+    let (x_start, x_step, tile_width) = match x_plan {
+        BackgroundAxisPlan::Empty => return,
+        BackgroundAxisPlan::Single { start, size } => (start, 0.0, size),
+        BackgroundAxisPlan::Series { start, size, step, .. } => (start, step, size),
+    };
+    let (y_start, y_step, tile_height) = match y_plan {
+        BackgroundAxisPlan::Empty => return,
+        BackgroundAxisPlan::Single { start, size } => (start, 0.0, size),
+        BackgroundAxisPlan::Series { start, size, step, .. } => (start, step, size),
+    };
+    let x_total = x_count.min(MAX_BACKGROUND_REPEAT_TILES as f64) as usize;
+    let y_total = y_count.min(MAX_BACKGROUND_REPEAT_TILES as f64) as usize;
     let mut layers = Vec::new();
-    let mut attempted = 0usize;
-    'outer: for y_index in y_min..=y_max {
-        for x_index in x_min..=x_max {
-            if attempted >= MAX_BACKGROUND_REPEAT_TILES {
+    'outer: for y_index in 0..y_total {
+        for x_index in 0..x_total {
+            if layers.len() >= MAX_BACKGROUND_REPEAT_TILES {
                 break 'outer;
             }
-            attempted += 1;
-            let tile_x =
-                f64::from(image_x) + (x_index as f64) * f64::from(image_size.x);
-            let tile_y =
-                f64::from(image_y) + (y_index as f64) * f64::from(image_size.y);
+            let tile_x = f64::from(x_start) + (x_index as f64) * f64::from(x_step);
+            let tile_y = f64::from(y_start) + (y_index as f64) * f64::from(y_step);
             if !tile_x.is_finite() || !tile_y.is_finite() {
                 continue;
             }
@@ -1720,11 +1846,21 @@ fn paint_background_gradient(
                 continue;
             }
             let index = layers.len();
+            // Round tiles are rescaled by the repeat algorithm, so the gradient
+            // image itself scales with the tile.
+            let gradient = if (tile_width - image_size.x).abs() <= 1.0e-4
+                && (tile_height - image_size.y).abs() <= 1.0e-4
+            {
+                base_gradient.clone()
+            } else {
+                background_gradient(style, Vec2::new(tile_width, tile_height))
+                    .unwrap_or_else(|| base_gradient.clone())
+            };
             layers.push(
                 Layer::gradient(
                     layer_id(layout_box, html_node, &format!("bg-image-tile-{index}")),
-                    Rect::new(tile_x, tile_y, image_size.x, image_size.y),
-                    base_gradient.clone(),
+                    Rect::new(tile_x, tile_y, tile_width, tile_height),
+                    gradient,
                 )
                 .with_affine(world)
                 .with_clip(clip),
@@ -1734,13 +1870,18 @@ fn paint_background_gradient(
     if layers.is_empty() {
         return;
     }
+    let mask_radius = if style.background_clip == BackgroundClip::BorderBox {
+        html_radius(style, border)
+    } else {
+        0.0
+    };
     let mask = LayerMask {
         shape: RenderMaskShape::Rect {
-            x: origin.x + border.x,
-            y: origin.y + border.y,
-            width: border.width,
-            height: border.height,
-            corner_radius: html_radius(style, border),
+            x: origin.x + clip_rect.x,
+            y: origin.y + clip_rect.y,
+            width: clip_rect.width,
+            height: clip_rect.height,
+            corner_radius: mask_radius,
         },
         affine: world,
         feather: 0.0,

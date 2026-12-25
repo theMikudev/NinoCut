@@ -7,9 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ValueError;
 use crate::style::{
-    AlignContent, AlignItems, AlignSelf, AnimationDirection, AnimationFillMode, BackgroundEdge,
-    BackgroundImage, BackgroundPosition, BackgroundPositionComponent, BackgroundRepeat,
-    BackgroundSize, BorderStyle, BoxShadow, BoxSizing, Dimension, Display, Easing, FlexDirection,
+    AlignContent, AlignItems, AlignSelf, AnimationDirection, AnimationFillMode, BackgroundClip,
+    BackgroundEdge, BackgroundImage, BackgroundOrigin, BackgroundPosition,
+    BackgroundPositionComponent, BackgroundRepeat, BackgroundRepeatAxis, BackgroundSize,
+    BorderStyle, BoxShadow, BoxSizing, Dimension, Display, Easing, FlexDirection,
     FlexWrap, FontStyle, GradientStop, GridAutoFlow, GridLine, GridPlacement, IterationCount,
     JustifyContent, LineHeight, LinearGradient, Overflow, OverflowWrap, Position, RadialGradient,
     RadialShape, Radius, TextAlign, TextTransform, TextShadow, TrackSize, TransformOp, WhiteSpace,
@@ -64,6 +65,8 @@ pub enum PropertyId {
     BackgroundPosition,
     BackgroundSize,
     BackgroundRepeat,
+    BackgroundOrigin,
+    BackgroundClip,
     FontFamily,
     FontSize,
     FontWeight,
@@ -158,6 +161,8 @@ impl PropertyId {
             Self::BackgroundPosition => "background-position",
             Self::BackgroundSize => "background-size",
             Self::BackgroundRepeat => "background-repeat",
+            Self::BackgroundOrigin => "background-origin",
+            Self::BackgroundClip => "background-clip",
             Self::FontFamily => "font-family",
             Self::FontSize => "font-size",
             Self::FontWeight => "font-weight",
@@ -252,6 +257,8 @@ impl PropertyId {
             "background-position" => Self::BackgroundPosition,
             "background-size" => Self::BackgroundSize,
             "background-repeat" => Self::BackgroundRepeat,
+            "background-origin" => Self::BackgroundOrigin,
+            "background-clip" => Self::BackgroundClip,
             "font-family" => Self::FontFamily,
             "font-size" => Self::FontSize,
             "font-weight" => Self::FontWeight,
@@ -381,6 +388,8 @@ pub enum PropertyValue {
     BackgroundPosition(BackgroundPosition),
     BackgroundSize(BackgroundSize),
     BackgroundRepeat(BackgroundRepeat),
+    BackgroundOrigin(BackgroundOrigin),
+    BackgroundClip(BackgroundClip),
     FontFamily(Vec<String>),
     FontSize(f32),
     FontWeight(u16),
@@ -1692,6 +1701,29 @@ fn parse_background_size(
     }))
 }
 
+fn background_repeat_axis_keyword(
+    component: &Component,
+    property: &str,
+) -> Result<Option<BackgroundRepeatAxis>, ValueError> {
+    let Component::Ident(value) = component else {
+        return Ok(None);
+    };
+    let lower = value.to_ascii_lowercase();
+    Ok(match lower.as_str() {
+        "repeat" => Some(BackgroundRepeatAxis::Repeat),
+        "space" => Some(BackgroundRepeatAxis::Space),
+        "round" => Some(BackgroundRepeatAxis::Round),
+        "no-repeat" => Some(BackgroundRepeatAxis::NoRepeat),
+        "repeat-x" | "repeat-y" => None,
+        _ => {
+            return Err(ValueError::unsupported(
+                property,
+                format!("background-repeat: {lower} is outside the supported subset"),
+            ))
+        }
+    })
+}
+
 fn parse_background_repeat(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
     let tokens: Vec<&Component> = background_tokens(components);
     if tokens.is_empty() {
@@ -1700,40 +1732,117 @@ fn parse_background_repeat(components: &[Component], property: &str) -> Result<P
             "expected a background-repeat keyword",
         ));
     }
-    if tokens.len() > 1 {
-        return Err(ValueError::unsupported(
+    if tokens.len() > 2 {
+        return Err(ValueError::invalid(
             property,
-            "two-value background-repeat is not supported",
+            "background-repeat accepts one or two keywords",
         ));
     }
-    match tokens[0] {
-        Component::Ident(value) => {
+    // Legacy single-keyword syntax: repeat-x/repeat-y expand to two values.
+    if tokens.len() == 1 {
+        if let Component::Ident(value) = tokens[0] {
             let lower = value.to_ascii_lowercase();
-            let repeat = match lower.as_str() {
-                "repeat" => BackgroundRepeat::Repeat,
-                "repeat-x" => BackgroundRepeat::RepeatX,
-                "repeat-y" => BackgroundRepeat::RepeatY,
-                "no-repeat" => BackgroundRepeat::NoRepeat,
-                "space" | "round" => {
-                    return Err(ValueError::unsupported(
-                        property,
-                        format!("background-repeat: {lower} is not supported"),
-                    ))
-                }
-                other => {
-                    return Err(ValueError::unsupported(
-                        property,
-                        format!("background-repeat: {other} is outside the supported subset"),
-                    ))
-                }
-            };
-            Ok(PropertyValue::BackgroundRepeat(repeat))
+            match lower.as_str() {
+                "repeat-x" => return Ok(PropertyValue::BackgroundRepeat(BackgroundRepeat::repeat_x())),
+                "repeat-y" => return Ok(PropertyValue::BackgroundRepeat(BackgroundRepeat::repeat_y())),
+                _ => {}
+            }
         }
-        _ => Err(ValueError::invalid(
-            property,
-            "expected a background-repeat keyword",
-        )),
     }
+    let mut axes = Vec::with_capacity(tokens.len());
+    for token in &tokens {
+        match background_repeat_axis_keyword(token, property)? {
+            Some(axis) => axes.push(axis),
+            None => {
+                return Err(ValueError::invalid(
+                    property,
+                    "expected a background-repeat axis keyword",
+                ))
+            }
+        }
+    }
+    let repeat = if axes.len() == 1 {
+        BackgroundRepeat {
+            x: axes[0],
+            y: axes[0],
+        }
+    } else {
+        BackgroundRepeat {
+            x: axes[0],
+            y: axes[1],
+        }
+    };
+    Ok(PropertyValue::BackgroundRepeat(repeat))
+}
+
+fn parse_background_origin(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let tokens: Vec<&Component> = background_tokens(components);
+    let [token] = tokens.as_slice() else {
+        return Err(ValueError::invalid(
+            property,
+            "expected a single background-origin box keyword",
+        ));
+    };
+    let Component::Ident(value) = token else {
+        return Err(ValueError::invalid(
+            property,
+            "expected a single background-origin box keyword",
+        ));
+    };
+    let lower = value.to_ascii_lowercase();
+    let origin = match lower.as_str() {
+        "border-box" => BackgroundOrigin::BorderBox,
+        "padding-box" => BackgroundOrigin::PaddingBox,
+        "content-box" => BackgroundOrigin::ContentBox,
+        "text" => {
+            return Err(ValueError::unsupported(
+                property,
+                "background-origin: text is outside the supported subset",
+            ))
+        }
+        other => {
+            return Err(ValueError::unsupported(
+                property,
+                format!("background-origin: {other} is outside the supported subset"),
+            ))
+        }
+    };
+    Ok(PropertyValue::BackgroundOrigin(origin))
+}
+
+fn parse_background_clip(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let tokens: Vec<&Component> = background_tokens(components);
+    let [token] = tokens.as_slice() else {
+        return Err(ValueError::invalid(
+            property,
+            "expected a single background-clip box keyword",
+        ));
+    };
+    let Component::Ident(value) = token else {
+        return Err(ValueError::invalid(
+            property,
+            "expected a single background-clip box keyword",
+        ));
+    };
+    let lower = value.to_ascii_lowercase();
+    let clip = match lower.as_str() {
+        "border-box" => BackgroundClip::BorderBox,
+        "padding-box" => BackgroundClip::PaddingBox,
+        "content-box" => BackgroundClip::ContentBox,
+        "text" => {
+            return Err(ValueError::unsupported(
+                property,
+                "background-clip: text is outside the supported subset",
+            ))
+        }
+        other => {
+            return Err(ValueError::unsupported(
+                property,
+                format!("background-clip: {other} is outside the supported subset"),
+            ))
+        }
+    };
+    Ok(PropertyValue::BackgroundClip(clip))
 }
 
 fn parse_box_shadow(
@@ -2744,6 +2853,8 @@ pub(crate) fn parse_property(
         PropertyId::BackgroundPosition => parse_background_position(components, context, name),
         PropertyId::BackgroundSize => parse_background_size(components, context, name),
         PropertyId::BackgroundRepeat => parse_background_repeat(components, name),
+        PropertyId::BackgroundOrigin => parse_background_origin(components, name),
+        PropertyId::BackgroundClip => parse_background_clip(components, name),
         PropertyId::FontFamily => parse_font_family(components, name),
         PropertyId::FontSize => parse_font_size(components, context, name),
         PropertyId::FontWeight => parse_font_weight(components, name),
@@ -3069,9 +3180,13 @@ fn parse_background_shorthand(
     let mut chosen_position: Option<BackgroundPosition> = None;
     let mut chosen_size: Option<BackgroundSize> = None;
     let mut chosen_repeat: Option<BackgroundRepeat> = None;
+    let mut chosen_origin: Option<BackgroundOrigin> = None;
+    let mut chosen_clip: Option<BackgroundClip> = None;
     let mut fallback_position: Option<BackgroundPosition> = None;
     let mut fallback_size: Option<BackgroundSize> = None;
     let mut fallback_repeat: Option<BackgroundRepeat> = None;
+    let mut fallback_origin: Option<BackgroundOrigin> = None;
+    let mut fallback_clip: Option<BackgroundClip> = None;
     let last = layers.len().saturating_sub(1);
     for (index, layer) in layers.iter().enumerate() {
         if trim(layer).is_empty() {
@@ -3080,6 +3195,11 @@ fn parse_background_shorthand(
         let mut layer_color = None;
         let mut layer_image: Option<BackgroundImage> = None;
         let mut layer_repeat: Option<BackgroundRepeat> = None;
+        // True while one repeat keyword has been read and a second axis value
+        // may still follow; repeat-x/repeat-y close the repeat position.
+        let mut layer_repeat_open = false;
+        let mut layer_origin: Option<BackgroundOrigin> = None;
+        let mut layer_clip: Option<BackgroundClip> = None;
         let mut position_tokens: Vec<Component> = Vec::new();
         let mut size_tokens: Vec<Component> = Vec::new();
         let mut saw_slash = false;
@@ -3123,32 +3243,68 @@ fn parse_background_shorthand(
             }
             if let Component::Ident(value) = component {
                 let lower = value.to_ascii_lowercase();
+                // `background` accepts a single repeat value or two axis values
+                // in the repeat position, and the origin/clip box keywords
+                // (`background-clip: text` stays unsupported).
                 if matches!(
                     lower.as_str(),
                     "repeat" | "repeat-x" | "repeat-y" | "no-repeat" | "space" | "round"
                 ) {
-                    if lower == "space" || lower == "round" {
-                        return Err(ValueError::unsupported(
-                            property,
-                            format!("background-repeat: {lower} is not supported"),
-                        ));
-                    }
-                    if layer_repeat.is_some() {
-                        return Err(ValueError::unsupported(
-                            property,
-                            "two-value background-repeat is not supported",
-                        ));
-                    }
-                    let PropertyValue::BackgroundRepeat(repeat) =
-                        parse_background_repeat(std::slice::from_ref(component), property)?
-                    else {
-                        return Err(ValueError::invalid(
-                            property,
-                            "unexpected background repeat value",
-                        ));
+                    let axis = background_repeat_axis_keyword(component, property)?;
+                    let (repeat, open) = match (layer_repeat, axis) {
+                        (None, Some(axis)) => (BackgroundRepeat { x: axis, y: axis }, true),
+                        (None, None) if lower == "repeat-x" => {
+                            (BackgroundRepeat::repeat_x(), false)
+                        }
+                        (None, None) => (BackgroundRepeat::repeat_y(), false),
+                        (Some(existing), Some(axis)) if layer_repeat_open => (
+                            BackgroundRepeat {
+                                x: existing.x,
+                                y: axis,
+                            },
+                            false,
+                        ),
+                        (Some(_), _) => {
+                            return Err(ValueError::invalid(
+                                property,
+                                "background-repeat accepts one keyword or two axis keywords",
+                            ))
+                        }
                     };
+                    layer_repeat_open = open;
                     layer_repeat = Some(repeat);
                     continue;
+                }
+                if matches!(lower.as_str(), "border-box" | "padding-box" | "content-box") {
+                    // In the shorthand the first box keyword sets background-origin,
+                    // the second sets background-clip (CSS Backgrounds 3).
+                    let origin = match lower.as_str() {
+                        "border-box" => BackgroundOrigin::BorderBox,
+                        "padding-box" => BackgroundOrigin::PaddingBox,
+                        _ => BackgroundOrigin::ContentBox,
+                    };
+                    let clip = match lower.as_str() {
+                        "border-box" => BackgroundClip::BorderBox,
+                        "padding-box" => BackgroundClip::PaddingBox,
+                        _ => BackgroundClip::ContentBox,
+                    };
+                    if layer_origin.is_none() {
+                        layer_origin = Some(origin);
+                    } else if layer_clip.is_none() {
+                        layer_clip = Some(clip);
+                    } else {
+                        return Err(ValueError::invalid(
+                            property,
+                            "background shorthand accepts at most two box keywords",
+                        ));
+                    }
+                    continue;
+                }
+                if lower == "text" {
+                    return Err(ValueError::unsupported(
+                        property,
+                        "background-clip: text is outside the supported subset",
+                    ));
                 }
             }
             if matches!(component, Component::Url(_)) {
@@ -3248,6 +3404,12 @@ fn parse_background_shorthand(
             chosen_position = Some(layer_position.unwrap_or_default());
             chosen_size = Some(layer_size.unwrap_or_default());
             chosen_repeat = Some(layer_repeat.unwrap_or_default());
+            chosen_origin = Some(layer_origin.unwrap_or_default());
+            chosen_clip = Some(
+                layer_clip
+                    .or(layer_origin.map(BackgroundOrigin::as_clip))
+                    .unwrap_or_default(),
+            );
         } else {
             if let Some(position) = layer_position {
                 if fallback_position.is_none() {
@@ -3262,6 +3424,19 @@ fn parse_background_shorthand(
             if let Some(repeat) = layer_repeat {
                 if fallback_repeat.is_none() {
                     fallback_repeat = Some(repeat);
+                }
+            }
+            if let Some(origin) = layer_origin {
+                if fallback_origin.is_none() {
+                    fallback_origin = Some(origin);
+                }
+                if layer_clip.is_none() && fallback_clip.is_none() {
+                    fallback_clip = Some(origin.as_clip());
+                }
+            }
+            if let Some(clip) = layer_clip {
+                if fallback_clip.is_none() {
+                    fallback_clip = Some(clip);
                 }
             }
         }
@@ -3286,6 +3461,14 @@ fn parse_background_shorthand(
         (
             PropertyId::BackgroundRepeat,
             PropertyValue::BackgroundRepeat(chosen_repeat.or(fallback_repeat).unwrap_or_default()),
+        ),
+        (
+            PropertyId::BackgroundOrigin,
+            PropertyValue::BackgroundOrigin(chosen_origin.or(fallback_origin).unwrap_or_default()),
+        ),
+        (
+            PropertyId::BackgroundClip,
+            PropertyValue::BackgroundClip(chosen_clip.or(fallback_clip).unwrap_or_default()),
         ),
     ])
 }
