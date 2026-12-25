@@ -1308,7 +1308,12 @@ fn alac_m4a_rejects_malformed_cookies_entries_tables_and_frames() {
     assert_eq!(decode_alac_m4a(&good[..good.len() - 1]).unwrap_err().code(), "decode");
     assert_eq!(probe_media(&good[..good.len() - 1]).unwrap_err().code(), "decode");
     assert_eq!(decode_alac_m4a(&good[..40]).unwrap_err().code(), "decode");
-    assert_eq!(decode_alac_m4a(&good[..good.len() - 1]).unwrap_err().code(), "decode");
+    assert_eq!(
+        decode_alac_m4a_extended(&good[..good.len() - 1])
+            .unwrap_err()
+            .code(),
+        "decode"
+    );
 
     // Fragmented MP4 (mvex in moov) is unsupported.
     let mut moov_payload = good[moov_start + 8..chain[0].1].to_vec();
@@ -1362,7 +1367,7 @@ fn alac_m4a_rejects_malformed_cookies_entries_tables_and_frames() {
     assert_eq!(probe_media(&missing).unwrap_err().code(), "decode");
     assert_eq!(decode_alac_m4a(&missing).unwrap_err().code(), "decode");
     let mut renamed_payload = entry_payload.to_vec();
-    renamed_payload[28..32].copy_from_slice(b"alax");
+    renamed_payload[32..36].copy_from_slice(b"alax");
     let renamed = rebuild_entry(&good, &make_box(b"alac", &renamed_payload));
     assert_eq!(probe_media(&renamed).unwrap_err().code(), "decode");
     let mut duplicate_payload = entry_payload.to_vec();
