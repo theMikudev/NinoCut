@@ -862,7 +862,7 @@ fn decode_alac_frame_inner(
                 }
             }
 
-            let mut outputs: Vec<Vec<i32>> = Vec::with_capacity(element_channels);
+            let mut outputs: Vec<Vec<u32>> = Vec::with_capacity(element_channels);
             for (ch, parameter) in parameters.iter().enumerate() {
                 let history_multiplier = parameter
                     .rice_multiplier
@@ -898,29 +898,32 @@ fn decode_alac_frame_inner(
             if element_channels == 2 && decorr_weight != 0 {
                 let weight = u32::from(decorr_weight);
                 for i in 0..samples_usize {
-                    let mut a = outputs[0][i] as u32;
-                    let b = outputs[1][i] as u32;
+                    let mut a = outputs[0][i];
+                    let b = outputs[1][i];
                     let product = b.wrapping_mul(weight);
                     let shifted = (product as i32) >> decorr_shift;
                     a = a.wrapping_sub(shifted as u32);
                     let new_b = b.wrapping_add(a);
-                    outputs[0][i] = new_b as i32;
-                    outputs[1][i] = a as i32;
+                    outputs[0][i] = new_b;
+                    outputs[1][i] = a;
                 }
             }
             if extra_bits > 0 {
                 for (ch, output) in outputs.iter_mut().enumerate() {
                     for (i, value) in output.iter_mut().enumerate() {
-                        *value = ((*value as u32).wrapping_shl(extra_bits)) | extra[ch][i];
+                        *value = value.wrapping_shl(extra_bits) | extra[ch][i];
                     }
                 }
             }
-            for output in &mut outputs {
-                for value in output.iter_mut() {
-                    *value = sign_extend_u32(*value as u32, bit_depth) as i32;
-                }
-            }
-            element_outputs = outputs;
+            element_outputs = outputs
+                .into_iter()
+                .map(|channel| {
+                    channel
+                        .into_iter()
+                        .map(|value| sign_extend_u32(value, bit_depth) as i32)
+                        .collect()
+                })
+                .collect();
         }
         channel_outputs.extend(element_outputs);
     }
