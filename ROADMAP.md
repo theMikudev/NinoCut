@@ -2453,6 +2453,22 @@ diagnostics. space keeps image size, floor(area/image) tiles pinned to origin-
   this subset; extreme negative spacing falls back to half font-size for
   space/tab measurement. 9 HTML + 6 engine tests; docs/skills updated.
   Linux+Windows CI green.
+- **CSS word-spacing v1 (implemented, branch CI 51847976156):** inherited
+  `word-spacing` (`normal`/0px = 0, signed px/em/rem and absolute-unit
+  `calc()`; percentages/typos typed `html_invalid_value`, unsupported
+  keywords/units typed `html_unsupported_value` with fallback); spacing
+  applies only to U+0020 word separators (not tab-generated spaces, `<br>`
+  hard breaks or NBSP) and flows into wrapping/alignment/white-space modes/
+  intrinsics/inline inheritance-override/flex/grid/forced states; extreme
+  negative values use deterministic half font-size fallback; default/0px
+  rendering pixel-identical. Static HTML rendering paints word-spacing;
+  semantic export emits `word-spacing` CSS and marks non-zero values with
+  approximate `html.word_spacing` parity; materialized text nodes cannot
+  paint word spacing and emit one typed
+  `html_materialized_word_spacing_unsupported` warning per affected run.
+  Limits: inherit/initial/unset keywords and text-indent remain unsupported.
+  HTML/engine tests, docs/skills and warning tables updated; Linux+Windows
+  CI green.
 
 ### Cross-milestone audit hardening (implemented 2026-12-24)
 

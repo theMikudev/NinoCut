@@ -9,6 +9,18 @@ may contain breaking changes.
 
 ### Added
 
+- **CSS word-spacing v1 (M40, branch CI 51847976156):** inherited
+  `word-spacing` (`normal`/0px initial, signed px/em/rem and absolute-unit
+  `calc()`, typed diagnostics/fallback) applies U+0020 word separators across
+  wrapping, alignment, white-space modes, intrinsic widths, inline
+  formatting, flex/grid and forced states while default/0px rendering stays
+  pixel-identical; tabs, `<br>` breaks and NBSP are not expanded. Static
+  rendering paints spacing; semantic export emits `word-spacing` with
+  approximate `html.word_spacing` parity; materialized text runs cannot paint
+  spacing and emit one `html_materialized_word_spacing_unsupported` warning
+  per affected run. Limits: no inherit/initial/unset keywords, percentages or
+  text-indent. HTML/engine tests, docs, skills and warning tables updated.
+
 - **Bounded WMF/EMF raster codecs (M35, branch CI 51848276189):** pure-Rust
   no-dependency strict little-endian Enhanced Metafile (`.emf`) and Windows
   Metafile (`.wmf`) decoders/encoders with validated headers/records/EOF and
