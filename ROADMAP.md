@@ -2349,6 +2349,31 @@ diagnostics. space keeps image size, floor(area/image) tiles pinned to origin-
   inset shadow/border ordering/forced states preserved; semantic export emits
   background-origin/clip/repeat + updated html.background_placement parity;
   materialized warning unchanged. Tests/docs/skills/warning tables updated.
+- **CSS outline v1 (implemented, branch CI 51715159153):** non-inherited
+  outline-color/style/width/offset longhands + outline shorthand (any order;
+  resets color/style/width, preserves outline-offset); defaults width medium
+  3px, style none, color currentColor resolved against final color, offset 0.
+  Styles none/solid/dashed/dotted/hidden(=none); auto/double/groove/ridge/
+  inset/outset and outline-color:invert unsupported typed with fallback.
+  Widths thin 1px/medium 3px/thick 5px + non-negative px/em/rem/absolute calc;
+  negative widths/percentages/duplicates/malformed typed invalid. Offsets
+  negative px/em/rem/absolute calc allowed without percentages. Outline does
+  not affect layout/box size/bounds; painted last above border/background/inset
+  shadow/text/descendants inside element opacity group, clipped to viewport;
+  outer=border box expanded by offset+width, inner=expanded by offset, negative
+  offsets inward, non-positive outer draws nothing. Solid exact inside-stroke;
+  border-radius>0 uniform circle outer radius clamp(max(top-left+offset,0)+
+  width,0,half-outer-min-side) else square. Dashed/dotted reuse border patterns
+  (3w/w and w/w), 256-segment cap period scaling; html_outline on cap or
+  rounded clip. Materialize solid -> html:<id>:outline stroke rect incl radius,
+  zero-radius patterns -> html:<id>:outline-<n> fill rects, rounded dashed/
+  dotted skipped with html_materialized_outline_unsupported. Semantic export
+  emits outline-color/style/width/offset + html.outline/html.outline_pattern
+  approximate parity. Limits: outline-style auto/outline-color invert unsupported
+  typed, no percentage widths/offsets/calc only absolute, rounded outline uses
+  uniform top-left circle approximation, dashed/dotted rounded doesn't follow
+  corner curve (clipped to rounded outer rect). Tests/docs/skills/warnings
+  tables updated.
 
 ### Cross-milestone audit hardening (implemented 2026-12-24)
 

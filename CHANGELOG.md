@@ -9,6 +9,18 @@ may contain breaking changes.
 
 ### Added
 
+- **CSS outline v1 (M40, branch CI 51715159153):** HTML/CSS now supports
+  non-inherited outline-color/style/width/offset and outline shorthand
+  (resets color/style/width, preserves offset), solid/dashed/dotted/none/hidden
+  styles with deterministic border-matching dash/dot patterns and 256-segment
+  cap warning, thin/medium/thick/length/calc widths, negative offsets, painting
+  outside border box above borders/content/shadows/descendants without
+  affecting layout, rounded/square geometry approximation, forced states,
+  materialization (solid stroked rect; zero-radius patterns fill rects; rounded
+  patterns warning), and semantic export CSS/approximate parity. Limits:
+  auto/invert styles unsupported typed, no percentage widths/offsets, rounded
+  uses uniform top-left circle approximation. Docs/skills/tests updated.
+
 - **CSS background origin/clip/repeat v2 (M40, branch CI 51701907470):**
   HTML/CSS now supports non-inherited `background-origin`/`background-clip`
   (border/padding/content boxes, rounded border-box clips, shorthand box
