@@ -12,7 +12,7 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,6 +36,18 @@ pub const SESSIONS_DIR_ENV: &str = "NINOCUT_SESSIONS_DIR";
 pub const MAX_ID_LEN: usize = 64;
 /// Watcher periodic save cadence.
 pub const WATCHER_INTERVAL_SECONDS: u64 = 3;
+/// Environment variable carrying the watcher token to the hidden child process.
+pub const WATCHER_TOKEN_ENV: &str = "NINOCUT_WATCHER_TOKEN";
+/// Maximum accepted newline-delimited watcher request size in bytes.
+pub const WATCHER_MAX_REQUEST_BYTES: usize = 1024 * 1024;
+/// Total time budget for reading one newline-delimited watcher request.
+pub(crate) const WATCHER_REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
+
+const ACTIVE_FILE: &str = "active.json";
+const STATE_FILE: &str = "state.json";
+const WATCHER_FILE: &str = "watcher.json";
+const SNAPSHOTS_DIR: &str = "snapshots";
+const SNAPSHOT_FILE: &str = "project.json";
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -97,7 +109,7 @@ struct SessionIndexEntry {
 }
 
 /// Loopback IPC endpoint published by the watcher.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct WatcherEndpoint {
     pub schema: String,
     pub session_id: String,
@@ -107,7 +119,7 @@ pub(crate) struct WatcherEndpoint {
 }
 
 /// Request line sent to the session watcher.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct WatcherRequest {
     pub token: String,
     pub command: String,
@@ -232,20 +244,16 @@ fn meta_dir(folder: &Path) -> PathBuf {
     folder.join(SESSION_DIR)
 }
 
-pub(crate) fn watcher_path(folder: &Path) -> PathBuf {
-    meta_dir(folder).join("watcher.json")
+fn watcher_path(folder: &Path) -> PathBuf {
+    meta_dir(folder).join(WATCHER_FILE)
 }
 
 fn active_path(folder: &Path) -> PathBuf {
-    meta_dir(folder).join("active.json")
+    meta_dir(folder).join(ACTIVE_FILE)
 }
 
 fn state_path(folder: &Path) -> PathBuf {
-    meta_dir(folder).join("state.json")
-}
-
-fn snapshot_path(folder: &Path) -> PathBuf {
-    meta_dir(folder).join("snapshots").join("project.json")
+    meta_dir(folder).join(STATE_FILE)
 }
 
 /// Current Unix time in whole seconds.
@@ -490,6 +498,21 @@ pub fn ensure_within(folder: &Path, candidate: &Path) -> Result<PathBuf, ErrorIn
     Ok(resolved)
 }
 
+fn is_link_like(metadata: &std::fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
 /// Create a directory under `folder`, rejecting symlink/junction components.
 ///
 /// Each existing component below the canonical session folder is inspected
@@ -501,6 +524,23 @@ pub(crate) fn create_dir_all_within(
     folder: &Path,
     directory: &Path,
 ) -> Result<PathBuf, ErrorInfo> {
+    resolve_dir_within(folder, directory, true)?.ok_or_else(|| {
+        ErrorInfo::new(
+            ErrorCode::Internal,
+            format!(
+                "directory {} was not created inside {}",
+                directory.display(),
+                folder.display()
+            ),
+        )
+    })
+}
+
+fn resolve_dir_within(
+    folder: &Path,
+    directory: &Path,
+    create: bool,
+) -> Result<Option<PathBuf>, ErrorInfo> {
     let folder = canonical_folder(folder)?;
     let normalized = normalize_lexically(directory)?;
     let relative = relative_in_folder_lexical(&folder, &normalized)?;
@@ -522,7 +562,7 @@ pub(crate) fn create_dir_all_within(
         current.push(name);
         loop {
             match std::fs::symlink_metadata(&current) {
-                Ok(metadata) if metadata.file_type().is_symlink() => {
+                Ok(metadata) if is_link_like(&metadata) => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidState,
                         format!(
@@ -543,6 +583,9 @@ pub(crate) fn create_dir_all_within(
                 }
                 Ok(_) => break,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    if !create {
+                        return Ok(None);
+                    }
                     match std::fs::create_dir(&current) {
                         Ok(()) => {}
                         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -576,7 +619,112 @@ pub(crate) fn create_dir_all_within(
             ),
         ));
     }
-    Ok(resolved)
+    Ok(Some(resolved))
+}
+
+fn checked_meta_path(
+    folder: &Path,
+    subdir: Option<&str>,
+    file: &str,
+    create: bool,
+) -> Result<Option<PathBuf>, ErrorInfo> {
+    let Some(meta) = resolve_dir_within(folder, &meta_dir(folder), create)? else {
+        return Ok(None);
+    };
+    let directory = match subdir {
+        Some(subdir) => {
+            let Some(created) = resolve_dir_within(folder, &meta.join(subdir), create)? else {
+                return Ok(None);
+            };
+            created
+        }
+        None => meta,
+    };
+    let path = directory.join(file);
+    match std::fs::symlink_metadata(&path) {
+        Ok(metadata) if is_link_like(&metadata) => Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!(
+                "session metadata file {} is a symlink or junction; symlinks are rejected",
+                path.display()
+            ),
+        )),
+        Ok(metadata) if !metadata.is_file() => Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!(
+                "session metadata path is not a regular file: {}",
+                path.display()
+            ),
+        )),
+        Ok(_) => Ok(Some(path)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(path)),
+        Err(error) => Err(ErrorInfo::io("inspect session metadata file", error)),
+    }
+}
+
+fn read_meta_text(
+    folder: &Path,
+    subdir: Option<&str>,
+    file: &str,
+    io_context: &str,
+) -> Result<Option<String>, ErrorInfo> {
+    let Some(path) = checked_meta_path(folder, subdir, file, false)? else {
+        return Ok(None);
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(raw) => Ok(Some(raw)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(ErrorInfo::io(io_context, error)),
+    }
+}
+
+fn write_meta_bytes(
+    folder: &Path,
+    subdir: Option<&str>,
+    file: &str,
+    bytes: &[u8],
+) -> Result<(), ErrorInfo> {
+    let path = checked_meta_path(folder, subdir, file, true)?.ok_or_else(|| {
+        ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!(
+                "session metadata directory {} is unavailable",
+                meta_dir(folder).display()
+            ),
+        )
+    })?;
+    write_atomic_bytes(&path, bytes, true)
+        .map_err(|error| ErrorInfo::io("write session metadata file", error))
+}
+
+fn remove_meta_file(
+    folder: &Path,
+    subdir: Option<&str>,
+    file: &str,
+) -> Result<bool, ErrorInfo> {
+    let Some(path) = checked_meta_path(folder, subdir, file, false)? else {
+        return Ok(false);
+    };
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(ErrorInfo::io("remove session metadata file", error)),
+    }
+}
+
+fn remove_meta_file_best_effort(folder: &Path, subdir: Option<&str>, file: &str) {
+    let _ = remove_meta_file(folder, subdir, file);
+}
+
+fn meta_file_exists(folder: &Path, subdir: Option<&str>, file: &str) -> Result<bool, ErrorInfo> {
+    let Some(path) = checked_meta_path(folder, subdir, file, false)? else {
+        return Ok(false);
+    };
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(ErrorInfo::io("inspect session metadata file", error)),
+    }
 }
 
 fn relative_in_folder_lexical(folder: &Path, candidate: &Path) -> Result<PathBuf, ErrorInfo> {
@@ -799,18 +947,14 @@ fn write_index(id: &str, folder: &Path) -> Result<(), ErrorInfo> {
 
 fn read_active_lock(folder: &Path) -> Result<ActiveLock, ErrorInfo> {
     let path = active_path(folder);
-    let raw = std::fs::read_to_string(&path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            ErrorInfo::new(
-                ErrorCode::NotFound,
-                format!(
-                    "session folder {} has no active session; the active session cannot be identified; start one with `ninocut session start --folder DIR`",
-                    folder.display()
-                ),
-            )
-        } else {
-            ErrorInfo::io("read session lock", error)
-        }
+    let raw = read_meta_text(folder, None, ACTIVE_FILE, "read session lock")?.ok_or_else(|| {
+        ErrorInfo::new(
+            ErrorCode::NotFound,
+            format!(
+                "session folder {} has no active session; the active session cannot be identified; start one with `ninocut session start --folder DIR`",
+                folder.display()
+            ),
+        )
     })?;
     let lock: ActiveLock = serde_json::from_str(&raw).map_err(|error| {
         ErrorInfo::new(
@@ -831,15 +975,13 @@ fn read_active_lock(folder: &Path) -> Result<ActiveLock, ErrorInfo> {
 fn save_active_lock(folder: &Path, lock: &ActiveLock) -> Result<(), ErrorInfo> {
     let raw = serde_json::to_vec_pretty(lock)
         .map_err(|error| ErrorInfo::new(ErrorCode::Internal, error.to_string()))?;
-    write_atomic(&active_path(folder), &raw)
+    write_meta_bytes(folder, None, ACTIVE_FILE, &raw)
 }
 
 fn load_state_optional(folder: &Path) -> Result<Option<FolderState>, ErrorInfo> {
     let path = state_path(folder);
-    let raw = match std::fs::read_to_string(&path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(ErrorInfo::io("read session state", error)),
+    let Some(raw) = read_meta_text(folder, None, STATE_FILE, "read session state")? else {
+        return Ok(None);
     };
     let state: FolderState = serde_json::from_str(&raw).map_err(|error| {
         ErrorInfo::new(
@@ -864,13 +1006,21 @@ pub(crate) fn load_state_file(folder: &Path) -> Result<Option<FolderState>, Erro
     load_state_optional(folder)
 }
 
-fn validate_snapshot_file(path: &Path) -> Option<(String, String)> {
-    let raw = std::fs::read_to_string(path).ok()?;
+fn read_snapshot(folder: &Path) -> Result<Option<(String, String)>, ErrorInfo> {
+    let Some(raw) = read_meta_text(
+        folder,
+        Some(SNAPSHOTS_DIR),
+        SNAPSHOT_FILE,
+        "read project snapshot",
+    )?
+    else {
+        return Ok(None);
+    };
     if Project::from_json(&raw).is_err() {
-        return None;
+        return Ok(None);
     }
     let hash = sha256_hex(raw.as_bytes());
-    Some((raw, hash))
+    Ok(Some((raw, hash)))
 }
 
 fn validate_and_prepare_resume(
@@ -885,7 +1035,7 @@ fn validate_and_prepare_resume(
     }
     if let Some(project_rel) = state.project.clone() {
         let project_path = resolve_relative_in_folder(folder, &project_rel)?;
-        let snapshot = validate_snapshot_file(&snapshot_path(folder));
+        let snapshot = read_snapshot(folder)?;
         let project_raw = std::fs::read_to_string(&project_path).ok();
         let project_valid = project_raw.as_deref().is_some_and(|raw| Project::from_json(raw).is_ok());
         if project_valid {
@@ -938,9 +1088,16 @@ pub(crate) fn persist_folder_state(
     session_id: &str,
     now_unix: u64,
 ) -> Result<SaveResult, ErrorInfo> {
+    if !session_lock_matches(folder, session_id)? {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!(
+                "session lock does not belong to session `{session_id}`; refusing to overwrite folder state"
+            ),
+        ));
+    }
     state.schema = SESSION_STATE_SCHEMA.to_string();
     state.session_id = Some(session_id.to_string());
-    let snapshot = snapshot_path(folder);
     if let Some(project_rel) = state.project.clone() {
         let project_path = resolve_relative_in_folder(folder, &project_rel)?;
         let raw = std::fs::read_to_string(&project_path).map_err(|error| {
@@ -962,18 +1119,14 @@ pub(crate) fn persist_folder_state(
             )
         })?;
         let hash = sha256_hex(raw.as_bytes());
-        write_atomic(&snapshot, raw.as_bytes())?;
+        write_meta_bytes(folder, Some(SNAPSHOTS_DIR), SNAPSHOT_FILE, raw.as_bytes())?;
         state.project_hash = Some(hash);
         if state.project_file.is_none() {
             state.project_file = Some(project_rel);
         }
     } else {
         state.project_hash = None;
-        match std::fs::remove_file(&snapshot) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(ErrorInfo::io("remove stale project snapshot", error)),
-        }
+        remove_meta_file(folder, Some(SNAPSHOTS_DIR), SNAPSHOT_FILE)?;
     }
     if let Some(project_file_rel) = state.project_file.clone() {
         let _ = resolve_relative_in_folder(folder, &project_file_rel)?;
@@ -982,7 +1135,7 @@ pub(crate) fn persist_folder_state(
     state.seq = state.seq.saturating_add(1);
     let raw = serde_json::to_vec_pretty(state)
         .map_err(|error| ErrorInfo::new(ErrorCode::Internal, error.to_string()))?;
-    write_atomic(&state_path(folder), &raw)?;
+    write_meta_bytes(folder, None, STATE_FILE, &raw)?;
     Ok(SaveResult {
         seq: state.seq,
         last_saved_unix: state.last_saved_unix,
@@ -996,19 +1149,23 @@ pub(crate) fn persist_folder_state(
 
 fn read_watcher_endpoint(folder: &Path) -> Result<WatcherEndpoint, ErrorInfo> {
     let path = watcher_path(folder);
-    let raw = std::fs::read_to_string(&path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            ErrorInfo::new(
-                ErrorCode::InvalidState,
-                format!(
-                    "session watcher endpoint {} is missing; the session watcher is not running",
-                    path.display()
-                ),
-            )
-        } else {
-            ErrorInfo::io("read session watcher endpoint", error)
-        }
-    })?;
+    read_watcher_endpoint_optional(folder)?.ok_or_else(|| {
+        ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!(
+                "session watcher endpoint {} is missing; the session watcher is not running",
+                path.display()
+            ),
+        )
+    })
+}
+
+fn read_watcher_endpoint_optional(folder: &Path) -> Result<Option<WatcherEndpoint>, ErrorInfo> {
+    let path = watcher_path(folder);
+    let Some(raw) = read_meta_text(folder, None, WATCHER_FILE, "read session watcher endpoint")?
+    else {
+        return Ok(None);
+    };
     let endpoint: WatcherEndpoint = serde_json::from_str(&raw).map_err(|error| {
         ErrorInfo::new(
             ErrorCode::InvalidState,
@@ -1021,7 +1178,72 @@ fn read_watcher_endpoint(folder: &Path) -> Result<WatcherEndpoint, ErrorInfo> {
             format!("unsupported session watcher schema `{}`", endpoint.schema),
         ));
     }
-    Ok(endpoint)
+    Ok(Some(endpoint))
+}
+
+pub(crate) fn write_watcher_endpoint(
+    folder: &Path,
+    endpoint: &WatcherEndpoint,
+) -> Result<(), ErrorInfo> {
+    let lock = read_active_lock(folder)?;
+    if lock.id != endpoint.session_id {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            "session watcher does not own the folder session lock".to_string(),
+        ));
+    }
+    if let Some(existing) = read_watcher_endpoint_optional(folder)? {
+        if existing.pid != endpoint.pid && process_alive(existing.pid) {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidState,
+                format!(
+                    "another session watcher process {} is already running for this folder",
+                    existing.pid
+                ),
+            ));
+        }
+    }
+    let raw = serde_json::to_vec_pretty(endpoint)
+        .map_err(|error| ErrorInfo::new(ErrorCode::Internal, error.to_string()))?;
+    write_meta_bytes(folder, None, WATCHER_FILE, &raw)
+}
+
+pub(crate) fn remove_watcher_endpoint_owned(
+    folder: &Path,
+    session_id: &str,
+    pid: u32,
+) -> Result<(), ErrorInfo> {
+    let Some(raw) = read_meta_text(folder, None, WATCHER_FILE, "read session watcher endpoint")?
+    else {
+        return Ok(());
+    };
+    let endpoint: WatcherEndpoint = serde_json::from_str(&raw).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!("invalid session watcher endpoint: {error}"),
+        )
+    })?;
+    if endpoint.schema != WATCHER_SCHEMA || endpoint.session_id != session_id || endpoint.pid != pid
+    {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            "session watcher endpoint belongs to another watcher process; refusing to remove it"
+                .to_string(),
+        ));
+    }
+    remove_meta_file(folder, None, WATCHER_FILE)?;
+    Ok(())
+}
+
+pub(crate) fn session_lock_matches(
+    folder: &Path,
+    session_id: &str,
+) -> Result<bool, ErrorInfo> {
+    match read_active_lock(folder) {
+        Ok(lock) => Ok(lock.id == session_id),
+        Err(error) if error.code == ErrorCode::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn request_watcher_endpoint(
@@ -1105,13 +1327,7 @@ fn send_watcher(
     request_watcher_endpoint(&endpoint, &request, Duration::from_secs(10))
 }
 
-fn watcher_ping(folder: &Path, session_id: &str) -> bool {
-    let Ok(endpoint) = read_watcher_endpoint(folder) else {
-        return false;
-    };
-    if endpoint.session_id != session_id {
-        return false;
-    }
+fn watcher_ping_endpoint(endpoint: &WatcherEndpoint) -> bool {
     let request = WatcherRequest {
         token: endpoint.token.clone(),
         command: "ping".to_string(),
@@ -1120,61 +1336,321 @@ fn watcher_ping(folder: &Path, session_id: &str) -> bool {
         project_file: None,
         updated_unix: None,
     };
-    request_watcher_endpoint(&endpoint, &request, Duration::from_millis(750)).is_ok()
+    request_watcher_endpoint(endpoint, &request, Duration::from_millis(750)).is_ok()
 }
 
 pub(crate) fn process_alive(pid: u32) -> bool {
     let mut system = sysinfo::System::new();
     system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-    system.process(sysinfo::Pid::from_u32(pid)).is_some()
+    system
+        .process(sysinfo::Pid::from_u32(pid))
+        .is_some_and(|process| {
+            !matches!(
+                process.status(),
+                sysinfo::ProcessStatus::Zombie | sysinfo::ProcessStatus::Dead
+            )
+        })
 }
 
-fn wait_watcher_ready(folder: &Path, session_id: &str) -> bool {
-    for _ in 0..120 {
-        if watcher_ping(folder, session_id) {
-            let endpoint = read_watcher_endpoint(folder).ok();
-            let active = read_active_lock(folder).ok();
-            if let (Some(endpoint), Some(mut lock)) = (endpoint, active) {
-                if endpoint.session_id == session_id && lock.id == session_id {
-                    lock.watcher_pid = Some(endpoint.pid);
-                    let _ = save_active_lock(folder, &lock);
-                    return true;
+struct WatcherProbe {
+    endpoint: Option<WatcherEndpoint>,
+    pid: Option<u32>,
+    ping: bool,
+    alive: bool,
+}
+
+fn probe_watcher(folder: &Path, session_id: &str) -> Result<WatcherProbe, ErrorInfo> {
+    let endpoint = read_watcher_endpoint_optional(folder)?
+        .filter(|endpoint| endpoint.session_id == session_id);
+    let ping = endpoint
+        .as_ref()
+        .is_some_and(|endpoint| watcher_ping_endpoint(endpoint));
+    let lock_pid = match read_active_lock(folder) {
+        Ok(lock) if lock.id == session_id => lock.watcher_pid,
+        Ok(_) => None,
+        Err(error) if error.code == ErrorCode::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let endpoint_pid = endpoint.as_ref().map(|endpoint| endpoint.pid);
+    let endpoint_alive = endpoint_pid.is_some_and(process_alive);
+    let lock_alive = lock_pid.is_some_and(process_alive);
+    let alive = endpoint_alive || lock_alive;
+    let pid = if endpoint_alive {
+        endpoint_pid
+    } else if lock_alive {
+        lock_pid
+    } else {
+        endpoint_pid.or(lock_pid)
+    };
+    Ok(WatcherProbe {
+        endpoint,
+        pid,
+        ping,
+        alive,
+    })
+}
+
+fn active_session_error(folder: &Path, old_id: &str, pid: Option<u32>) -> ErrorInfo {
+    let process_note = pid
+        .map(|pid| format!(" (watcher process {pid} is still running)"))
+        .unwrap_or_default();
+    ErrorInfo::new(
+        ErrorCode::InvalidState,
+        format!(
+            "project folder {} already has an active session `{old_id}`{process_note}; only one live session is allowed per folder; stop it with `ninocut session stop --id {old_id}` first",
+            folder.display()
+        ),
+    )
+}
+
+fn paths_equal(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn same_existing_path(left: &Path, right: &Path) -> bool {
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => paths_equal(&left, &right),
+        _ => paths_equal(left, right),
+    }
+}
+
+fn process_matches_watcher(pid: u32, folder: &Path, session_id: &str) -> bool {
+    let mut system = sysinfo::System::new();
+    let target = sysinfo::Pid::from_u32(pid);
+    system.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::Some(&[target]),
+        true,
+        sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always),
+    );
+    let Some(process) = system.process(target) else {
+        return false;
+    };
+    let args: Vec<String> = process
+        .cmd()
+        .iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    let has_mode = args.iter().any(|argument| argument == "__session-watch");
+    let session_ok = args
+        .windows(2)
+        .any(|pair| pair[0] == "--session-id" && pair[1] == session_id);
+    let folder_ok = args.windows(2).any(|pair| {
+        pair[0] == "--folder" && same_existing_path(Path::new(&pair[1]), folder)
+    });
+    has_mode && session_ok && folder_ok
+}
+
+fn terminate_verified_watcher(folder: &Path, session_id: &str, pid: u32) -> Result<(), ErrorInfo> {
+    if !process_alive(pid) {
+        return Ok(());
+    }
+    if !process_matches_watcher(pid, folder, session_id) {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!(
+                "recorded watcher process {pid} could not be verified as this session's watcher; refusing to terminate it; the session was kept so the stop can be retried"
+            ),
+        ));
+    }
+    let mut system = sysinfo::System::new();
+    system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    let Some(process) = system.process(sysinfo::Pid::from_u32(pid)) else {
+        return Ok(());
+    };
+    if !process.kill() && process_alive(pid) {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!(
+                "session watcher process {pid} did not accept termination; the session was kept so the stop can be retried"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn wait_process_exit(pid: u32, timeout: Duration) -> bool {
+    let started = Instant::now();
+    loop {
+        if !process_alive(pid) {
+            return true;
+        }
+        if started.elapsed() >= timeout {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn wait_watcher_ready(folder: &Path, session_id: &str, expected_pid: u32) -> bool {
+    for attempt in 0..120 {
+        if let Ok(endpoint) = read_watcher_endpoint(folder) {
+            if endpoint.session_id == session_id
+                && endpoint.pid == expected_pid
+                && watcher_ping_endpoint(&endpoint)
+            {
+                let active = read_active_lock(folder).ok();
+                if let Some(mut lock) = active {
+                    if lock.id == session_id {
+                        lock.watcher_pid = Some(expected_pid);
+                        if save_active_lock(folder, &lock).is_ok() {
+                            return true;
+                        }
+                    }
                 }
             }
+        }
+        if attempt >= 4 && !process_alive(expected_pid) {
+            return false;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     false
 }
 
-fn wait_watcher_exit(folder: &Path, pid: Option<u32>) -> Result<(), ErrorInfo> {
-    for _ in 0..240 {
-        if !watcher_path(folder).exists() && !pid.is_some_and(process_alive) {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    Err(ErrorInfo::new(
-        ErrorCode::InvalidState,
-        "session watcher did not exit after its final save; the session was kept so the stop can be retried",
-    ))
+fn request_watcher_shutdown(
+    endpoint: &WatcherEndpoint,
+    timeout: Duration,
+) -> Result<Value, ErrorInfo> {
+    let request = WatcherRequest {
+        token: endpoint.token.clone(),
+        command: "shutdown".to_string(),
+        label: None,
+        project: None,
+        project_file: None,
+        updated_unix: None,
+    };
+    request_watcher_endpoint(endpoint, &request, timeout)
 }
 
-fn stop_watcher_best_effort(folder: &Path, session_id: &str) {
-    let endpoint = read_watcher_endpoint(folder).ok();
-    if let Some(endpoint) = endpoint {
-        if endpoint.session_id == session_id {
-            let request = WatcherRequest {
-                token: endpoint.token.clone(),
-                command: "shutdown".to_string(),
-                label: None,
-                project: None,
-                project_file: None,
-                updated_unix: None,
-            };
-            let _ = request_watcher_endpoint(&endpoint, &request, Duration::from_secs(2));
-            let _ = wait_watcher_exit(folder, Some(endpoint.pid));
+fn remove_watcher_endpoint_if_dead(folder: &Path, session_id: &str) -> Result<(), ErrorInfo> {
+    if !meta_file_exists(folder, None, WATCHER_FILE)? {
+        return Ok(());
+    }
+    let endpoint = read_watcher_endpoint(folder)?;
+    if endpoint.session_id != session_id {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!(
+                "session watcher endpoint belongs to session `{}`, not `{session_id}`; refusing to remove it",
+                endpoint.session_id
+            ),
+        ));
+    }
+    remove_meta_file(folder, None, WATCHER_FILE)?;
+    Ok(())
+}
+
+fn recover_dead_session_state(folder: &Path, id: &str) -> Result<(), ErrorInfo> {
+    let mut state = load_state_optional(folder)?.unwrap_or_else(default_folder_state);
+    if let Some(project_rel) = state.project.clone() {
+        let project_path = resolve_relative_in_folder(folder, &project_rel)?;
+        if !project_path.is_file() {
+            if let Some((raw, _)) = read_snapshot(folder)? {
+                write_atomic(&project_path, raw.as_bytes())?;
+            }
         }
+    }
+    let updated = now_unix();
+    state.updated_unix = updated;
+    persist_folder_state(folder, &mut state, id, updated)?;
+    Ok(())
+}
+
+fn stop_watcher_best_effort(folder: &Path, session_id: &str, spawned_pid: Option<u32>) -> bool {
+    let probe = probe_watcher(folder, session_id).unwrap_or(WatcherProbe {
+        endpoint: None,
+        pid: None,
+        ping: false,
+        alive: false,
+    });
+    let mut known: Vec<u32> = Vec::new();
+    if let Some(pid) = spawned_pid {
+        known.push(pid);
+    }
+    if let Some(endpoint) = probe.endpoint.as_ref() {
+        if !known.contains(&endpoint.pid) {
+            known.push(endpoint.pid);
+        }
+    }
+    if known.is_empty() {
+        if let Some(pid) = probe.pid {
+            known.push(pid);
+        }
+    }
+    if probe.ping {
+        if let Some(endpoint) = probe.endpoint.as_ref() {
+            if request_watcher_shutdown(endpoint, Duration::from_secs(2)).is_ok() {
+                for pid in &known {
+                    if !wait_process_exit(*pid, Duration::from_secs(2)) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let mut stopped = true;
+    for pid in known {
+        if !process_alive(pid) {
+            continue;
+        }
+        if !process_matches_watcher(pid, folder, session_id) {
+            stopped = false;
+            continue;
+        }
+        if terminate_verified_watcher(folder, session_id, pid).is_err() {
+            stopped = false;
+            continue;
+        }
+        if !wait_process_exit(pid, Duration::from_secs(3)) {
+            stopped = false;
+        }
+    }
+    stopped
+}
+
+fn record_watcher_pid(folder: &Path, session_id: &str, pid: u32) -> Result<(), ErrorInfo> {
+    let mut lock = read_active_lock(folder)?;
+    if lock.id != session_id {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!("session lock does not belong to session `{session_id}`"),
+        ));
+    }
+    lock.watcher_pid = Some(pid);
+    save_active_lock(folder, &lock)
+}
+
+fn cleanup_unstarted_session(folder: &Path, id: &str) {
+    let _ = remove_watcher_endpoint_if_dead(folder, id);
+    if session_lock_matches(folder, id).unwrap_or(false) {
+        remove_meta_file_best_effort(folder, None, ACTIVE_FILE);
+    }
+    let _ = std::fs::remove_file(index_path(id));
+}
+
+fn fail_started_watcher(folder: &Path, id: &str, watcher_pid: u32, error: ErrorInfo) -> ErrorInfo {
+    if stop_watcher_best_effort(folder, id, Some(watcher_pid)) {
+        cleanup_unstarted_session(folder, id);
+        error
+    } else {
+        ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!(
+                "{}; session watcher process {watcher_pid} could not be stopped, the session lock was kept so `ninocut session stop --id {id}` can stop it",
+                error.message
+            ),
+        )
     }
 }
 
@@ -1262,13 +1738,19 @@ pub fn start_with_config(
         }
         None => allocate_id(created_unix)?,
     };
-    let meta = meta_dir(&folder);
-    std::fs::create_dir_all(&meta)
-        .map_err(|error| ErrorInfo::io("create session state directory", error))?;
-
-    let active = active_path(&folder);
+    let meta = resolve_dir_within(&folder, &meta_dir(&folder), true)?.ok_or_else(|| {
+        ErrorInfo::new(
+            ErrorCode::Internal,
+            format!(
+                "session state directory for {} was not created",
+                folder.display()
+            ),
+        )
+    })?;
+    let active = meta.join(ACTIVE_FILE);
     let mut claimed = false;
-    for _ in 0..8 {
+    let mut lock_retries = 0u32;
+    for _ in 0..16 {
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1280,7 +1762,9 @@ pub fn start_with_config(
                     id: id.clone(),
                     created_unix,
                     resource_limit: resource_limit.clone(),
-                    watcher_pid: None,
+                    // The starting CLI owns the live process slot until the
+                    // spawned watcher PID replaces it below.
+                    watcher_pid: Some(std::process::id()),
                 };
                 let raw = match serde_json::to_vec_pretty(&lock) {
                     Ok(raw) => raw,
@@ -1303,25 +1787,34 @@ pub fn start_with_config(
                 break;
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stale_id = read_active_lock(&folder).ok().map(|lock| lock.id);
-                if let Some(old_id) = stale_id.as_deref() {
-                    if watcher_ping(&folder, old_id) {
-                        return Err(ErrorInfo::new(
-                            ErrorCode::InvalidState,
-                            format!(
-                                "project folder {} already has an active session `{old_id}`; only one live session is allowed per folder; stop it with `ninocut session stop --id {old_id}` first",
-                                folder.display()
-                            ),
-                        ));
+                let existing = match read_active_lock(&folder) {
+                    Ok(lock) => lock,
+                    Err(error) if error.code == ErrorCode::NotFound => continue,
+                    Err(error)
+                        if error.code == ErrorCode::InvalidState && lock_retries < 8 =>
+                    {
+                        // Another start may still be writing active.json;
+                        // retry briefly instead of deleting an unreadable lock.
+                        lock_retries += 1;
+                        std::thread::sleep(Duration::from_millis(25));
+                        continue;
                     }
-                    let _ = std::fs::remove_file(index_path(old_id));
+                    Err(error) => return Err(error),
+                };
+                let old_id = existing.id.clone();
+                let probe = probe_watcher(&folder, &old_id)?;
+                if probe.ping || probe.alive {
+                    return Err(active_session_error(&folder, &old_id, probe.pid));
                 }
-                let _ = std::fs::remove_file(watcher_path(&folder));
-                match std::fs::remove_file(&active) {
-                    Ok(()) => {}
-                    Err(remove_error) if remove_error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(remove_error) => return Err(ErrorInfo::io("remove stale session lock", remove_error)),
+                // The recorded watcher process is dead; recover the stale lock,
+                // endpoint, and discovery index only after liveness checks.
+                if let Some(endpoint) = probe.endpoint.as_ref() {
+                    if endpoint.session_id == old_id {
+                        remove_watcher_endpoint_if_dead(&folder, &old_id)?;
+                    }
                 }
+                let _ = std::fs::remove_file(index_path(&old_id));
+                remove_meta_file(&folder, None, ACTIVE_FILE)?;
             }
             Err(error) => return Err(ErrorInfo::io("create session lock", error)),
         }
@@ -1344,7 +1837,7 @@ pub fn start_with_config(
     let mut state = match prepared {
         Ok(state) => state,
         Err(error) => {
-            let _ = std::fs::remove_file(&active);
+            cleanup_unstarted_session(&folder, &id);
             return Err(error);
         }
     };
@@ -1352,22 +1845,20 @@ pub fn start_with_config(
         .map(|value| value.to_string())
         .or_else(|| state.label.clone());
     if let Err(error) = write_index(&id, &folder) {
-        let _ = std::fs::remove_file(&active);
+        cleanup_unstarted_session(&folder, &id);
         return Err(error);
     }
     let token = match generate_token() {
         Ok(token) => token,
         Err(error) => {
-            let _ = std::fs::remove_file(&active);
-            let _ = std::fs::remove_file(index_path(&id));
+            cleanup_unstarted_session(&folder, &id);
             return Err(error);
         }
     };
     let executable = match std::env::current_exe() {
         Ok(executable) => executable,
         Err(error) => {
-            let _ = std::fs::remove_file(&active);
-            let _ = std::fs::remove_file(index_path(&id));
+            cleanup_unstarted_session(&folder, &id);
             return Err(ErrorInfo::io("locate current executable", error));
         }
     };
@@ -1377,44 +1868,47 @@ pub fn start_with_config(
         folder.display().to_string(),
         "--session-id".to_string(),
         id.clone(),
-        "--token".to_string(),
-        token,
     ];
-    if let Err(error) = crate::process_launch::spawn_detached(&executable, &arguments) {
-        let _ = std::fs::remove_file(&active);
-        let _ = std::fs::remove_file(index_path(&id));
-        return Err(ErrorInfo::io("start session watcher", error));
+    let watcher_pid = match crate::process_launch::spawn_detached_with_env_pid(
+        &executable,
+        &arguments,
+        &[(WATCHER_TOKEN_ENV, token.as_str())],
+    ) {
+        Ok(pid) => pid,
+        Err(error) => {
+            cleanup_unstarted_session(&folder, &id);
+            return Err(ErrorInfo::io("start session watcher", error));
+        }
+    };
+    if let Err(error) = record_watcher_pid(&folder, &id, watcher_pid) {
+        return Err(fail_started_watcher(&folder, &id, watcher_pid, error));
     }
-    if !wait_watcher_ready(&folder, &id) {
-        stop_watcher_best_effort(&folder, &id);
-        let _ = std::fs::remove_file(watcher_path(&folder));
-        let _ = std::fs::remove_file(&active);
-        let _ = std::fs::remove_file(index_path(&id));
-        return Err(ErrorInfo::new(
-            ErrorCode::InvalidState,
-            "session watcher did not start; the session was not created; check logs and retry",
+    if !wait_watcher_ready(&folder, &id, watcher_pid) {
+        return Err(fail_started_watcher(
+            &folder,
+            &id,
+            watcher_pid,
+            ErrorInfo::new(
+                ErrorCode::InvalidState,
+                "session watcher did not start; the session was not created; check logs and retry",
+            ),
         ));
     }
 
-    let endpoint = read_watcher_endpoint(&folder).ok();
+    let endpoint = match read_watcher_endpoint(&folder) {
+        Ok(endpoint) => endpoint,
+        Err(error) => return Err(fail_started_watcher(&folder, &id, watcher_pid, error)),
+    };
     let lock = match read_active_lock(&folder) {
         Ok(mut lock) => {
-            lock.watcher_pid = endpoint.as_ref().map(|endpoint| endpoint.pid);
+            lock.watcher_pid = Some(endpoint.pid);
             if let Err(error) = save_active_lock(&folder, &lock) {
-                stop_watcher_best_effort(&folder, &id);
-                let _ = std::fs::remove_file(watcher_path(&folder));
-                let _ = std::fs::remove_file(&active);
-                let _ = std::fs::remove_file(index_path(&id));
-                return Err(error);
+                return Err(fail_started_watcher(&folder, &id, watcher_pid, error));
             }
             lock
         }
         Err(error) => {
-            stop_watcher_best_effort(&folder, &id);
-            let _ = std::fs::remove_file(watcher_path(&folder));
-            let _ = std::fs::remove_file(&active);
-            let _ = std::fs::remove_file(index_path(&id));
-            return Err(error);
+            return Err(fail_started_watcher(&folder, &id, watcher_pid, error));
         }
     };
     state.label = final_label;
@@ -1425,23 +1919,15 @@ pub fn start_with_config(
         &lock,
         &state,
         "active",
-        endpoint.as_ref().map(|endpoint| endpoint.pid),
+        Some(endpoint.pid),
     ) {
         Ok(record) => record,
         Err(error) => {
-            stop_watcher_best_effort(&folder, &id);
-            let _ = std::fs::remove_file(watcher_path(&folder));
-            let _ = std::fs::remove_file(&active);
-            let _ = std::fs::remove_file(index_path(&id));
-            return Err(error);
+            return Err(fail_started_watcher(&folder, &id, watcher_pid, error));
         }
     };
     if let Err(error) = push_state(&record_for_sync, true) {
-        stop_watcher_best_effort(&folder, &id);
-        let _ = std::fs::remove_file(watcher_path(&folder));
-        let _ = std::fs::remove_file(&active);
-        let _ = std::fs::remove_file(index_path(&id));
-        return Err(error);
+        return Err(fail_started_watcher(&folder, &id, watcher_pid, error));
     }
     load(&id)
 }
@@ -1568,12 +2054,9 @@ pub fn load(id: &str) -> Result<SessionRecord, ErrorInfo> {
         ));
     }
     let state = load_state_optional(&folder)?.unwrap_or_else(default_folder_state);
-    let endpoint = read_watcher_endpoint(&folder).ok().filter(|endpoint| endpoint.session_id == id);
-    let healthy = endpoint.is_some() && watcher_ping(&folder, id);
-    let watcher_pid = endpoint
-        .as_ref()
-        .map(|endpoint| endpoint.pid)
-        .or(lock.watcher_pid);
+    let probe = probe_watcher(&folder, id)?;
+    let healthy = probe.ping || probe.alive;
+    let watcher_pid = probe.pid.or(lock.watcher_pid);
     let status = if healthy { "active" } else { "watcher_dead" };
     build_record(&folder, id, &lock, &state, status, watcher_pid)
 }
@@ -1607,7 +2090,8 @@ fn push_state(record: &SessionRecord, flush: bool) -> Result<(), ErrorInfo> {
             Ok(())
         }
         Err(sync_error) => {
-            if watcher_ping(&record.folder, &record.id) {
+            let probe = probe_watcher(&record.folder, &record.id)?;
+            if probe.ping || probe.alive {
                 return Err(sync_error);
             }
             // Watcher is dead: perform the same durable atomic save directly.
@@ -1664,52 +2148,107 @@ pub fn update_label(id: &str, label: Option<&str>) -> Result<SessionRecord, Erro
 /// Stop one active session after a successful final save. Keeps folder state
 /// and project files for resume.
 pub fn stop(id: &str) -> Result<SessionRecord, ErrorInfo> {
-    let mut record = load(id)?;
+    let record = load(id)?;
     let folder = record.folder.clone();
-    let endpoint = read_watcher_endpoint(&folder).ok().filter(|endpoint| endpoint.session_id == id);
-    let live = endpoint.is_some() && watcher_ping(&folder, id);
-    if live {
-        let shutdown = send_watcher(&folder, id, "shutdown", None, None, None, None)?;
-        if let Some(pid) = shutdown.get("pid").and_then(Value::as_u64) {
-            if let Some(lock) = read_active_lock(&folder).ok() {
-                let _ = lock;
-            }
-            let _ = pid;
-        }
-        let pid = endpoint.as_ref().map(|endpoint| endpoint.pid);
-        wait_watcher_exit(&folder, pid)?;
-    } else {
-        // Watcher died: recover by persisting the last completed project document.
-        let mut state = load_state_optional(&folder)?.unwrap_or_else(default_folder_state);
-        if let Some(project_rel) = state.project.clone() {
-            let project_path = resolve_relative_in_folder(&folder, &project_rel)?;
-            if !project_path.is_file() {
-                let snapshot = validate_snapshot_file(&snapshot_path(&folder));
-                if let Some((raw, _)) = snapshot {
-                    write_atomic(&project_path, raw.as_bytes())?;
+    let probe = probe_watcher(&folder, id)?;
+    let endpoint_pid = probe.endpoint.as_ref().map(|endpoint| endpoint.pid);
+    let mut candidate_pids: Vec<u32> = Vec::new();
+    if let Some(pid) = endpoint_pid {
+        candidate_pids.push(pid);
+    }
+    match read_active_lock(&folder) {
+        Ok(lock) if lock.id == id => {
+            if let Some(pid) = lock.watcher_pid {
+                if !candidate_pids.contains(&pid) {
+                    candidate_pids.push(pid);
                 }
             }
         }
-        let state_session = state.session_id.clone().unwrap_or_else(|| id.to_string());
-        let _ = state_session;
-        let updated = now_unix();
-        state.updated_unix = updated;
-        persist_folder_state(&folder, &mut state, id, updated)?;
-        let _ = std::fs::remove_file(watcher_path(&folder));
+        Ok(_) => {}
+        Err(error) if error.code == ErrorCode::NotFound => {}
+        Err(error) => return Err(error),
     }
+
+    let mut graceful = false;
+    if let Some(endpoint) = probe.endpoint.as_ref() {
+        let timeout = if probe.ping {
+            Duration::from_secs(10)
+        } else if probe.alive {
+            Duration::from_secs(2)
+        } else {
+            Duration::ZERO
+        };
+        if !timeout.is_zero()
+            && request_watcher_shutdown(endpoint, timeout).is_ok()
+        {
+            graceful = true;
+            if let Some(pid) = endpoint_pid {
+                let _ = wait_process_exit(pid, Duration::from_secs(5));
+            }
+        }
+    }
+
+    for pid in &candidate_pids {
+        if !process_alive(*pid) {
+            continue;
+        }
+        if !process_matches_watcher(*pid, &folder, id) {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidState,
+                format!(
+                    "recorded watcher process {pid} could not be verified as this session's watcher; refusing to stop; the session was kept so the stop can be retried"
+                ),
+            ));
+        }
+        terminate_verified_watcher(&folder, id, *pid)?;
+        if !wait_process_exit(*pid, Duration::from_secs(5)) {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidState,
+                format!(
+                    "session watcher process {pid} did not exit; the session was kept so the stop can be retried"
+                ),
+            ));
+        }
+    }
+
+    if !graceful {
+        // The watcher was dead or had to be terminated: recover by persisting
+        // the last completed project document.
+        recover_dead_session_state(&folder, id)?;
+    }
+    remove_watcher_endpoint_if_dead(&folder, id)?;
+
     let final_state = load_state_optional(&folder)?.unwrap_or_else(default_folder_state);
     let lock = read_active_lock(&folder)?;
-    let status = "stopped";
-    let updated_record = build_record(&folder, id, &lock, &final_state, status, record.watcher_pid)?;
-    record = updated_record;
-    std::fs::remove_file(active_path(&folder))
-        .map_err(|error| ErrorInfo::io("remove session lock", error))?;
+    if lock.id != id {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!(
+                "session lock now belongs to session `{}`; refusing to finish stopping `{id}`",
+                lock.id
+            ),
+        ));
+    }
+    let updated_record = build_record(
+        &folder,
+        id,
+        &lock,
+        &final_state,
+        "stopped",
+        record.watcher_pid,
+    )?;
+    if !remove_meta_file(&folder, None, ACTIVE_FILE)? {
+        return Err(ErrorInfo::new(
+            ErrorCode::NotFound,
+            "session lock disappeared before stop completed".to_string(),
+        ));
+    }
     match std::fs::remove_file(index_path(id)) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(ErrorInfo::io("remove session index", error)),
     }
-    Ok(record)
+    Ok(updated_record)
 }
 
 #[cfg(test)]
