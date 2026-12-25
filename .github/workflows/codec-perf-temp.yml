@@ -52,12 +52,14 @@ jobs:
         run: >-
           cargo test -p ninocut-cli --locked
           --test codec
-          --test m26_audio_codecs
           --test m35_dds
           --test m35_ktx2
           --test m35_tiff_exr
           --test m35_hdr_icns
           --test m35_wmf_emf
+
+      - name: Test ninocut-cli MP3 codec roundtrip
+        run: cargo test -p ninocut-cli --locked --test m24 codec_capabilities_and_new_codec_roundtrips
 
   windows-codec-tests:
     name: Windows codec check and tests
@@ -90,9 +92,12 @@ jobs:
         run: |
           cargo test -p ninocut-cli --locked `
             --test codec `
-            --test m26_audio_codecs `
             --test m35_dds `
             --test m35_ktx2 `
             --test m35_tiff_exr `
             --test m35_hdr_icns `
             --test m35_wmf_emf
+
+      - name: Test ninocut-cli MP3 codec roundtrip
+        shell: pwsh
+        run: cargo test -p ninocut-cli --locked --test m24 codec_capabilities_and_new_codec_roundtrips
