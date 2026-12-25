@@ -11,8 +11,9 @@ use ninocut_engine::{
     HtmlStates, InteractionState, RenderOptions, RenderedFrame, SceneRenderer,
 };
 use ninocut_html::layout::{
-    BoxKind, LayoutBox, TextLine, TextMeasurer, TextMetrics, TextStyle as HtmlTextStyle,
+    BoxKind, LayoutBox, TextLine, TextMeasurer, TextMetrics,
 };
+use ninocut_html::style::TextStyle as HtmlTextStyle;
 use ninocut_html::{
     Compilation, CompileOptions, Size, TextDecorationLine, TextDecorationStyle,
     TextDecorationThickness, TextUnderlineOffset,

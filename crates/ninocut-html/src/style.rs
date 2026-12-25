@@ -1451,21 +1451,6 @@ pub struct TextStyle {
     /// Word-breaking mode.
     #[serde(default)]
     pub word_break: WordBreak,
-    /// Text decoration lines (not inherited; propagated visually to in-flow descendants).
-    #[serde(default)]
-    pub text_decoration_line: TextDecorationLine,
-    /// Text decoration style (not inherited; initial solid).
-    #[serde(default)]
-    pub text_decoration_style: TextDecorationStyle,
-    /// Text decoration color (not inherited; initial currentColor resolved by the cascade).
-    #[serde(default)]
-    pub text_decoration_color: Color,
-    /// Text decoration thickness (not inherited; initial auto).
-    #[serde(default)]
-    pub text_decoration_thickness: TextDecorationThickness,
-    /// Underline offset (not inherited; initial auto).
-    #[serde(default)]
-    pub text_underline_offset: TextUnderlineOffset,
 }
 
 /// Fully computed style for one element.
@@ -1551,6 +1536,21 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     /// Text case transformation.
     pub text_transform: TextTransform,
+    /// Text decoration lines (not inherited; propagated visually to in-flow descendants).
+    #[serde(default)]
+    pub text_decoration_line: TextDecorationLine,
+    /// Text decoration style (not inherited; initial solid).
+    #[serde(default)]
+    pub text_decoration_style: TextDecorationStyle,
+    /// Text decoration color (not inherited; initial currentColor resolved by the cascade).
+    #[serde(default)]
+    pub text_decoration_color: Color,
+    /// Text decoration thickness (not inherited; initial auto).
+    #[serde(default)]
+    pub text_decoration_thickness: TextDecorationThickness,
+    /// Underline offset (not inherited; initial auto).
+    #[serde(default)]
+    pub text_underline_offset: TextUnderlineOffset,
     /// White-space processing mode.
     #[serde(default)]
     pub white_space: WhiteSpace,
