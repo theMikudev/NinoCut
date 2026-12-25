@@ -287,8 +287,8 @@ pub fn decode_mp3(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
                         let end_samples = start
                             .saturating_add(keep)
                             .saturating_mul(channels_usize);
-                        if end_samples <= samples.len() {
-                            samples = samples[start_samples..end_samples].to_vec();
+                        if end_samples <= samples.len() && start_samples <= end_samples {
+                            trim_samples_in_place(&mut samples, start_samples, end_samples);
                         }
                     }
                 }
@@ -297,6 +297,12 @@ pub fn decode_mp3(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
     }
     AudioBuffer::new(sample_rate, channels, samples)
         .map_err(|error| CodecError::Decode(error.to_string()))
+}
+
+fn trim_samples_in_place(samples: &mut Vec<i16>, start_samples: usize, end_samples: usize) {
+    let kept_samples = end_samples - start_samples;
+    samples.copy_within(start_samples..end_samples, 0);
+    samples.truncate(kept_samples);
 }
 
 #[derive(Clone, Copy)]
@@ -630,7 +636,10 @@ pub(crate) fn probe_mp3(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_mp3, encode_mp3, encode_mp3_vbr, parse_lame_gapless_tag, parse_mp3_frame_header};
+    use super::{
+        decode_mp3, encode_mp3, encode_mp3_vbr, parse_lame_gapless_tag, parse_mp3_frame_header,
+        trim_samples_in_place,
+    };
     use crate::AudioBuffer;
 
     fn dynamic_audio(channels: u16, sample_rate: u32, frames: usize) -> AudioBuffer {
@@ -706,6 +715,30 @@ mod tests {
                 (decoded.channels(), decoded.sample_rate())
             );
             assert!(u64::from(tag.frames) * if rate >= 32_000 { 1152 } else { 576 } >= u64::from(tag.delay) + u64::from(tag.padding));
+        }
+    }
+
+    #[test]
+    fn in_place_trim_matches_slice_semantics_for_edge_cases() {
+        let original = [10i16, 11, 12, 13, 14, 15];
+        for (start, end) in [
+            (0usize, 0usize),
+            (0, 6),
+            (6, 6),
+            (2, 2),
+            (0, 3),
+            (3, 6),
+            (2, 5),
+            (1, 4),
+            (5, 5),
+        ] {
+            let mut samples = original.to_vec();
+            trim_samples_in_place(&mut samples, start, end);
+            assert_eq!(
+                samples,
+                original[start..end].to_vec(),
+                "trim range {start}..{end}"
+            );
         }
     }
 }

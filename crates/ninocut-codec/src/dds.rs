@@ -1256,16 +1256,12 @@ pub(crate) fn decode_blocks(
             let block_left = block_x * 4;
             let valid_width = (width - block_left).min(4);
             if valid_width == 4 && valid_height == 4 {
+                let flat_pixels = pixels.as_flattened();
                 for pixel_y in 0..4usize {
                     let row_start = ((block_top + pixel_y) * width + block_left) * 4;
-                    let row = &mut rgba[row_start..row_start + 16];
-                    for (pixel_x, pixel) in pixels[pixel_y * 4..pixel_y * 4 + 4]
-                        .iter()
-                        .enumerate()
-                    {
-                        let destination = pixel_x * 4;
-                        row[destination..destination + 4].copy_from_slice(pixel);
-                    }
+                    let source_start = pixel_y * 16;
+                    rgba[row_start..row_start + 16]
+                        .copy_from_slice(&flat_pixels[source_start..source_start + 16]);
                 }
             } else {
                 for pixel_y in 0..valid_height {
@@ -1596,7 +1592,20 @@ mod tests {
             DdsBlockCodec::Bc6hSf16,
             DdsBlockCodec::Bc7,
         ];
-        let sizes = [(1usize, 1usize), (4, 4), (5, 3), (8, 8), (9, 9), (13, 7)];
+        let sizes = [
+            (1usize, 1usize),
+            (4, 4),
+            (4, 8),
+            (8, 4),
+            (8, 8),
+            (12, 8),
+            (5, 3),
+            (4, 5),
+            (5, 4),
+            (5, 5),
+            (9, 9),
+            (13, 7),
+        ];
         for codec in codecs {
             for (width, height) in sizes {
                 let blocks_x = (width + 3) / 4;
@@ -1614,5 +1623,47 @@ mod tests {
         let mut output = vec![0u8; 4 * 4 * 4];
         let error = decode_blocks(DdsBlockCodec::Bc1, &[0u8; 7], 4, 4, &mut output).unwrap_err();
         assert_eq!(error.code(), "decode");
+    }
+
+    #[test]
+    fn decode_blocks_full_width_blocks_preserve_pixel_order_including_edge_rows() {
+        let codecs = [
+            DdsBlockCodec::Bc1,
+            DdsBlockCodec::Bc1Opaque,
+            DdsBlockCodec::Bc2,
+            DdsBlockCodec::Bc3,
+            DdsBlockCodec::Bc4,
+            DdsBlockCodec::Bc5,
+            DdsBlockCodec::Bc6hUf16,
+            DdsBlockCodec::Bc6hSf16,
+            DdsBlockCodec::Bc7,
+        ];
+        let sizes = [
+            (4usize, 4usize),
+            (8, 4),
+            (4, 8),
+            (12, 8),
+            (4, 5),
+            (8, 6),
+            (7, 4),
+            (11, 9),
+        ];
+        for codec in codecs {
+            for (width, height) in sizes {
+                let blocks_x = (width + 3) / 4;
+                let blocks_y = (height + 3) / 4;
+                let data_len = blocks_x * blocks_y * codec.block_bytes();
+                let data: Vec<u8> = (0..data_len)
+                    .map(|index| (index * 31 + width * 17 + height * 13 + 5) as u8)
+                    .collect();
+                let mut actual = vec![0xA5u8; width * height * 4];
+                decode_blocks(codec, &data, width, height, &mut actual).expect("decode blocks");
+                let expected = reference_decode_blocks(codec, &data, width, height);
+                assert_eq!(
+                    actual, expected,
+                    "codec {codec:?} size {width}x{height}"
+                );
+            }
+        }
     }
 }

@@ -775,6 +775,70 @@ pub(crate) fn compose_raster(
     }
     let canvas_w_usize = usize::try_from(canvas_w)
         .map_err(|_| decode_error(codec, "canvas width overflows"))?;
+    if params.blend.is_none()
+        && params.src_w == params.dest_w
+        && params.src_h == params.dest_h
+    {
+        let row_pixels = usize::try_from(end_x - start_x)
+            .map_err(|_| decode_error(codec, "destination x coordinate overflows"))?;
+        let row_bytes = row_pixels
+            .checked_mul(4)
+            .ok_or_else(|| decode_error(codec, "canvas pixel offset overflows"))?;
+        let mut decoded_row = vec![0u8; row_bytes];
+        let start_x_usize = usize::try_from(start_x)
+            .map_err(|_| decode_error(codec, "destination x coordinate overflows"))?;
+        let end_x_usize = usize::try_from(end_x)
+            .map_err(|_| decode_error(codec, "destination x coordinate overflows"))?;
+        for cy in start_y..end_y {
+            let dy = (cy - dest_y0) as u64;
+            let src_off_y = (dy * u64::from(params.src_h) / u64::from(params.dest_h)) as u32;
+            let src_off_y = if params.mirror_y {
+                params.src_h - 1 - src_off_y
+            } else {
+                src_off_y
+            };
+            let src_y = params
+                .src_y
+                .checked_add(src_off_y)
+                .ok_or_else(|| decode_error(codec, "source y coordinate overflows"))?;
+            for (index, cx) in (start_x..end_x).enumerate() {
+                let dx = (cx - dest_x0) as u32;
+                let src_off_x = if params.mirror_x {
+                    params.src_w - 1 - dx
+                } else {
+                    dx
+                };
+                let src_x = params
+                    .src_x
+                    .checked_add(src_off_x)
+                    .ok_or_else(|| decode_error(codec, "source x coordinate overflows"))?;
+                let source = params.info.pixel(params.bits, src_x, src_y, codec)?;
+                let destination = index * 4;
+                decoded_row[destination] = source[0];
+                decoded_row[destination + 1] = source[1];
+                decoded_row[destination + 2] = source[2];
+                decoded_row[destination + 3] = 255;
+            }
+            let cy_usize = usize::try_from(cy)
+                .map_err(|_| decode_error(codec, "destination y coordinate overflows"))?;
+            let row_base = cy_usize
+                .checked_mul(canvas_w_usize)
+                .ok_or_else(|| decode_error(codec, "canvas pixel offset overflows"))?;
+            let row_start = row_base
+                .checked_add(start_x_usize)
+                .and_then(|index| index.checked_mul(4))
+                .ok_or_else(|| decode_error(codec, "canvas pixel offset overflows"))?;
+            let row_end = row_base
+                .checked_add(end_x_usize)
+                .and_then(|index| index.checked_mul(4))
+                .ok_or_else(|| decode_error(codec, "canvas pixel offset overflows"))?;
+            let destination = canvas
+                .get_mut(row_start..row_end)
+                .ok_or_else(|| decode_error(codec, "canvas buffer is too small"))?;
+            destination.copy_from_slice(&decoded_row);
+        }
+        return Ok(());
+    }
     for cy in start_y..end_y {
         let dy = (cy - dest_y0) as u64;
         let src_off_y = (dy * u64::from(params.src_h) / u64::from(params.dest_h)) as u32;
@@ -844,3 +908,628 @@ pub(crate) fn compose_raster(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference_compose_raster(
+        canvas: &mut [u8],
+        canvas_w: u32,
+        canvas_h: u32,
+        params: &ComposeParams<'_>,
+        codec: &str,
+    ) -> Result<(), CodecError> {
+        if params.src_w == 0
+            || params.src_h == 0
+            || params.dest_w == 0
+            || params.dest_h == 0
+        {
+            return Err(decode_error(
+                codec,
+                "raster rectangle must have positive dimensions",
+            ));
+        }
+        if params.bits.len() < params.info.bits_bytes {
+            return Err(decode_error(codec, "truncated bitmap pixel data"));
+        }
+        let dest_x0 = params
+            .dest_x
+            .checked_sub(params.origin_x)
+            .ok_or_else(|| decode_error(codec, "destination x coordinate overflows"))?;
+        let dest_y0 = params
+            .dest_y
+            .checked_sub(params.origin_y)
+            .ok_or_else(|| decode_error(codec, "destination y coordinate overflows"))?;
+        let dest_w = i64::from(params.dest_w);
+        let dest_h = i64::from(params.dest_h);
+        let start_x = dest_x0.max(0);
+        let end_x = dest_x0.saturating_add(dest_w).min(i64::from(canvas_w));
+        let start_y = dest_y0.max(0);
+        let end_y = dest_y0.saturating_add(dest_h).min(i64::from(canvas_h));
+        if start_x >= end_x || start_y >= end_y {
+            return Ok(());
+        }
+        let canvas_w_usize = usize::try_from(canvas_w)
+            .map_err(|_| decode_error(codec, "canvas width overflows"))?;
+        for cy in start_y..end_y {
+            let dy = (cy - dest_y0) as u64;
+            let src_off_y = (dy * u64::from(params.src_h) / u64::from(params.dest_h)) as u32;
+            let src_off_y = if params.mirror_y {
+                params.src_h - 1 - src_off_y
+            } else {
+                src_off_y
+            };
+            let src_y = params
+                .src_y
+                .checked_add(src_off_y)
+                .ok_or_else(|| decode_error(codec, "source y coordinate overflows"))?;
+            let cy_usize = usize::try_from(cy)
+                .map_err(|_| decode_error(codec, "destination y coordinate overflows"))?;
+            let row_base = cy_usize
+                .checked_mul(canvas_w_usize)
+                .ok_or_else(|| decode_error(codec, "canvas pixel offset overflows"))?;
+            for cx in start_x..end_x {
+                let dx = (cx - dest_x0) as u64;
+                let src_off_x = (dx * u64::from(params.src_w) / u64::from(params.dest_w)) as u32;
+                let src_off_x = if params.mirror_x {
+                    params.src_w - 1 - src_off_x
+                } else {
+                    src_off_x
+                };
+                let src_x = params
+                    .src_x
+                    .checked_add(src_off_x)
+                    .ok_or_else(|| decode_error(codec, "source x coordinate overflows"))?;
+                let source = params.info.pixel(params.bits, src_x, src_y, codec)?;
+                let cx_usize = usize::try_from(cx)
+                    .map_err(|_| decode_error(codec, "destination x coordinate overflows"))?;
+                let pixel_offset = row_base
+                    .checked_add(cx_usize)
+                    .and_then(|index| index.checked_mul(4))
+                    .ok_or_else(|| decode_error(codec, "canvas pixel offset overflows"))?;
+                let destination = canvas
+                    .get_mut(pixel_offset..pixel_offset + 4)
+                    .ok_or_else(|| decode_error(codec, "canvas buffer is too small"))?;
+                match params.blend {
+                    None => {
+                        destination[0] = source[0];
+                        destination[1] = source[1];
+                        destination[2] = source[2];
+                        destination[3] = 255;
+                    }
+                    Some(BlendMode::Alpha {
+                        constant,
+                        use_source_alpha,
+                    }) => {
+                        let alpha = if use_source_alpha {
+                            let combined = u32::from(source[3]) * u32::from(constant) + 127;
+                            combined / 255
+                        } else {
+                            u32::from(constant)
+                        };
+                        for channel in 0..3 {
+                            let blended = u32::from(source[channel]) * alpha
+                                + u32::from(destination[channel]) * (255 - alpha)
+                                + 127;
+                            destination[channel] = (blended / 255) as u8;
+                        }
+                        destination[3] = 255;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn make_dib_info(
+        bit_count: u16,
+        width: u32,
+        height: u32,
+        top_down: bool,
+        compression: u32,
+        masks: Option<(u32, u32, u32, u32)>,
+    ) -> (DibInfo, Vec<u8>) {
+        let header_size = if masks.is_some() { 56u32 } else { 40u32 };
+        let mut header = vec![0u8; header_size as usize];
+        put_u32(&mut header, 0, header_size);
+        put_i32(&mut header, 4, width as i32);
+        put_i32(
+            &mut header,
+            8,
+            if top_down {
+                -(height as i32)
+            } else {
+                height as i32
+            },
+        );
+        put_u16(&mut header, 12, 1);
+        put_u16(&mut header, 14, bit_count);
+        put_u32(&mut header, 16, compression);
+        put_u32(&mut header, 32, 0);
+        if let Some((red, green, blue, alpha)) = masks {
+            put_u32(&mut header, 40, red);
+            put_u32(&mut header, 44, green);
+            put_u32(&mut header, 48, blue);
+            put_u32(&mut header, 52, alpha);
+        }
+        if bit_count <= 8 {
+            let entries = 1usize << bit_count;
+            for index in 0..entries {
+                let byte = index as u8;
+                header.extend_from_slice(&[
+                    byte.wrapping_mul(7),
+                    byte.wrapping_mul(13),
+                    byte.wrapping_mul(29),
+                    0,
+                ]);
+            }
+        }
+        let info = parse_dib_header(&header, "TEST").expect("valid test DIB header");
+        let bits = (0..info.bits_bytes)
+            .map(|index| {
+                (index * 37 + width as usize * 11 + height as usize * 5 + 3) as u8
+            })
+            .collect();
+        (info, bits)
+    }
+
+    #[derive(Clone, Copy)]
+    struct Case {
+        src_x: u32,
+        src_y: u32,
+        src_w: u32,
+        src_h: u32,
+        dest_x: i64,
+        dest_y: i64,
+        dest_w: u32,
+        dest_h: u32,
+        origin_x: i64,
+        origin_y: i64,
+        mirror_x: bool,
+        mirror_y: bool,
+        blend: Option<BlendMode>,
+        canvas_w: u32,
+        canvas_h: u32,
+    }
+
+    impl Case {
+        fn params<'a>(&self, info: &'a DibInfo, bits: &'a [u8]) -> ComposeParams<'a> {
+            ComposeParams {
+                info,
+                bits,
+                src_x: self.src_x,
+                src_y: self.src_y,
+                src_w: self.src_w,
+                src_h: self.src_h,
+                dest_x: self.dest_x,
+                dest_y: self.dest_y,
+                dest_w: self.dest_w,
+                dest_h: self.dest_h,
+                origin_x: self.origin_x,
+                origin_y: self.origin_y,
+                mirror_x: self.mirror_x,
+                mirror_y: self.mirror_y,
+                blend: self.blend,
+            }
+        }
+    }
+
+    fn initial_canvas(canvas_w: u32, canvas_h: u32) -> Vec<u8> {
+        (0..canvas_w as usize * canvas_h as usize * 4)
+            .map(|index| ((index * 29 + 17) & 0xFF) as u8)
+            .collect()
+    }
+
+    fn assert_matches_reference(label: &str, case: &Case, info: &DibInfo, bits: &[u8]) {
+        let params = case.params(info, bits);
+        let base = initial_canvas(case.canvas_w, case.canvas_h);
+        let mut fast = base.clone();
+        let mut reference = base;
+        let fast_result = compose_raster(&mut fast, case.canvas_w, case.canvas_h, &params, "TEST");
+        let reference_result = reference_compose_raster(
+            &mut reference,
+            case.canvas_w,
+            case.canvas_h,
+            &params,
+            "TEST",
+        );
+        assert!(fast_result.is_ok(), "{label}: fast error {fast_result:?}");
+        assert!(
+            reference_result.is_ok(),
+            "{label}: reference error {reference_result:?}"
+        );
+        assert_eq!(fast, reference, "{label}: canvas mismatch");
+    }
+
+    #[test]
+    fn identity_fast_path_matches_reference_across_layouts_clipping_and_strides() {
+        let layouts = [
+            (
+                "bgra32-top-down",
+                make_dib_info(32, 5, 4, true, BI_RGB, None),
+            ),
+            (
+                "bgra32-bottom-up-odd-stride",
+                make_dib_info(32, 3, 5, false, BI_RGB, None),
+            ),
+            (
+                "bgr24-padded-bottom-up",
+                make_dib_info(24, 3, 5, false, BI_RGB, None),
+            ),
+            (
+                "bgr24-padded-top-down",
+                make_dib_info(24, 5, 3, true, BI_RGB, None),
+            ),
+            ("mask16-555", make_dib_info(16, 5, 3, false, BI_RGB, None)),
+            (
+                "palette8-padded",
+                make_dib_info(8, 5, 3, false, BI_RGB, None),
+            ),
+            ("palette4-top-down", make_dib_info(4, 5, 3, true, BI_RGB, None)),
+            ("palette1", make_dib_info(1, 5, 3, false, BI_RGB, None)),
+            (
+                "bitfields32-rgba",
+                make_dib_info(
+                    32,
+                    4,
+                    3,
+                    false,
+                    BI_BITFIELDS,
+                    Some((0x0000_00FF, 0x0000_FF00, 0x00FF_0000, 0xFF00_0000)),
+                ),
+            ),
+        ];
+        for (layout_name, (info, bits)) in layouts {
+            let w = info.width;
+            let h = info.height;
+            let mut cases = Vec::new();
+            for (mirror_x, mirror_y) in [
+                (false, false),
+                (true, false),
+                (false, true),
+                (true, true),
+            ] {
+                cases.push(Case {
+                    src_x: 0,
+                    src_y: 0,
+                    src_w: w,
+                    src_h: h,
+                    dest_x: 0,
+                    dest_y: 0,
+                    dest_w: w,
+                    dest_h: h,
+                    origin_x: 0,
+                    origin_y: 0,
+                    mirror_x,
+                    mirror_y,
+                    blend: None,
+                    canvas_w: w,
+                    canvas_h: h,
+                });
+                cases.push(Case {
+                    src_x: 0,
+                    src_y: 0,
+                    src_w: w,
+                    src_h: h,
+                    dest_x: 2,
+                    dest_y: 1,
+                    dest_w: w,
+                    dest_h: h,
+                    origin_x: 0,
+                    origin_y: 0,
+                    mirror_x,
+                    mirror_y,
+                    blend: None,
+                    canvas_w: w + 3,
+                    canvas_h: h + 2,
+                });
+                cases.push(Case {
+                    src_x: 0,
+                    src_y: 0,
+                    src_w: w,
+                    src_h: h,
+                    dest_x: -2,
+                    dest_y: -1,
+                    dest_w: w,
+                    dest_h: h,
+                    origin_x: 0,
+                    origin_y: 0,
+                    mirror_x,
+                    mirror_y,
+                    blend: None,
+                    canvas_w: w,
+                    canvas_h: h,
+                });
+                cases.push(Case {
+                    src_x: 0,
+                    src_y: 0,
+                    src_w: w,
+                    src_h: h,
+                    dest_x: 1,
+                    dest_y: 1,
+                    dest_w: w,
+                    dest_h: h,
+                    origin_x: 0,
+                    origin_y: 0,
+                    mirror_x,
+                    mirror_y,
+                    blend: None,
+                    canvas_w: w,
+                    canvas_h: h,
+                });
+                cases.push(Case {
+                    src_x: 0,
+                    src_y: 0,
+                    src_w: w,
+                    src_h: h,
+                    dest_x: 3,
+                    dest_y: 2,
+                    dest_w: w,
+                    dest_h: h,
+                    origin_x: -1,
+                    origin_y: 1,
+                    mirror_x,
+                    mirror_y,
+                    blend: None,
+                    canvas_w: w + 1,
+                    canvas_h: h + 1,
+                });
+                cases.push(Case {
+                    src_x: 0,
+                    src_y: 0,
+                    src_w: w,
+                    src_h: h,
+                    dest_x: i64::from(w) + 2,
+                    dest_y: 0,
+                    dest_w: w,
+                    dest_h: h,
+                    origin_x: 0,
+                    origin_y: 0,
+                    mirror_x,
+                    mirror_y,
+                    blend: None,
+                    canvas_w: w,
+                    canvas_h: h,
+                });
+                cases.push(Case {
+                    src_x: 0,
+                    src_y: 0,
+                    src_w: w,
+                    src_h: h,
+                    dest_x: -i64::from(w) - 2,
+                    dest_y: 0,
+                    dest_w: w,
+                    dest_h: h,
+                    origin_x: 0,
+                    origin_y: 0,
+                    mirror_x,
+                    mirror_y,
+                    blend: None,
+                    canvas_w: w,
+                    canvas_h: h,
+                });
+                cases.push(Case {
+                    src_x: 0,
+                    src_y: 0,
+                    src_w: w,
+                    src_h: h,
+                    dest_x: 1,
+                    dest_y: -1,
+                    dest_w: w,
+                    dest_h: h,
+                    origin_x: 0,
+                    origin_y: 0,
+                    mirror_x,
+                    mirror_y,
+                    blend: Some(BlendMode::Alpha {
+                        constant: 128,
+                        use_source_alpha: true,
+                    }),
+                    canvas_w: w + 1,
+                    canvas_h: h,
+                });
+                cases.push(Case {
+                    src_x: 0,
+                    src_y: 0,
+                    src_w: w,
+                    src_h: h,
+                    dest_x: 0,
+                    dest_y: 0,
+                    dest_w: w,
+                    dest_h: h,
+                    origin_x: 0,
+                    origin_y: 0,
+                    mirror_x,
+                    mirror_y,
+                    blend: Some(BlendMode::Alpha {
+                        constant: 200,
+                        use_source_alpha: false,
+                    }),
+                    canvas_w: w,
+                    canvas_h: h,
+                });
+                if w > 1 && h > 1 {
+                    cases.push(Case {
+                        src_x: 1,
+                        src_y: 1,
+                        src_w: w - 1,
+                        src_h: h - 1,
+                        dest_x: 0,
+                        dest_y: 0,
+                        dest_w: w - 1,
+                        dest_h: h - 1,
+                        origin_x: 0,
+                        origin_y: 0,
+                        mirror_x,
+                        mirror_y,
+                        blend: None,
+                        canvas_w: w - 1,
+                        canvas_h: h - 1,
+                    });
+                }
+            }
+            for (case_index, case) in cases.iter().enumerate() {
+                assert_matches_reference(
+                    &format!("{layout_name} identity case {case_index}"),
+                    case,
+                    &info,
+                    &bits,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_size_scaling_matches_reference_with_clipping_mirroring_and_blend() {
+        let layouts = [
+            make_dib_info(32, 5, 4, true, BI_RGB, None),
+            make_dib_info(24, 3, 5, false, BI_RGB, None),
+            make_dib_info(8, 5, 3, false, BI_RGB, None),
+            make_dib_info(1, 5, 3, false, BI_RGB, None),
+        ];
+        for (layout_index, (info, bits)) in layouts.iter().enumerate() {
+            let w = info.width;
+            let h = info.height;
+            let cases = [
+                Case {
+                    src_x: 0,
+                    src_y: 0,
+                    src_w: w,
+                    src_h: h,
+                    dest_x: 0,
+                    dest_y: 0,
+                    dest_w: w + 2,
+                    dest_h: h + 1,
+                    origin_x: 0,
+                    origin_y: 0,
+                    mirror_x: false,
+                    mirror_y: false,
+                    blend: None,
+                    canvas_w: w + 3,
+                    canvas_h: h + 2,
+                },
+                Case {
+                    src_x: 0,
+                    src_y: 0,
+                    src_w: w,
+                    src_h: h,
+                    dest_x: -1,
+                    dest_y: -2,
+                    dest_w: w - 1,
+                    dest_h: h + 2,
+                    origin_x: 0,
+                    origin_y: 0,
+                    mirror_x: true,
+                    mirror_y: false,
+                    blend: None,
+                    canvas_w: w,
+                    canvas_h: h,
+                },
+                Case {
+                    src_x: 0,
+                    src_y: 0,
+                    src_w: w,
+                    src_h: h,
+                    dest_x: 2,
+                    dest_y: 1,
+                    dest_w: w + 1,
+                    dest_h: h - 1,
+                    origin_x: -1,
+                    origin_y: 0,
+                    mirror_x: false,
+                    mirror_y: true,
+                    blend: Some(BlendMode::Alpha {
+                        constant: 173,
+                        use_source_alpha: true,
+                    }),
+                    canvas_w: w + 2,
+                    canvas_h: h + 1,
+                },
+                Case {
+                    src_x: 0,
+                    src_y: 0,
+                    src_w: w,
+                    src_h: h,
+                    dest_x: 0,
+                    dest_y: 0,
+                    dest_w: w * 2,
+                    dest_h: h * 2,
+                    origin_x: 0,
+                    origin_y: 0,
+                    mirror_x: true,
+                    mirror_y: true,
+                    blend: Some(BlendMode::Alpha {
+                        constant: 91,
+                        use_source_alpha: false,
+                    }),
+                    canvas_w: w * 2,
+                    canvas_h: h * 2,
+                },
+            ];
+            for (case_index, case) in cases.iter().enumerate() {
+                assert_matches_reference(
+                    &format!("layout {layout_index} mixed case {case_index}"),
+                    case,
+                    info,
+                    bits,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn identity_fast_path_preserves_error_codes_and_untouched_canvas() {
+        let (info, bits) = make_dib_info(24, 3, 3, false, BI_RGB, None);
+        let case = Case {
+            src_x: 0,
+            src_y: 0,
+            src_w: 3,
+            src_h: 3,
+            dest_x: 0,
+            dest_y: 0,
+            dest_w: 3,
+            dest_h: 3,
+            origin_x: 0,
+            origin_y: 0,
+            mirror_x: false,
+            mirror_y: false,
+            blend: None,
+            canvas_w: 3,
+            canvas_h: 3,
+        };
+        let short_bits = &bits[..bits.len() - 1];
+        let short_params = case.params(&info, short_bits);
+        let base = initial_canvas(3, 3);
+        let mut fast = base.clone();
+        let mut reference = base;
+        let fast_error = compose_raster(&mut fast, 3, 3, &short_params, "TEST").unwrap_err();
+        let reference_error =
+            reference_compose_raster(&mut reference, 3, 3, &short_params, "TEST").unwrap_err();
+        assert_eq!(fast_error, reference_error);
+        assert_eq!(fast, reference);
+
+        let full_params = case.params(&info, &bits);
+        let base = initial_canvas(3, 3);
+        let mut fast = base[..base.len() - 4].to_vec();
+        let mut reference = fast.clone();
+        let fast_error = compose_raster(&mut fast, 3, 3, &full_params, "TEST").unwrap_err();
+        let reference_error =
+            reference_compose_raster(&mut reference, 3, 3, &full_params, "TEST").unwrap_err();
+        assert_eq!(fast_error, reference_error);
+        assert_eq!(fast_error.code(), "decode");
+
+        let mut zero = case;
+        zero.dest_w = 0;
+        let base = initial_canvas(3, 3);
+        let mut fast = base.clone();
+        let mut reference = base;
+        let zero_params = zero.params(&info, &bits);
+        let fast_error = compose_raster(&mut fast, 3, 3, &zero_params, "TEST").unwrap_err();
+        let reference_error =
+            reference_compose_raster(&mut reference, 3, 3, &zero_params, "TEST").unwrap_err();
+        assert_eq!(fast_error, reference_error);
+        assert_eq!(fast, reference);
+    }
+}
+
