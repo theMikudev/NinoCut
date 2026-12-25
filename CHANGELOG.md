@@ -401,6 +401,14 @@ may contain breaking changes.
 
 ### Fixed
 
+- **Render performance hardening (branch CI 51733324839):** sRGB8-to-linear
+  conversion now uses a bit-identical 256-entry lookup table (no per-channel
+  `powf`), CPU image layers compute bounds/culling before LinearImage
+  conversion (skipping offscreen/clipped full-frame work), and GPU RGBA32F
+  uploads borrow already 256-byte-aligned rows directly without a padded copy.
+  LUT exhaustive equality, clipped image parity, and aligned/padded GPU parity
+  tests added; docs/roadmap updated.
+
 - **Audit2 performance hardening (branch CIs 51616842508/51615671641/51617864458):**
   codec: DDS precomputed channel decoders (no per-pixel 64-bit divisions), bounded
   4 KiB-prefix/header-only `probe_media_path` with existing stream parser budget

@@ -2435,6 +2435,17 @@ Seven read-only audits on M37–M40 work and four fix branches landed:
   accumulation architecture unchanged; other optimization findings remain in
   audit reports.
 
+### Post-M40 audit hardening (in progress 2026-12-25)
+
+- **Render performance (implemented, branch CI 51733324839):** 256-entry
+  sRGB8-to-linear lookup table built from the exact existing conversion
+  (bit-identical, alpha unchanged); CPU image bounds/culling before
+  LinearImage conversion so offscreen/clipped images skip full-frame work;
+  GPU RGBA32F upload borrows aligned rows directly instead of allocating a
+  padded copy when row pitch is already 256-byte aligned. Tests cover all LUT
+  entries, clipped image parity, and aligned/padded GPU parity (Linux Lavapipe
+  GPU + Windows green).
+
 ## 11. Status and change policy
 
 - Milestones are numbered, not dated. Dates appear only when a release date is
