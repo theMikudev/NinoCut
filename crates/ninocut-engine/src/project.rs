@@ -447,6 +447,7 @@ fn load_project_asset(
             | "ogg"
             | "oga"
             | "opus"
+            | "m4a"
     ) {
         // Media assets are resolved lazily by the render/timeline media context.
         Ok(())
@@ -454,7 +455,7 @@ fn load_project_asset(
         Err(ProjectAssetWarning {
             asset: asset.to_string(),
             message: format!(
-                "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, MKV, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, OGA, or OPUS (H.264, MPEG-TS .ts and FLV .flv video, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), TIFF, OpenEXR, HDR/PIC, ICNS, AVIF, QOI, Netpbm, PSD, and HEIC/HEIF images, and AIFF/AIFC/CAF audio are also supported)"
+                "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, MKV, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, OGA, OPUS, or M4A (H.264, MPEG-TS .ts and FLV .flv video, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), TIFF, OpenEXR, HDR/PIC, ICNS, AVIF, QOI, Netpbm, PSD, and HEIC/HEIF images, and AIFF/AIFC/CAF audio are also supported)"
             ),
         })
     }
@@ -841,6 +842,7 @@ mod tests {
             "tone.flac",
             "tone.ogg",
             "tone.opus",
+            "tone.m4a",
         ] {
             std::fs::write(root.join(name), b"placeholder").unwrap();
         }
@@ -861,6 +863,7 @@ mod tests {
             ("flac", "tone.flac"),
             ("ogg", "tone.ogg"),
             ("opus", "tone.opus"),
+            ("m4a", "tone.m4a"),
             ("font", "font.ttf"),
         ] {
             project
@@ -876,8 +879,9 @@ mod tests {
         assert!(!warnings[0].message.contains("unsupported asset type `mkv`"));
         assert!(!warnings[0].message.contains("unsupported asset type `ogg`"));
         assert!(!warnings[0].message.contains("unsupported asset type `opus`"));
+        assert!(!warnings[0].message.contains("unsupported asset type `m4a`"));
         assert!(warnings[0].message.contains(
-            "expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, MKV, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, OGA, or OPUS"
+            "expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, MKV, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, OGA, OPUS, or M4A"
         ));
         let gif = assets.image(&AssetId::new("gif").unwrap()).unwrap();
         assert_eq!(gif.pixel(0, 0), Some([0, 0, 0, 255]));

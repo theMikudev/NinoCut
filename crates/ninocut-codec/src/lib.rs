@@ -20,7 +20,9 @@
 //! multi-logical-stream decode, Ogg FLAC mapping version 1.0 mux/demux
 //! (8/16/24/32-bit, 1-8 channel, 8-192 kHz via extended APIs), FLAC-in-MP4/M4A
 //! ISO BMFF mux/demux (`fLaC` sample entry + `dfLa` STREAMINFO, audio-only
-//! mux, 8/16/24/32-bit, 1-8 channel, 8-192 kHz via extended APIs), HE-AAC v1
+//! mux, 8/16/24/32-bit, 1-8 channel, 8-192 kHz via extended APIs), ALAC in
+//! M4A/MP4 ISO BMFF (`alac` sample entry + `alac` magic cookie, mono/stereo
+//! 16/24-bit, 8-192 kHz), HE-AAC v1
 //! ADTS/M4A/MP4 encode/decode, MP3
 //! CBR/VBR encode with gapless LAME-tag trimming, 8/16/24/32-bit 1-8 channel
 //! FLAC, 8/16/24/32-bit AIFF/AIFC PCM (big-endian and AIFC `sowt`), CAF lpcm
@@ -79,6 +81,7 @@
 pub const MAX_NATIVE_DECODED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
 mod aac;
+mod alac;
 mod aiff;
 mod apng;
 mod av1;
@@ -150,6 +153,11 @@ pub use caf::{
     decode_caf_float, decode_caf_pcm16, decode_caf_pcm_extended, encode_caf_float,
     encode_caf_float32, encode_caf_float64, encode_caf_pcm16, encode_caf_pcm_extended,
 };
+pub use alac::{
+    AlacAudio, AlacConfig, DEFAULT_ALAC_FRAME_LENGTH, MAX_ALAC_CODED_BYTES, MAX_ALAC_FRAME_LENGTH,
+    MAX_ALAC_PCM_SAMPLES, MAX_ALAC_SAMPLE_RATE, MIN_ALAC_SAMPLE_RATE, decode_alac_frame_channels,
+    decode_alac_frames, encode_alac_frames,
+};
 pub use apng::encode_apng;
 pub use av1::{decode_av1_ivf, encode_av1_ivf};
 pub use avif::{
@@ -214,9 +222,11 @@ pub use matroska::{
 pub use media::{MediaInfo, probe_media, probe_media_path};
 pub use mp3::{decode_mp3, encode_mp3, encode_mp3_vbr};
 pub use mp4::{
-    Av1Mp4Colr, Av1Mp4Config, HevcMp4Config, decode_flac_m4a, decode_flac_m4a_extended,
+    Av1Mp4Colr, Av1Mp4Config, HevcMp4Config, decode_alac_m4a, decode_alac_m4a_extended,
+    decode_alac_mp4, decode_alac_mp4_extended, decode_flac_m4a, decode_flac_m4a_extended,
     decode_flac_mp4, decode_flac_mp4_extended, decode_m4a, decode_mjpeg_mp4,
-    decode_native_mp4, encode_av1_aac_mp4, encode_av1_aac_mp4_with_bitrate,
+    decode_native_mp4, encode_alac_m4a, encode_alac_m4a_extended, encode_alac_mp4,
+    encode_alac_mp4_extended, encode_av1_aac_mp4, encode_av1_aac_mp4_with_bitrate,
     encode_av1_heaac_mp4, encode_av1_mp4, encode_flac_m4a, encode_flac_m4a_extended,
     encode_flac_mp4, encode_flac_mp4_extended, encode_h264_aac_mp4,
     encode_h264_aac_mp4_with_bitrate, encode_h264_heaac_mp4, encode_h264_mp4,
