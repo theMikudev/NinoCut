@@ -401,6 +401,13 @@ may contain breaking changes.
 
 ### Fixed
 
+- **Plugin registry path containment hardening (branch CI 51751978693):**
+  plugin registry paths are validated component-by-component against symlinks,
+  junctions/reparse points and escapes before filesystem operations, with
+  root-contained atomic temp writes/staging/renames, pre-validated rollback/
+  uninstall that never follows links, and preserved integrity validation and
+  metadata-only listing. Docs and Linux/Windows tests updated.
+
 - **Installer/updater/uninstaller containment (branch CI 51752176898):**
   installation, update staging/apply/rollback/cleanup/uninstall and manifest
   scans now enforce a canonical root and reject/follow no symlink, junction,

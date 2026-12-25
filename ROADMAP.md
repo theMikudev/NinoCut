@@ -2571,6 +2571,20 @@ Seven read-only audits on M37–M40 work and four fix branches landed:
   version cleanup stay inside the validated root and remove nested directory
   trees safely. Docs/security.md and Linux/Windows containment tests updated.
   Linux+Windows CI green (plugin-registry containment handled separately).
+- **Plugin registry path containment (implemented, branch CI 51751978693):**
+  registry validates root, plugins/, staging, package/plugin, skill, asset,
+  metadata, record and entrypoint paths component-by-component, rejecting
+  symlinks, Windows junctions/reparse points and non-normal/escaping
+  components with typed `plugin.unsafe_path` before create/write/rename/read/
+  delete; canonical containment anchored at the registry root (existing OS
+  ancestor links above root allowed). Uninstall/update/rollback pre-validate
+  the whole tree before deleting and restore intact on failure without
+  following links; atomic writes use unique create_new temps, staging uses
+  exclusive create_dir and renames are containment-checked. Strict WASM/
+  checksum/schema validation and metadata-only listing semantics preserved
+  (linked root/plugins/plugin/entrypoint still rejected). Docs/security.md and
+  Linux/Windows tests updated; not a kernel TOCTOU guarantee (no new deps).
+  Linux+Windows CI green.
 
 ## 11. Status and change policy
 
