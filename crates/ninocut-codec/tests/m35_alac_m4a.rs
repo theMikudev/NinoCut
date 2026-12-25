@@ -813,9 +813,11 @@ fn alac_stereo_decorrelation_modes_and_24_bit_extra_bits_decode() {
     }
 
     // Mono 24-bit with extra bits and verbatim coding.
+    let config24_mono = AlacConfig::new(48_000, 1, 24).unwrap();
     let mono = ElementSpec::verbatim(0, vec![vec![0x012345, -0x123456, 7]]);
-    let frame = build_frame(&config24, &[mono], true, 0);
-    let decoded = decode_alac_frame_channels(&config24, &frame).expect("decode 24-bit mono");
+    let frame = build_frame(&config24_mono, &[mono], true, 0);
+    let decoded =
+        decode_alac_frame_channels(&config24_mono, &frame).expect("decode 24-bit mono");
     assert_eq!(decoded, vec![vec![0x012345, -0x123456, 7]]);
 }
 
@@ -1122,7 +1124,11 @@ fn alac_m4a_mp4_pcm16_roundtrips_deterministically_and_probes() {
         let cookie_start = chain[7].0;
         assert_eq!(read_u16(&m4a, entry_start + 24), channels);
         assert_eq!(read_u16(&m4a, entry_start + 26), 16);
-        assert_eq!(read_u32(&m4a, entry_start + 32) >> 16, sample_rate);
+        assert_eq!(
+            read_u32(&m4a, entry_start + 32) >> 16,
+            if sample_rate <= 65_535 { sample_rate } else { 0 },
+            "sample-entry 16.16 rate is zero above 65535 Hz"
+        );
         assert_eq!(read_u32(&m4a, cookie_start), 36);
         assert_eq!(&m4a[cookie_start + 4..cookie_start + 8], b"alac");
         assert_eq!(&m4a[cookie_start + 8..cookie_start + 12], &[0, 0, 0, 0]);
@@ -1284,7 +1290,7 @@ fn alac_m4a_rejects_malformed_cookies_entries_tables_and_frames() {
     let (moov_start, _) = chain[0];
     let (entry_start, entry_end) = chain[6];
     let (cookie_start, cookie_end) = chain[7];
-    assert_eq!(cookie_end - cookie_start, 12 + 28);
+    assert_eq!(cookie_end - cookie_start, 8 + 28);
     let (stbl_start, stbl_end) = chain[4];
     let (stsz_start, _) = box_span(&good, stbl_start + 8, stbl_end, b"stsz");
     let (stco_start, _) = box_span(&good, stbl_start + 8, stbl_end, b"stco");
