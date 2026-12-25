@@ -401,14 +401,26 @@ fn assign_exr_sample(name: &str, pixels: &mut [f32], index: usize, value: f32) {
     }
 }
 
+static SRGB8_TO_LINEAR_LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+
+fn srgb8_to_linear_lut() -> &'static [f32; 256] {
+    SRGB8_TO_LINEAR_LUT.get_or_init(|| {
+        let mut table = [0.0f32; 256];
+        for byte in 0..=u8::MAX {
+            let encoded = f64::from(byte) / 255.0;
+            let linear = if encoded <= 0.04045 {
+                encoded / 12.92
+            } else {
+                ((encoded + 0.055) / 1.055).powf(2.4)
+            };
+            table[usize::from(byte)] = linear as f32;
+        }
+        table
+    })
+}
+
 pub(crate) fn srgb8_to_linear(byte: u8) -> f32 {
-    let encoded = f64::from(byte) / 255.0;
-    let linear = if encoded <= 0.04045 {
-        encoded / 12.92
-    } else {
-        ((encoded + 0.055) / 1.055).powf(2.4)
-    };
-    linear as f32
+    srgb8_to_linear_lut()[usize::from(byte)]
 }
 
 pub(crate) fn linear_to_srgb8(value: f32) -> u8 {
@@ -622,4 +634,30 @@ pub(crate) fn probe_exr(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
     info.has_video = true;
     info.video_codec = Some("exr".to_string());
     Ok(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::srgb8_to_linear;
+
+    fn reference_srgb8_to_linear(byte: u8) -> f32 {
+        let encoded = f64::from(byte) / 255.0;
+        let linear = if encoded <= 0.04045 {
+            encoded / 12.92
+        } else {
+            ((encoded + 0.055) / 1.055).powf(2.4)
+        };
+        linear as f32
+    }
+
+    #[test]
+    fn srgb8_to_linear_lut_is_bit_identical_for_all_bytes() {
+        for byte in 0..=u8::MAX {
+            assert_eq!(
+                srgb8_to_linear(byte).to_bits(),
+                reference_srgb8_to_linear(byte).to_bits(),
+                "sRGB byte {byte}"
+            );
+        }
+    }
 }
