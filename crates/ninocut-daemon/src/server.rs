@@ -13,8 +13,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::jobs::{JobManager, JobSnapshot};
+use crate::jobs::{JobManager, JobSnapshot, RenderJob};
 use crate::protocol::{ClientMessage, Request, Response, DAEMON_SCHEMA};
+use crate::session::SessionScope;
 use crate::{DaemonError, DaemonResult, JobExecutor};
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
@@ -69,6 +70,8 @@ pub struct DaemonServer {
     shutdown: Arc<AtomicBool>,
     logs: Arc<Mutex<VecDeque<LogEntry>>>,
     request_counter: AtomicU64,
+    /// Optional session discovery directory override for isolated tests.
+    sessions_dir: Option<PathBuf>,
 }
 
 pub struct DaemonHandle {
@@ -89,6 +92,7 @@ impl DaemonServer {
             shutdown: Arc::new(AtomicBool::new(false)),
             logs,
             request_counter: AtomicU64::new(1),
+            sessions_dir: None,
         };
         server.log("info", "daemon started");
         server
@@ -219,15 +223,22 @@ impl DaemonServer {
                 self.log("info", "shutdown requested");
                 Response::ok(json!("shutting down"))
             }
-            Request::ProjectOpen { path, .. } => {
-                if path.trim().is_empty() {
-                    return Response::error("project path must not be empty");
+            Request::ProjectOpen { path, session_id } => {
+                match self.open_project(&path, session_id.as_deref()) {
+                    Ok(project) => {
+                        self.jobs.set_project(Some(project.clone()));
+                        self.log("info", format!("project opened: {project}"));
+                        Response::ok(json!({"project": project}))
+                    }
+                    Err(error) => error_response(&error),
                 }
-                self.jobs.set_project(Some(path.clone()));
-                self.log("info", format!("project opened: {path}"));
-                Response::ok(json!({"project": path}))
             }
-            Request::ProjectClose { .. } => {
+            Request::ProjectClose { session_id } => {
+                if let Some(id) = session_id.as_deref() {
+                    if let Err(error) = self.scope_for(Some(id)) {
+                        return error_response(&error);
+                    }
+                }
                 self.jobs.set_project(None);
                 self.log("info", "project closed");
                 Response::ok(json!(null))
@@ -236,24 +247,23 @@ impl DaemonServer {
                 project,
                 output,
                 settings,
-                ..
-            } => match self.jobs.start(crate::jobs::RenderJob {
-                project,
-                output,
-                settings,
-            }) {
-                Ok(snapshot) => {
-                    self.log("info", format!("render job queued: {}", snapshot.id));
-                    Response::ok(json!(snapshot))
-                }
-                Err(error) => Response::error(error.to_string()),
+                session_id,
+            } => match self.prepare_render(&project, &output, settings, session_id.as_deref()) {
+                Ok(job) => match self.jobs.start(job) {
+                    Ok(snapshot) => {
+                        self.log("info", format!("render job queued: {}", snapshot.id));
+                        Response::ok(json!(snapshot))
+                    }
+                    Err(error) => error_response(&error),
+                },
+                Err(error) => error_response(&error),
             },
             Request::RenderStop => match self.jobs.stop() {
                 Some(snapshot) => {
                     self.log("info", format!("render job stopping: {}", snapshot.id));
                     Response::ok(json!(snapshot))
                 }
-                None => Response::error("no active render job"),
+                None => Response::error_with_code("invalid_state", "no active render job"),
             },
             Request::RenderStatus => Response::ok(json!(self.jobs.status())),
             Request::Logs { tail } => {
@@ -272,6 +282,39 @@ impl DaemonServer {
                 "job": self.jobs.status(),
             })),
         }
+    }
+
+    fn scope_for(&self, session_id: Option<&str>) -> DaemonResult<SessionScope> {
+        match session_id {
+            Some(id) => match &self.sessions_dir {
+                Some(dir) => SessionScope::for_session_in(dir, id),
+                None => SessionScope::for_session(id),
+            },
+            None => SessionScope::workspace(),
+        }
+    }
+
+    fn open_project(&self, path: &str, session_id: Option<&str>) -> DaemonResult<String> {
+        let scope = self.scope_for(session_id)?;
+        let resolved = scope.resolve_path("project", path)?;
+        path_string(&resolved, "project")
+    }
+
+    fn prepare_render(
+        &self,
+        project: &str,
+        output: &str,
+        settings: serde_json::Value,
+        session_id: Option<&str>,
+    ) -> DaemonResult<RenderJob> {
+        let scope = self.scope_for(session_id)?;
+        let project_path = scope.resolve_path("project", project)?;
+        let output_path = scope.resolve_output(output)?;
+        Ok(RenderJob {
+            project: path_string(&project_path, "project")?,
+            output: path_string(&output_path, "output")?,
+            settings,
+        })
     }
 
     fn status(&self) -> EngineStatus {
@@ -306,6 +349,19 @@ impl DaemonServer {
         stream.flush()?;
         Ok(())
     }
+}
+
+fn error_response(error: &DaemonError) -> Response {
+    Response::error_with_code(error.code(), error.to_string())
+}
+
+fn path_string(path: &Path, field: &str) -> DaemonResult<String> {
+    path.to_str().map(str::to_string).ok_or_else(|| {
+        DaemonError::invalid(format!(
+            "resolved {field} path is not valid UTF-8: {}",
+            path.display()
+        ))
+    })
 }
 
 impl DaemonHandle {
@@ -776,6 +832,303 @@ mod tests {
         assert_eq!(shutdown["ok"], true);
         handle.join().unwrap();
         assert!(!endpoint.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    struct RecordingExecutor {
+        jobs: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    }
+
+    impl JobExecutor for RecordingExecutor {
+        fn execute(&self, job: RenderJob, reporter: JobReporter) -> Result<(), String> {
+            self.jobs
+                .lock()
+                .expect("recording lock")
+                .push((job.project, job.output));
+            reporter.set_progress(0.5);
+            Ok(())
+        }
+    }
+
+    fn temp_root(label: &str) -> std::path::PathBuf {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ninocut-daemon-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn write_test_session(
+        sessions: &std::path::Path,
+        folder: &std::path::Path,
+        id: &str,
+        lock_id: &str,
+    ) {
+        std::fs::create_dir_all(sessions).unwrap();
+        let index = json!({
+            "schema": "ninocut.session/v3",
+            "id": id,
+            "folder": folder,
+        });
+        std::fs::write(
+            sessions.join(format!("{id}.json")),
+            serde_json::to_vec(&index).unwrap(),
+        )
+        .unwrap();
+        let meta = folder.join(".ninocut");
+        std::fs::create_dir_all(&meta).unwrap();
+        let lock = json!({
+            "schema": "ninocut.session/v3",
+            "id": lock_id,
+        });
+        std::fs::write(meta.join("active.json"), serde_json::to_vec(&lock).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn session_scoped_requests_are_validated_and_contained() {
+        let root = temp_root("session-scope");
+        let sessions = root.join("sessions");
+        let folder = root.join("folder");
+        let mismatch_folder = root.join("mismatch-folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&mismatch_folder).unwrap();
+        std::fs::write(folder.join("scene.json"), b"{}").unwrap();
+        write_test_session(&sessions, &folder, "session-valid", "session-valid");
+        write_test_session(
+            &sessions,
+            &mismatch_folder,
+            "session-mismatch",
+            "session-other",
+        );
+
+        let jobs = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut server = DaemonServer::new(
+            DaemonConfig {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                endpoint_file: None,
+                token: "test-token".to_string(),
+            },
+            Arc::new(RecordingExecutor {
+                jobs: Arc::clone(&jobs),
+            }),
+        );
+        server.sessions_dir = Some(sessions);
+        let mut handle = server.start().unwrap();
+
+        let opened = request(
+            &handle,
+            "test-token",
+            Request::ProjectOpen {
+                path: "scene.json".to_string(),
+                session_id: Some("session-valid".to_string()),
+            },
+        );
+        assert_eq!(opened["ok"], true, "open valid session: {opened}");
+        let opened_path = opened["data"]["project"].as_str().expect("project path");
+        assert_eq!(
+            std::fs::canonicalize(opened_path).unwrap(),
+            std::fs::canonicalize(folder.join("scene.json")).unwrap()
+        );
+
+        let unknown = request(
+            &handle,
+            "test-token",
+            Request::ProjectOpen {
+                path: "scene.json".to_string(),
+                session_id: Some("session-missing".to_string()),
+            },
+        );
+        assert_eq!(unknown["ok"], false);
+        assert_eq!(unknown["error_code"], "not_found", "{unknown}");
+
+        let invalid_id = request(
+            &handle,
+            "test-token",
+            Request::ProjectOpen {
+                path: "scene.json".to_string(),
+                session_id: Some("../escape".to_string()),
+            },
+        );
+        assert_eq!(invalid_id["ok"], false);
+        assert_eq!(invalid_id["error_code"], "invalid_argument", "{invalid_id}");
+
+        let mismatched = request(
+            &handle,
+            "test-token",
+            Request::ProjectOpen {
+                path: "scene.json".to_string(),
+                session_id: Some("session-mismatch".to_string()),
+            },
+        );
+        assert_eq!(mismatched["ok"], false);
+        assert_eq!(mismatched["error_code"], "invalid_state", "{mismatched}");
+
+        let traversal_open = request(
+            &handle,
+            "test-token",
+            Request::ProjectOpen {
+                path: "../outside.json".to_string(),
+                session_id: Some("session-valid".to_string()),
+            },
+        );
+        assert_eq!(traversal_open["ok"], false);
+        assert_eq!(traversal_open["error_code"], "invalid_state", "{traversal_open}");
+        assert!(
+            traversal_open["error"]
+                .as_str()
+                .is_some_and(|message| message.contains("outside")),
+            "{traversal_open}"
+        );
+
+        let outside_open = request(
+            &handle,
+            "test-token",
+            Request::ProjectOpen {
+                path: root.join("outside.json").to_string_lossy().to_string(),
+                session_id: Some("session-valid".to_string()),
+            },
+        );
+        assert_eq!(outside_open["ok"], false);
+        assert_eq!(outside_open["error_code"], "invalid_state", "{outside_open}");
+
+        let started = request(
+            &handle,
+            "test-token",
+            Request::RenderStart {
+                project: "scene.json".to_string(),
+                output: "out.mp4".to_string(),
+                settings: json!({}),
+                session_id: Some("session-valid".to_string()),
+            },
+        );
+        assert_eq!(started["ok"], true, "valid render start: {started}");
+        let mut completed = false;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            let status = request(&handle, "test-token", Request::Status);
+            if status["data"]["jobs_completed"] == 1 {
+                completed = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(completed, "valid render did not complete");
+        {
+            let recorded = jobs.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(
+                std::fs::canonicalize(&recorded[0].0).unwrap(),
+                std::fs::canonicalize(folder.join("scene.json")).unwrap()
+            );
+            let output_parent = std::path::Path::new(&recorded[0].1)
+                .parent()
+                .expect("output parent");
+            assert_eq!(
+                std::fs::canonicalize(output_parent).unwrap(),
+                std::fs::canonicalize(&folder).unwrap()
+            );
+        }
+
+        let outside_output = request(
+            &handle,
+            "test-token",
+            Request::RenderStart {
+                project: "scene.json".to_string(),
+                output: "../outside.mp4".to_string(),
+                settings: json!({}),
+                session_id: Some("session-valid".to_string()),
+            },
+        );
+        assert_eq!(outside_output["ok"], false);
+        assert_eq!(outside_output["error_code"], "invalid_state", "{outside_output}");
+        assert!(
+            outside_output["error"]
+                .as_str()
+                .is_some_and(|message| message.contains("outside")),
+            "{outside_output}"
+        );
+
+        let absolute_output = request(
+            &handle,
+            "test-token",
+            Request::RenderStart {
+                project: "scene.json".to_string(),
+                output: root.join("outside.mp4").to_string_lossy().to_string(),
+                settings: json!({}),
+                session_id: Some("session-valid".to_string()),
+            },
+        );
+        assert_eq!(absolute_output["ok"], false);
+        assert_eq!(
+            absolute_output["error_code"], "invalid_state",
+            "{absolute_output}"
+        );
+
+        let folder_output = request(
+            &handle,
+            "test-token",
+            Request::RenderStart {
+                project: "scene.json".to_string(),
+                output: ".".to_string(),
+                settings: json!({}),
+                session_id: Some("session-valid".to_string()),
+            },
+        );
+        assert_eq!(folder_output["ok"], false);
+        assert_eq!(folder_output["error_code"], "invalid_argument", "{folder_output}");
+
+        let unknown_render = request(
+            &handle,
+            "test-token",
+            Request::RenderStart {
+                project: "scene.json".to_string(),
+                output: "out.mp4".to_string(),
+                settings: json!({}),
+                session_id: Some("session-missing".to_string()),
+            },
+        );
+        assert_eq!(unknown_render["ok"], false);
+        assert_eq!(unknown_render["error_code"], "not_found", "{unknown_render}");
+
+        let workspace_escape = request(
+            &handle,
+            "test-token",
+            Request::RenderStart {
+                project: "scene.json".to_string(),
+                output: "../escape.mp4".to_string(),
+                settings: json!({}),
+                session_id: None,
+            },
+        );
+        assert_eq!(workspace_escape["ok"], false, "{workspace_escape}");
+
+        let close_unknown = request(
+            &handle,
+            "test-token",
+            Request::ProjectClose {
+                session_id: Some("session-missing".to_string()),
+            },
+        );
+        assert_eq!(close_unknown["ok"], false);
+        let close_valid = request(
+            &handle,
+            "test-token",
+            Request::ProjectClose {
+                session_id: Some("session-valid".to_string()),
+            },
+        );
+        assert_eq!(close_valid["ok"], true);
+        let status = request(&handle, "test-token", Request::Status);
+        assert_eq!(status["data"]["project"], serde_json::Value::Null);
+
+        let shutdown = request(&handle, "test-token", Request::Shutdown);
+        assert_eq!(shutdown["ok"], true);
+        handle.join().unwrap();
         let _ = std::fs::remove_dir_all(root);
     }
 }

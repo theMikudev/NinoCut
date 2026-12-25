@@ -8932,8 +8932,16 @@ pub(crate) fn daemon_request_with_timeout(
         )
     })?;
     if !response.ok {
+        let code = match response.error_code.as_deref() {
+            Some("invalid_argument") => ErrorCode::InvalidArgument,
+            Some("not_found") => ErrorCode::NotFound,
+            Some("io") => ErrorCode::Io,
+            Some("not_implemented") => ErrorCode::NotImplemented,
+            Some("internal") => ErrorCode::Internal,
+            _ => ErrorCode::InvalidState,
+        };
         return Err(ErrorInfo::new(
-            ErrorCode::InvalidState,
+            code,
             response
                 .error
                 .unwrap_or_else(|| "daemon request failed".to_string()),
@@ -8955,6 +8963,20 @@ fn daemon_command(
         println!("{serialized}");
         Ok(())
     }
+}
+
+fn daemon_started_message(status: &serde_json::Value) -> Result<String, ErrorInfo> {
+    let pid = status
+        .get("pid")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|pid| u32::try_from(pid).ok())
+        .ok_or_else(|| {
+            ErrorInfo::new(
+                ErrorCode::InvalidState,
+                "daemon status did not include a valid pid",
+            )
+        })?;
+    Ok(format!("NinoCut engine daemon started (pid {pid})"))
 }
 
 fn dispatch_daemon_start(output: Output) -> Result<(), ErrorInfo> {
@@ -8982,7 +9004,7 @@ fn dispatch_daemon_start(output: Output) -> Result<(), ErrorInfo> {
             return if output.is_json() {
                 output.success("start", &status)
             } else {
-                println!("NinoCut engine daemon started (pid {})", std::process::id());
+                println!("{}", daemon_started_message(&status)?);
                 Ok(())
             };
         }
@@ -17358,8 +17380,9 @@ fn print_plugins(plugins: &[InstalledPlugin]) {
 #[cfg(test)]
 mod tests {
     use super::{
-        daemon_spawn_arguments, decode_native_audio, read_cached_native_media_bytes,
-        summarize_checkpoints, write_output_atomically, CheckpointDocument, CHECKPOINT_SCHEMA,
+        daemon_spawn_arguments, daemon_started_message, decode_native_audio,
+        read_cached_native_media_bytes, summarize_checkpoints, write_output_atomically,
+        CheckpointDocument, CHECKPOINT_SCHEMA,
     };
     use ninocut_core::Color;
     use ninocut_scene::Scene;
@@ -17388,6 +17411,17 @@ mod tests {
         assert!(arguments.iter().all(|argument| argument != "--token"));
         assert!(arguments.iter().all(|argument| !argument.contains(token)));
         assert_eq!(super::daemon_mode::DAEMON_TOKEN_ENV, "NINOCUT_DAEMON_TOKEN");
+    }
+
+    #[test]
+    fn daemon_started_message_uses_the_daemon_status_pid() {
+        let status = serde_json::json!({"pid": 4242u32, "version": "0.0.0"});
+        assert_eq!(
+            daemon_started_message(&status).expect("format daemon start"),
+            "NinoCut engine daemon started (pid 4242)"
+        );
+        let missing = serde_json::json!({"version": "0.0.0"});
+        assert!(daemon_started_message(&missing).is_err());
     }
 
     #[test]

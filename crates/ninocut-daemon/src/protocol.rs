@@ -48,6 +48,8 @@ pub struct Response {
     pub data: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
 }
 
 impl Response {
@@ -58,16 +60,23 @@ impl Response {
             ok: true,
             data: Some(data),
             error: None,
+            error_code: None,
         }
     }
 
     #[must_use]
     pub fn error(message: impl Into<String>) -> Self {
+        Self::error_with_code("daemon_error", message)
+    }
+
+    #[must_use]
+    pub fn error_with_code(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             schema: DAEMON_SCHEMA.to_string(),
             ok: false,
             data: None,
             error: Some(message.into()),
+            error_code: Some(code.into()),
         }
     }
 }
@@ -95,7 +104,7 @@ mod tests {
         assert_eq!(parsed, request);
     }
 
-#[test]
+    #[test]
     fn session_ids_are_optional_for_old_and_new_json() {
         let opened: Request = serde_json::from_str(
             r#"{"command":"project_open","path":"project.json"}"#,
@@ -153,5 +162,10 @@ mod tests {
         assert_eq!(response.schema, DAEMON_SCHEMA);
         assert!(response.ok);
         assert!(response.error.is_none());
+        let failure = Response::error_with_code("invalid_state", "outside scope");
+        assert!(!failure.ok);
+        assert_eq!(failure.error_code.as_deref(), Some("invalid_state"));
+        let json = serde_json::to_string(&failure).unwrap();
+        assert!(json.contains("\"error_code\":\"invalid_state\""));
     }
 }

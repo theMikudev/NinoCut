@@ -82,6 +82,7 @@ impl Harness {
 
     fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ninocut"));
+        command.current_dir(&self.root);
         command.env("NINOCUT_SESSIONS_DIR", &self.sessions);
         command.env("NINOCUT_DAEMON_ENDPOINT", &self.endpoint);
         command
@@ -948,7 +949,10 @@ fn wait_daemon_job(endpoint_file: &Path, job_id: &str, state: &str, timeout: Dur
         let status = daemon_request(endpoint_file, Request::Status);
         if status["ok"] == true {
             let job = &status["data"]["job"];
-            if job["id"] == job_id && job["state"] == state {
+            if job["id"] == job_id
+                && job["state"] == state
+                && job["finished_at"].is_number()
+            {
                 return job.clone();
             }
         }
@@ -1008,10 +1012,13 @@ fn daemon_render_job_events_map_started_completed_failed_and_cancelled() {
     assert_eq!(events[0]["event"], "render.completed");
     assert_eq!(events[0]["source"], "daemon");
     assert_eq!(events[0]["payload"]["job_id"], completed_id);
-    assert_eq!(events[0]["payload"]["project"], scene);
+    assert_eq!(
+        events[0]["payload"]["project"],
+        display_canonical(&scene_path)
+    );
     assert_eq!(
         events[0]["payload"]["output"],
-        output_ok.to_string_lossy().to_string()
+        display_canonical(&output_ok)
     );
     assert_eq!(events[0]["payload"]["state"], "completed");
     assert_eq!(events[0]["payload"]["progress"], 1.0);
@@ -1072,8 +1079,6 @@ fn daemon_render_job_events_map_started_completed_failed_and_cancelled() {
     assert_eq!(cancelled_events[0]["event"], "render.cancelled");
     assert_eq!(cancelled_events[0]["payload"]["job_id"], cancel_id);
     assert_eq!(cancelled_events[0]["payload"]["state"], "stopped");
-    // Let the cancelled worker thread finish before starting the follow job.
-    thread::sleep(Duration::from_millis(300));
 
     let mut command = harness.command();
     command.args([

@@ -86,7 +86,14 @@ relies on the user-profile ACL plus `create_new`/atomic rename.
   shutdown is not blocked) and 5 s response write timeout before parsing or
   authentication; a slow unauthenticated client therefore cannot block other
   requests, status, render-stop, or shutdown. Each connection is handled on its
-  own bounded worker thread.
+  own bounded worker thread. Project-open and render-start requests validate an
+  optional `session_id` against the live session discovery index and folder
+  lock, then canonically resolve and contain project/output paths within that
+  session folder (or the daemon workspace when no session is selected); invalid,
+  unknown, mismatched, or escaping requests are rejected with typed daemon
+  error responses carrying stable `error_code` values. Only one render job can
+  be active, stopping signals cancellation, shutdown joins the worker, and a new
+  job cannot start until the previous worker has exited.
 
 ## Deliberate non-goals
 
