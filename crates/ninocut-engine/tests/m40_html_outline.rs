@@ -146,7 +146,7 @@ fn negative_outline_offset_layers_outline_above_border_inset_shadow_and_child_co
     assert_pixel_near(frame, 70, 35, [255, 0, 0, 255], 2, "outline above top border");
     assert_pixel_near(frame, 50, 35, [255, 0, 0, 255], 2, "outline above child content");
     assert_pixel_near(frame, 70, 31, [0, 255, 0, 255], 2, "border outside outline");
-    assert_pixel_near(frame, 31, 58, [0, 255, 0, 255], 2, "left border outside outline");
+    assert_pixel_near(frame, 70, 85, [0, 255, 0, 255], 2, "bottom border outside outline");
     assert_pixel_near(frame, 70, 40, [255, 255, 0, 255], 2, "inset shadow above background");
     assert_pixel_near(frame, 70, 45, [0, 0, 255, 255], 2, "background inside hole");
     assert_pixel_near(frame, 55, 50, [255, 0, 255, 255], 2, "child content below outline");
