@@ -73,9 +73,8 @@
 //! `CodecError::InvalidFrame`.
 
 use crate::dib::{
-    BlendMode, ComposeParams, DibInfo, compose_raster, parse_dib_header, put_i32, put_u16,
-    put_u32, read_i16, read_i32, read_u16, read_u32, validate_source_rect,
-    write_bgra_bottom_up, write_bitmap_info_header_40,
+    ComposeParams, DibInfo, compose_raster, parse_dib_header, put_u16, put_u32, read_i16,
+    read_u16, read_u32, validate_source_rect, write_bgra_bottom_up, write_bitmap_info_header_40,
 };
 use crate::{CodecError, ContainerFormat, Frame, MediaInfo};
 
@@ -108,7 +107,6 @@ const SETDIBTODEV_FIXED_BYTES: usize = 24;
 const SETDIBTODEV_FIXED_WORDS: u32 = 12;
 const STRETCHDIB_FIXED_BYTES: usize = 28;
 const STRETCHDIB_FIXED_WORDS: u32 = 14;
-const WMF_DIB_HEADER_BYTES: usize = 40;
 const WMF_ENCODE_STRETCHDIB_FIXED_AND_HEADER_BYTES: usize = 68;
 const WMF_ENCODE_STRETCHDIB_FUNC: u16 = 0x0F43;
 const WMF_ENCODE_PLACEABLE_INCH: u16 = 1440;
@@ -518,8 +516,8 @@ fn stretchdib_geometry(record: &[u8]) -> Result<(i64, i64, u32, u32, bool, bool)
     }
     let mirror_x = (src_width_i < 0) != (dest_width_i < 0);
     let mirror_y = (src_height_i < 0) != (dest_height_i < 0);
-    let dest_w = dest_width_i.unsigned_abs();
-    let dest_h = dest_height_i.unsigned_abs();
+    let dest_w = u32::from(dest_width_i.unsigned_abs());
+    let dest_h = u32::from(dest_height_i.unsigned_abs());
     Ok((x_dest, y_dest, dest_w, dest_h, mirror_x, mirror_y))
 }
 
@@ -569,7 +567,6 @@ fn scan_wmf_records(bytes: &[u8], header: &WmfHeader) -> Result<WmfScan, CodecEr
                 return Err(decode_error("WMF contains data after the META_EOF record"));
             }
             saw_eof = true;
-            offset = end;
             break;
         }
         let low = (function & 0x00FF) as u8;
@@ -894,10 +891,10 @@ fn decode_stretchdib(
     let x_src = i64::from(read_i16(record, 18, CODEC)?);
     let dest_height_i = read_i16(record, 20, CODEC)?;
     let dest_width_i = read_i16(record, 22, CODEC)?;
-    let src_w = src_width_i.unsigned_abs();
-    let src_h = src_height_i.unsigned_abs();
-    let dest_w = dest_width_i.unsigned_abs();
-    let dest_h = dest_height_i.unsigned_abs();
+    let src_w = u32::from(src_width_i.unsigned_abs());
+    let src_h = u32::from(src_height_i.unsigned_abs());
+    let dest_w = u32::from(dest_width_i.unsigned_abs());
+    let dest_h = u32::from(dest_height_i.unsigned_abs());
     let (info, bits) = parse_packed_dib(&record[STRETCHDIB_FIXED_BYTES..], NAME)?;
     let (src_x, src_y) = validate_source_rect(&info, x_src, y_src, src_w, src_h, CODEC)?;
     let params = ComposeParams {
@@ -1153,11 +1150,6 @@ pub fn encode_wmf(frame: &Frame) -> Result<Vec<u8>, CodecError> {
     let eof_start = record_start + stretch_bytes;
     put_u32(&mut bytes, eof_start, WMF_EOF_WORDS);
     put_u16(&mut bytes, eof_start + 4, 0);
-    let _ = WMF_DIB_HEADER_BYTES;
-    let _ = BlendMode::Alpha {
-        constant: 0,
-        use_source_alpha: false,
-    };
     Ok(bytes)
 }
 
