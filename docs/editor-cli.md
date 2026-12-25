@@ -738,6 +738,39 @@ pivot:
   boxes/heights, intrinsic flex/grid/inline-block sizing, appended rendering,
   forced states, materialization, and HTML frame semantic export. See the
   `html-scenes` skill.
+  CSS letter-spacing v1 supports the inherited `letter-spacing` property:
+  initial `normal` and explicit `normal` compute to `0px`; author values
+  are signed `px`/`em`/`rem` lengths or `calc()` (`em`/`rem` resolve
+  against the declaring element's computed font context and inherit as
+  computed pixels; `vw`/`vh` inside `calc()` resolve against the HTML node
+  viewport). Percentages, including inside `calc()`, are invalid; negative
+  and zero values are allowed. Malformed, percentage, unitless non-zero, and
+  multiple-token values report `html_invalid_value`; unsupported units
+  (`pt`, `ch`, plain `vw`/`vh`, etc.), keywords other than `normal`
+  (including CSS-wide `inherit`/`initial`/`unset`, which the cascade does
+  not implement), and non-`calc()` functions report
+  `html_unsupported_value`; both fall back to the previous declaration or
+  inherited/initial value, and supported values never emit
+  `html_unsupported_property`. Computed spacing adds to every shaped glyph
+  advance in native text measurement (spaces, tabs, and the final glyph of a
+  line included; each glyph of a multi-glyph cluster is advanced), and
+  `DeterministicTextMeasurer` adds it to every Unicode scalar including the
+  final scalar. Line widths, wrapping, white-space modes, 8-space tab stops,
+  `text-align` (`left`/`center`/`right`; `justify` currently lays out like
+  `left`), `overflow-wrap`/`word-break`, inline nesting/override, UTF-8
+  scalar boundary breaks, forced states, and flex/grid/inline-block intrinsic
+  sizing all use the spaced advances. Trailing spacing is included in line
+  width, matching native `SceneTextStyle.letter_spacing` shaping; browsers
+  may omit trailing spacing or differ in shaping/kerning. Materialized HTML
+  text nodes map the computed value to native
+  `SceneTextStyle.letter_spacing`; HTML frame semantic export emits computed
+  `letter-spacing` on each flattened text line and adds approximate
+  `html.letter_spacing` parity when the computed value is non-zero. Default,
+  unset, `normal`, and `0px` rendering is pixel-identical. Extremely negative
+  values can collapse or invert glyph advances; word spacing and tab stops use
+  a deterministic half-font-size fallback when the measured space advance is
+  non-positive. `word-spacing` and `text-indent` remain unsupported. See the
+  `html-scenes` skill.
   CSS borders v1 supports `border`, per-side `border-top/right/bottom/left`,
   `border-width/style/color` shorthands and longhands with `solid`,
   `dashed`, `dotted`, `none`, and `hidden` (`hidden` behaves as `none`;
@@ -932,9 +965,11 @@ pivot:
   `flex-basis` and the basis part of `flex`, `translate()`/`translateX()`/
   `translateY()` lengths, border-width longhands/shorthands (absolute units),
   `outline-width`/`outline-offset` (absolute lengths; negative offsets
-  allowed, negative widths rejected), `text-decoration-thickness`/`text-underline-offset`
-  (resolved against font size at cascade; negative
-  offsets allowed, negative thickness rejected), `grid-template-columns`/
+  allowed, negative widths rejected), `letter-spacing` (signed absolute
+  lengths; percentages rejected, including inside `calc()`),
+  `text-decoration-thickness`/`text-underline-offset` (resolved against font
+  size at cascade; negative offsets allowed, negative thickness rejected),
+  `grid-template-columns`/
   `grid-template-rows` track sizes,
   `background-position`/`background-size`, and `font` shorthand
   size/line-height. `var()` substitutes before value parsing, so

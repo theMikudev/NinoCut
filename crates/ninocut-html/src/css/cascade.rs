@@ -276,6 +276,9 @@ fn apply_value(
         (PropertyId::FontWeight, PropertyValue::FontWeight(value)) => style.font_weight = value,
         (PropertyId::FontStyle, PropertyValue::FontStyle(value)) => style.font_style = value,
         (PropertyId::LineHeight, PropertyValue::LineHeight(value)) => style.line_height = value,
+        (PropertyId::LetterSpacing, PropertyValue::LetterSpacing(value)) => {
+            style.letter_spacing = value
+        }
         (PropertyId::TextAlign, PropertyValue::TextAlign(value)) => style.text_align = value,
         (PropertyId::TextDecorationLine, PropertyValue::TextDecorationLine(value)) => {
             style.text_decoration_line = value

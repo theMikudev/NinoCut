@@ -36,8 +36,23 @@
 //!   intrinsic heights are estimated for auto sizing.
 //! * CSS Grid: fixed/percent/fr/auto tracks, \`repeat(<n>, ...)\`, row/column
 //!   gaps, explicit line and \`span\` placement, row-flow auto placement.
-//! * Typography: font family/size/weight/style, line height, text alignment and
-//!   transform; shapes come from the measurer, no font files are loaded here.
+//! * Typography: font family/size/weight/style, line height, inherited
+//!   `letter-spacing`, text alignment and transform; shapes come from the
+//!   measurer, no font files are loaded here. `letter-spacing` accepts signed
+//!   `px`/`em`/`rem` and `calc()` (viewport units resolve at computed time;
+//!   percentages, including inside `calc()`, are invalid) and inherits as
+//!   computed pixels; `normal` and unset compute to `0px`. Malformed,
+//!   percentage, unitless non-zero, and multiple-token values report
+//!   `invalid_value`; unsupported units, keywords (including CSS-wide
+//!   `inherit`/`initial`/`unset`), and non-`calc()` functions report
+//!   `unsupported_value`. Spacing is added to every measured glyph/scalar
+//!   advance including spaces and the final glyph/scalar of a line and is
+//!   included in line width, matching the native shaper's all-glyph semantics
+//!   (each glyph of a multi-glyph cluster is advanced; browsers may differ in
+//!   shaping, kerning, or trailing spacing). Callers map
+//!   `ComputedStyle::letter_spacing`/`TextStyle::letter_spacing` to native
+//!   `SceneTextStyle.letter_spacing`. `text-align: justify` currently lays
+//!   out like `left`. `word-spacing` and `text-indent` remain unsupported.
 //! * CSS `calc()` v1: case-insensitive `calc()` with nested parentheses/nested
 //!   `calc()`, unary `+`/`-`, binary `+`, `-`, `*`, `/` (standard
 //!   precedence; binary `+`/`-` require whitespace around them), decimal and
@@ -51,10 +66,11 @@
 //!   number), border radius longhands and shorthand, `gap`/`row-gap`/
 //!   `column-gap`, `flex-basis` and the basis part of `flex`, `translate()`/
 //!   `translateX()`/`translateY()` length arguments, border width longhands/
-//!   shorthands (absolute units only), `grid-template-columns`/
-//!   `grid-template-rows` track sizes, `background-position`,
-//!   `background-size`, `background-origin`, `background-clip`, and `font`
-//!   shorthand size/line-height.
+//!   shorthands (absolute units only), `letter-spacing` (signed absolute
+//!   lengths; percentages rejected, including inside `calc()`),
+//!   `grid-template-columns`/`grid-template-rows` track sizes,
+//!   `background-position`, `background-size`, `background-origin`,
+//!   `background-clip`, and `font` shorthand size/line-height.
 //!   `var()` substitutes before value parsing, so cascade variables and
 //!   fallbacks work inside `calc()`. Unsupported functions/units, malformed
 //!   expressions, division by zero, and non-finite/overflowing results emit
@@ -95,6 +111,15 @@
 //!   containing block height is indefinite.
 //! * Percentage \`line-height\` computes to a pixel length against the element's
 //!   font size; unitless \`line-height\` remains an inherited multiplier.
+//! * \`letter-spacing\` percentages (even inside \`calc()\`), unsupported
+//!   units/keywords/functions, and CSS-wide \`inherit\`/\`initial\`/\`unset\` are
+//!   unsupported and fall back with typed diagnostics. Spacing applies to
+//!   every measured Unicode scalar/glyph advance including the final one and
+//!   is included in line width, so counter-kerned or ligature/multi-glyph
+//!   cluster shaping and trailing spacing can differ from browsers; extremely
+//!   negative spacing can collapse advances, and word spacing/tab stops use a
+//!   deterministic half-font-size fallback when the measured space advance is
+//!   non-positive. \`word-spacing\` and \`text-indent\` remain unsupported.
 //! * Each text node is a single box whose fragments span lines; inline element
 //!   boxes are represented by one union box plus per-line fragments.
 //! * Grid \`auto-flow: column\` falls back to row flow with a diagnostic.

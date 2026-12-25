@@ -88,7 +88,10 @@ impl DeterministicTextMeasurer {
 impl TextMeasurer for DeterministicTextMeasurer {
     fn measure(&self, text: &str, style: &TextStyle) -> TextMetrics {
         let characters = text.chars().count();
-        let width = characters as f32 * style.font_size * self.advance_ratio;
+        // Match the native shaper's all-glyph semantics: letter-spacing is
+        // added to every Unicode scalar's advance, including the final scalar
+        // of a line and each space between words.
+        let width = characters as f32 * (style.font_size * self.advance_ratio + style.letter_spacing);
         TextMetrics {
             width,
             height: style.font_size * 1.2,
@@ -3884,6 +3887,7 @@ mod tests {
             font_weight: 400,
             font_style: crate::style::FontStyle::Normal,
             line_height: 24.0,
+            letter_spacing: 0.0,
             color: ninocut_core::Color::BLACK,
             text_align: crate::style::TextAlign::Left,
             text_transform: crate::style::TextTransform::None,

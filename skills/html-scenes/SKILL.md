@@ -85,7 +85,8 @@ ninocut node update html-card --markup-file scene.html --size 640,360 --session-
 Supported subset: HTML parsing; type/class/id/attribute selectors,
 combinators, basic pseudo-classes; cascade, specificity, inheritance,
 `!important`, variables; block/inline/flex/grid/absolute/relative layout; colors,
-backgrounds, typography, text decoration, radius, borders, outline, opacity,
+backgrounds, typography (including inherited `letter-spacing`), text decoration,
+radius, borders, outline, opacity,
 overflow; linear/radial backgrounds, outer/inset box shadows, text shadows, and
 CSS transforms painted around the element center. Text is shaped and rasterized
 natively.
@@ -236,6 +237,38 @@ explicit word-breaking based (no full UAX #14, CJK per-character, or bidi
 rules), final shaping/kerning is an approximation of browser text layout, and
 preserved whitespace at a pre-wrap line end may remain/hang rather than being
 trimmed as in a full browser text engine.
+
+**CSS letter-spacing v1:** inherited `letter-spacing` (initial `normal` =
+`0px`; case-insensitive `normal` also computes to `0px`). Author values are
+signed `px`/`em`/`rem` lengths or `calc()`; `em`/`rem` resolve against
+the declaring element's computed font context and inherit as computed pixels,
+while `vw`/`vh` inside `calc()` resolve against the HTML node viewport.
+Percentages, including inside `calc()`, are invalid (`html_invalid_value`);
+negative and zero values are allowed. Malformed, percentage, unitless non-zero,
+and multiple-token values report `html_invalid_value`; unsupported units
+(`pt`, `ch`, plain `vw`/`vh`, etc.), keywords other than `normal`
+(including CSS-wide `inherit`/`initial`/`unset`, which the cascade does not
+implement), and non-`calc()` functions report `html_unsupported_value`; both
+kinds of failure fall back to the previous declaration or inherited/initial
+value, and supported values never emit `html_unsupported_property`. Spacing
+adds to every shaped glyph advance in native measurement (including spaces,
+tabs, the final glyph of a line, and each glyph of a multi-glyph cluster);
+`DeterministicTextMeasurer` adds it to every Unicode scalar including the
+final scalar. Trailing spacing is included in line width, matching native
+`SceneTextStyle.letter_spacing` shaping; browsers may omit trailing spacing or
+differ in shaping/kerning. It participates in wrapping, white-space modes,
+8-space tab stops (based on the spaced space advance), `text-align`
+(`left`/`center`/`right`; `justify` currently lays out like `left`),
+`overflow-wrap`/`word-break`, inline nesting/inheritance/override, UTF-8
+scalar boundary breaks, flex/grid/inline-block intrinsic sizing, and forced
+states. Materialization maps computed spacing to native
+`SceneTextStyle.letter_spacing` on `html:<id>:text-<line>` nodes; HTML frame
+semantic export emits computed `letter-spacing` on each flattened text line
+and reports approximate `html.letter_spacing` parity when non-zero. Default,
+unset, `normal`, and `0px` rendering is pixel-identical. Extremely negative
+values can collapse or invert advances; word spacing and tab stops use a
+deterministic half-font-size fallback when the measured space advance is
+non-positive. `word-spacing` and `text-indent` remain unsupported.
 
 **CSS borders v1:** `border`, `border-top/right/bottom/left`,
 `border-width/style/color` shorthands and all per-side longhands are
@@ -395,9 +428,10 @@ longhands and shorthand, `top`/`right`/`bottom`/`left`, `font-size`,
 `translate()`/`translateX()`/`translateY()` lengths, border-width
 longhands/shorthands (absolute units), `outline-width`/`outline-offset`
 (absolute lengths; negative offsets allowed, negative widths rejected),
-`text-decoration-thickness`/`text-underline-offset` (resolved against font
-size at cascade; negative offsets allowed, negative thickness rejected),
-`grid-template-columns`/`grid-template-rows` tracks,
+`letter-spacing` (signed absolute lengths; percentages rejected, including
+inside `calc()`), `text-decoration-thickness`/`text-underline-offset`
+(resolved against font size at cascade; negative offsets allowed, negative
+thickness rejected), `grid-template-columns`/`grid-template-rows` tracks,
 `background-position`/`background-size`, and `font` shorthand
 size/line-height. `var()`
 substitution happens before parsing, so cascade variables/fallbacks work inside
