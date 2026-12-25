@@ -887,6 +887,12 @@ fn paint_content(layer: &Layer, canvas: &mut Canvas, opacity: f32) {
     let Some(placement) = Placement::new(bounds, layer.transform, layer.affine) else {
         return;
     };
+    let bounds_aabb = placement.aabb(expand_local_bounds(bounds, COVERAGE_AA_REACH));
+    let Some((start_x, start_y, end_x, end_y)) =
+        coverage_pixel_bounds(bounds_aabb, canvas.region)
+    else {
+        return;
+    };
 
     let image = match &layer.content {
         LayerContent::Image { frame, .. } => Some(LinearImage::from_frame(frame)),
@@ -956,13 +962,6 @@ fn paint_content(layer: &Layer, canvas: &mut Canvas, opacity: f32) {
         LayerContent::PathFill { .. }
         | LayerContent::PathStroke { .. }
         | LayerContent::Group(_) => return,
-    };
-
-    let bounds_aabb = placement.aabb(expand_local_bounds(bounds, COVERAGE_AA_REACH));
-    let Some((start_x, start_y, end_x, end_y)) =
-        coverage_pixel_bounds(bounds_aabb, canvas.region)
-    else {
-        return;
     };
 
     for y in start_y..end_y {
@@ -2222,6 +2221,52 @@ mod tests {
         ));
         let frame = CpuRenderer::render(&list).unwrap();
         assert_eq!(frame.pixel(2, 2), Some([0, 255, 0, 255]));
+    }
+
+    #[test]
+    fn offscreen_and_clipped_images_match_background_only_output() {
+        let background = Color::from_srgba8(10, 20, 30, 255);
+        let expected =
+            CpuRenderer::render(&DisplayList::new(8, 8).with_background(background)).unwrap();
+        let image = Arc::new(
+            Frame::from_rgba8(
+                2,
+                2,
+                vec![
+                    255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 64, 255, 255, 255, 0,
+                ],
+            )
+            .unwrap(),
+        );
+
+        // Entirely outside the target region: placement coverage bounds are empty.
+        let offscreen = DisplayList::new(8, 8)
+            .with_background(background)
+            .with_layer(Layer::image(
+                id("offscreen-image"),
+                Rect::new(12.0, 12.0, 4.0, 4.0),
+                image.clone(),
+            ));
+        assert_eq!(
+            CpuRenderer::render(&offscreen).unwrap().pixels(),
+            expected.pixels()
+        );
+
+        // Inside the target but clipped away by the target-space clip.
+        let clipped = DisplayList::new(8, 8)
+            .with_background(background)
+            .with_layer(
+                Layer::image(
+                    id("clipped-image"),
+                    Rect::new(0.0, 0.0, 4.0, 4.0),
+                    image,
+                )
+                .with_clip(Rect::new(12.0, 12.0, 4.0, 4.0)),
+            );
+        assert_eq!(
+            CpuRenderer::render(&clipped).unwrap().pixels(),
+            expected.pixels()
+        );
     }
 
     #[test]

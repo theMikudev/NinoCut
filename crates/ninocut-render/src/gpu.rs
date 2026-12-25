@@ -847,12 +847,18 @@ impl GpuRenderer {
         });
         let row_bytes = width as usize * 16;
         let padded = align_to(width * 16, 256) as usize;
-        let mut bytes = vec![0u8; padded * height as usize];
-        for row in 0..height as usize {
-            let source = &data[row * width as usize..(row + 1) * width as usize];
-            let destination = &mut bytes[row * padded..row * padded + row_bytes];
-            destination.copy_from_slice(bytemuck::cast_slice(source));
-        }
+        let bytes: Cow<'_, [u8]> = if row_bytes == padded {
+            let raw: &[u8] = bytemuck::cast_slice(data);
+            Cow::Borrowed(raw)
+        } else {
+            let mut bytes = vec![0u8; padded * height as usize];
+            for row in 0..height as usize {
+                let source = &data[row * width as usize..(row + 1) * width as usize];
+                let destination = &mut bytes[row * padded..row * padded + row_bytes];
+                destination.copy_from_slice(bytemuck::cast_slice(source));
+            }
+            Cow::Owned(bytes)
+        };
         self.queue.write_texture(
             wgpu::ImageCopyTexture {
                 texture: &texture,
@@ -2866,6 +2872,43 @@ mod tests {
                 (round_trip - value).abs() <= value.abs() * 0.001 + 1.0e-7,
                 "half round trip failed for {value}: got {round_trip}"
             );
+        }
+    }
+
+    #[test]
+    fn upload_rgba32f_handles_aligned_and_padded_rows() {
+        let Some(renderer) = gpu_renderer_for_test() else {
+            return;
+        };
+        // 16 RGBA32F texels = 256 bytes (aligned); 3 texels = 48 bytes (padded).
+        for width in [16u32, 3u32] {
+            let height = 2u32;
+            let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+            for y in 0..height {
+                for x in 0..width {
+                    let index = y * width + x;
+                    pixels.extend_from_slice(&[
+                        (index * 17 % 256) as u8,
+                        (index * 53 + 40) as u8,
+                        (x * 13 + y * 37) as u8,
+                        255,
+                    ]);
+                }
+            }
+            let frame = Frame::from_rgba8(width, height, pixels).unwrap();
+            let list = DisplayList::new(width, height).with_layer(Layer::image(
+                NodeId::new(if width == 16 {
+                    "upload-aligned"
+                } else {
+                    "upload-padded"
+                })
+                .unwrap(),
+                Rect::new(0.0, 0.0, width as f32, height as f32),
+                std::sync::Arc::new(frame),
+            ));
+            let gpu = renderer.render(&list).unwrap();
+            let cpu = CpuRenderer::render(&list).unwrap();
+            assert_close(&gpu, &cpu, 6);
         }
     }
 
