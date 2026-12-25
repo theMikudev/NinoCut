@@ -1060,7 +1060,7 @@ fn project_context_lists_installed_plugin_metadata_without_payload_or_skill_read
     std::fs::write(
         source.join("marketplace.json"),
         serde_json::to_vec_pretty(&serde_json::json!({
-            "schema": "ninocut.plugin/v2",
+            "schema": "ninocut.plugin/v3",
             "id": "com.example.context",
             "name": "Context Plugin",
             "type": "effect",
