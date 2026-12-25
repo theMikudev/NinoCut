@@ -31,7 +31,11 @@ session owns a project folder.
      keeps the folder's one project identity so it can be reopened.
 
 2. **State lives inside the project folder**
-   - Durable session and project state lives under `<folder>/.ninocut/`:
+   - Durable session and project state lives under `<folder>/.ninocut/`;
+     every metadata/snapshot directory and file component is checked with
+     `symlink_metadata` (including Windows reparse points) and existing
+     symlinks, junctions, or non-regular metadata files are rejected with typed
+     `invalid_state` before reading or writing outside the folder.
      - `state.json`: schema, last/current session id, label, open project
        (relative path), folder project file (relative path), timestamps, save
        sequence, and project content hash.
@@ -54,9 +58,12 @@ session owns a project folder.
 
 3. **Per-session watcher process**
    - `session start` spawns the same `ninocut` executable in hidden mode
-     `__session-watch --folder DIR --session-id ID --token HEX` using the
-     existing detached process launcher (no administrator privileges, no new
-     runtime, no network). The watcher binds loopback `127.0.0.1:0` only and
+     `__session-watch --folder DIR --session-id ID` using the existing detached
+     process launcher (no administrator privileges, no new runtime, no network).
+     The watcher token is passed only through the `NINOCUT_WATCHER_TOKEN`
+     environment variable; `--token` arguments are rejected without echoing
+     values. The watcher binds loopback `127.0.0.1:0` only, verifies lock
+     ownership before publishing/removing its endpoint (and while running), and
      writes `.ninocut/watcher.json` with pid, port, and token.
    - The watcher owns dirty session state. Every ~3 seconds while dirty, on
      explicit flush, and on shutdown it validates the project document, writes
@@ -67,14 +74,24 @@ session owns a project folder.
      Project pointer/label changes use `sync` + `flush` so they are durable
      before the command returns. If the watcher is dead, the CLI detects it and
      performs the same atomic durable save directly (recovery path), marking the
-     session status `watcher_dead` for `session show/list`.
+     session status `watcher_dead` for `session show/list`. A failed endpoint
+     ping alone is never treated as dead: a recorded live watcher PID keeps the
+     session `active` and blocks takeover until the watcher can be verified and
+     stopped.
+   - The watcher request reader is bounded: loopback connections accept at most
+     32 requests per tick, reject requests larger than 1 MiB or that do not
+     finish within a 1 s total deadline, and verify the token (constant-time,
+     minimal token probe) before full request parsing/dispatch.
    - `session stop` requires the session id, sends `shutdown`, waits until the
      watcher reports a successful final save, removes its endpoint, and exits.
      If the watcher is already dead, the CLI performs the recovery save from the
-     last completed project document before removing the lock/index. A failed
-     final save leaves the session and record intact. Windows forced process
-     termination cannot run cleanup code, so durability always relies on atomic
-     writes already on disk and liveness detection on the next command/start.
+     last completed project document before removing the lock/index. Recorded
+     watcher PIDs are verified as this session's watcher command before any
+     forced termination; a PID that cannot be verified or stopped leaves the
+     session, lock, and index intact for retry. A failed final save leaves the
+     session and record intact. Windows forced process termination cannot run
+     cleanup code, so durability always relies on atomic writes already on disk
+     and liveness detection on the next command/start.
 
 4. **Strict active session IDs and removal of legacy fallback**
    - The v1 `session.json` implicit single-project store and all

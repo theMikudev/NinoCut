@@ -94,7 +94,8 @@ verified by SHA-256 before execution.
   byte-identical software fallback). AV1/VP9/audio hardware operations are
   not wired; availability is never faked (`available:false` on hosted CI).
 - The daemon and per-session watcher bind loopback only and require a random
-  per-process token.
+  per-process token; both child tokens are handed over through environment
+  variables instead of process arguments.
 - Uninstall deletes only manifest-listed paths.
 - Sessions require an active ID, enforce one live session/project per folder
   with an exclusive lock, keep durable state/snapshots under `<folder>/.ninocut`,
@@ -181,16 +182,18 @@ Residual risks:
   (or direct recovery save if the watcher is dead). Containment remains
   check-then-use against a symlink swap during a command; the documented model
   is one writer per session in a single-user installation. The watcher token is
-  passed as a hidden child-process argument and written to the folder-scoped
-  endpoint file, similar to the daemon token.
+  passed through the `NINOCUT_WATCHER_TOKEN` environment variable (not process
+  arguments), written to the folder-scoped endpoint file, and guarded by
+  ownership-checked endpoint publish/remove and verified stop paths.
 - The daemon startup token is passed to the hidden child process through the
   `NINOCUT_DAEMON_TOKEN` environment variable (not process arguments) and is
   written atomically to the user-scoped endpoint file (0600, with newly created
   Unix parent directories 0700; Windows relies on user-profile ACLs). Same-user
   processes can still inspect environment blocks/endpoint files; accepted for
-  the documented single-user loopback model. The per-session watcher token is
-  still passed as a hidden child-process argument and written to the
-  folder-scoped endpoint file, similar to the previous daemon behavior.
+  the documented single-user loopback model. The per-session watcher token uses
+  the same environment-variable handoff (`NINOCUT_WATCHER_TOKEN`) and
+  folder-scoped endpoint file; its request reader is bounded (1 MiB, 1 s total
+  deadline) with constant-time early token authentication.
 - The `install --github` installer is executed without a code signature.
   The SHA-256 check catches corruption and tampering in transit, but a
   compromised GitHub release account or token could publish a matching

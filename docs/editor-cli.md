@@ -95,7 +95,9 @@ ninocut project create "Demo" --session-id <ID> --json
   the session (conflicts with `--limit-ram`).
 - Only one live session and one project are allowed per canonical folder;
   state and snapshots live under `<folder>/.ninocut/`. A new session in the
-  same folder resumes the last saved state.
+  same folder resumes the last saved state. Existing symlink/junction/reparse
+  components or non-regular metadata files under `.ninocut/` (including
+  snapshots) reject reads and writes with typed `invalid_state`.
 - Asset import source files, `--markup-file`, `--metadata-file`,
   `--commands-file`, and output files (`project export-html --output`, render
   outputs, audio synth outputs, inspect reports/sheets/evidence) must stay
@@ -109,9 +111,14 @@ ninocut project create "Demo" --session-id <ID> --json
   rollback/notification failures are reported in the typed error. Asset copies
   use a temporary file + rename.
 - A hidden per-session watcher autosaves dirty folder state about every 3
-  seconds and on explicit flush/shutdown. `session show/list` report
-  `status: "watcher_dead"` if the watcher was killed. Run `session stop --id
-  <ID>` (or `--session-id <ID>`) to flush and end the session.
+  seconds and on explicit flush/shutdown; its token is passed through
+  `NINOCUT_WATCHER_TOKEN`, not process arguments. `session show/list` report
+  `status: "watcher_dead"` only when the watcher ping fails and its recorded
+  PID is no longer alive; a live recorded PID keeps the session `active` and
+  blocks takeover. Run `session stop --id <ID>` (or `--session-id <ID>`) to
+  flush and end the session; stop verifies recorded watcher PIDs before forced
+  termination and keeps the lock/index when it cannot verify or stop a live
+  process.
 - Stale/unreadable session-index entries are skipped during scans. Human
   `session list` prints `warning: skipping unavailable session ...` to stderr
   for each one; `--json` mode (`session list --json`, `render start --json`,

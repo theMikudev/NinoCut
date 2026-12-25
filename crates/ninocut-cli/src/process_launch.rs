@@ -14,6 +14,15 @@ pub fn spawn_detached_with_env(
     arguments: &[String],
     environment: &[(&str, &str)],
 ) -> io::Result<()> {
+    spawn_detached_with_env_pid(executable, arguments, environment).map(|_| ())
+}
+
+#[cfg(windows)]
+pub fn spawn_detached_with_env_pid(
+    executable: &Path,
+    arguments: &[String],
+    environment: &[(&str, &str)],
+) -> io::Result<u32> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
@@ -86,7 +95,7 @@ pub fn spawn_detached_with_env(
         CloseHandle(process.hProcess);
         CloseHandle(process.hThread);
     }
-    Ok(())
+    Ok(process.dwProcessId)
 }
 
 #[cfg(windows)]
@@ -166,6 +175,15 @@ pub fn spawn_detached_with_env(
     arguments: &[String],
     environment: &[(&str, &str)],
 ) -> io::Result<()> {
+    spawn_detached_with_env_pid(executable, arguments, environment).map(|_| ())
+}
+
+#[cfg(not(windows))]
+pub fn spawn_detached_with_env_pid(
+    executable: &Path,
+    arguments: &[String],
+    environment: &[(&str, &str)],
+) -> io::Result<u32> {
     use std::process::{Command, Stdio};
 
     let mut command = Command::new(executable);
@@ -177,5 +195,5 @@ pub fn spawn_detached_with_env(
     for (key, value) in environment {
         command.env(key, value);
     }
-    command.spawn().map(|_| ())
+    command.spawn().map(|child| child.id())
 }

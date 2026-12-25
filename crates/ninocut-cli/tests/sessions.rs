@@ -1,6 +1,8 @@
 //! Integration tests for folder-owned sessions, strict session IDs, and the
 //! per-session watcher (ADR 0016).
 
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::thread;
@@ -117,12 +119,57 @@ fn wait_until(mut condition: impl FnMut() -> bool, timeout: Duration, label: &st
 
 #[cfg(windows)]
 fn try_symlink_dir(target: &Path, link: &Path) -> bool {
-    std::os::windows::fs::symlink_dir(target, link).is_ok()
+    if std::os::windows::fs::symlink_dir(target, link).is_ok() {
+        return true;
+    }
+    Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .is_ok_and(|output| output.status.success())
+        && std::fs::symlink_metadata(link).is_ok()
 }
 
 #[cfg(unix)]
 fn try_symlink_dir(target: &Path, link: &Path) -> bool {
     std::os::unix::fs::symlink(target, link).is_ok()
+}
+
+#[cfg(windows)]
+fn try_symlink_file(target: &Path, link: &Path) -> bool {
+    if std::os::windows::fs::symlink_file(target, link).is_ok() {
+        return true;
+    }
+    Command::new("cmd")
+        .args(["/C", "mklink"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .is_ok_and(|output| output.status.success())
+        && std::fs::symlink_metadata(link).is_ok()
+}
+
+#[cfg(unix)]
+fn try_symlink_file(target: &Path, link: &Path) -> bool {
+    std::os::unix::fs::symlink(target, link).is_ok()
+}
+
+#[cfg(windows)]
+fn remove_dir_link(link: &Path) {
+    let _ = std::fs::remove_dir(link);
+}
+
+#[cfg(unix)]
+fn remove_dir_link(link: &Path) {
+    let _ = std::fs::remove_file(link);
+}
+
+fn closed_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
+    let port = listener.local_addr().expect("local address").port();
+    drop(listener);
+    port
 }
 
 #[cfg(windows)]
@@ -144,7 +191,14 @@ fn kill_process(pid: u32) -> bool {
 fn process_alive(pid: u32) -> bool {
     let mut system = sysinfo::System::new();
     system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-    system.process(sysinfo::Pid::from_u32(pid)).is_some()
+    system
+        .process(sysinfo::Pid::from_u32(pid))
+        .is_some_and(|process| {
+            !matches!(
+                process.status(),
+                sysinfo::ProcessStatus::Zombie | sysinfo::ProcessStatus::Dead
+            )
+        })
 }
 
 #[test]
@@ -1045,4 +1099,290 @@ fn project_close_keeps_the_session_and_allows_reopen() {
     ]);
     assert_eq!(error_code(&second), "invalid_state");
     stop(&store, "close-1");
+}
+
+#[test]
+fn session_metadata_links_are_rejected_without_writing_outside() {
+    let store = Store::new("metadata-links");
+
+    let folder = store.root.join("linked-meta");
+    let outside = store.root.join("outside-meta");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let meta_link = folder.join(".ninocut");
+    if try_symlink_dir(&outside, &meta_link) {
+        let value = start(&store, &folder, &["--id", "meta-1"]);
+        assert_eq!(error_code(&value), "invalid_state", "value: {value}");
+        let message = value["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("symlink"),
+            "metadata link rejection must name symlinks: {message}"
+        );
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+        assert!(!store.sessions.join("meta-1.json").exists());
+        remove_dir_link(&meta_link);
+    }
+
+    let snap_folder = store.root.join("snapshot-link");
+    std::fs::create_dir_all(&snap_folder).unwrap();
+    ok(&start(&store, &snap_folder, &["--id", "snap-1"])).clone();
+    ok(&store.run(&[
+        "project",
+        "create",
+        "Snapshot Link",
+        "--session-id",
+        "snap-1",
+        "--json",
+    ]))
+    .clone();
+    stop(&store, "snap-1");
+    let snapshots = snap_folder.join(".ninocut").join("snapshots");
+    let snap_outside = store.root.join("outside-snapshots");
+    std::fs::create_dir_all(&snap_outside).unwrap();
+    std::fs::write(snap_outside.join("marker.txt"), b"outside-marker").unwrap();
+    std::fs::remove_dir_all(&snapshots).unwrap();
+    if try_symlink_dir(&snap_outside, &snapshots) {
+        let resumed = start(&store, &snap_folder, &["--id", "snap-2"]);
+        assert_eq!(error_code(&resumed), "invalid_state", "value: {resumed}");
+        let message = resumed["error"]["message"].as_str().unwrap();
+        assert!(message.contains("symlink"), "message: {message}");
+        assert_eq!(
+            std::fs::read_to_string(snap_outside.join("marker.txt")).unwrap(),
+            "outside-marker"
+        );
+        assert!(!snap_outside.join("project.json").exists());
+        assert!(!snap_outside.join("state.json").exists());
+        assert!(!snap_folder.join(".ninocut").join("active.json").exists());
+        assert!(!store.sessions.join("snap-2.json").exists());
+        remove_dir_link(&snapshots);
+    }
+
+    let file_folder = store.root.join("watcher-link");
+    std::fs::create_dir_all(file_folder.join(".ninocut")).unwrap();
+    let sentinel = store.root.join("watcher-sentinel.json");
+    std::fs::write(&sentinel, b"sentinel-unchanged").unwrap();
+    let watcher_link = file_folder.join(".ninocut").join("watcher.json");
+    if try_symlink_file(&sentinel, &watcher_link) {
+        let value = start(&store, &file_folder, &["--id", "watch-link-1"]);
+        assert_eq!(error_code(&value), "invalid_state", "value: {value}");
+        assert_eq!(
+            std::fs::read_to_string(&sentinel).unwrap(),
+            "sentinel-unchanged"
+        );
+        assert!(!file_folder.join(".ninocut").join("active.json").exists());
+        assert!(!store.sessions.join("watch-link-1.json").exists());
+        let _ = std::fs::remove_file(&watcher_link);
+    }
+}
+
+#[test]
+fn live_unverified_pid_blocks_takeover_and_is_never_killed() {
+    let store = Store::new("live-pid");
+    let folder = store.root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    ok(&start(&store, &folder, &["--id", "owned-1", "--label", "owned"])).clone();
+    let shown = ok(&store.run(&["session", "show", "--id", "owned-1", "--json"])).clone();
+    let watcher_pid = shown["watcher_pid"].as_u64().unwrap() as u32;
+    assert!(kill_process(watcher_pid), "could not kill watcher pid {watcher_pid}");
+    wait_until(
+        || !process_alive(watcher_pid),
+        Duration::from_secs(5),
+        "killed watcher exit",
+    );
+
+    let holder = std::process::id();
+    let lock_path = folder.join(".ninocut").join("active.json");
+    let mut lock: Value =
+        serde_json::from_str(&std::fs::read_to_string(&lock_path).unwrap()).unwrap();
+    lock["watcher_pid"] = serde_json::json!(holder);
+    std::fs::write(&lock_path, serde_json::to_vec_pretty(&lock).unwrap()).unwrap();
+    let endpoint_path = folder.join(".ninocut").join("watcher.json");
+    let mut endpoint: Value =
+        serde_json::from_str(&std::fs::read_to_string(&endpoint_path).unwrap()).unwrap();
+    endpoint["pid"] = serde_json::json!(holder);
+    endpoint["port"] = serde_json::json!(closed_port());
+    std::fs::write(&endpoint_path, serde_json::to_vec_pretty(&endpoint).unwrap()).unwrap();
+
+    // Ping fails (port closed) but the recorded PID is alive: never dead.
+    let shown = ok(&store.run(&["session", "show", "--id", "owned-1", "--json"])).clone();
+    assert_eq!(shown["status"], "active");
+    assert_eq!(shown["watcher_pid"].as_u64().unwrap() as u32, holder);
+
+    let takeover = start(&store, &folder, &["--id", "takeover-1"]);
+    assert_eq!(error_code(&takeover), "invalid_state", "value: {takeover}");
+    assert!(takeover["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("owned-1"));
+    assert!(lock_path.is_file());
+    assert!(endpoint_path.is_file());
+    assert!(!store.sessions.join("takeover-1.json").exists());
+
+    // Stop refuses to terminate a PID that is not this session's watcher and
+    // keeps the lock/index so the stop can be retried safely.
+    let refused = store.run(&["session", "stop", "--id", "owned-1", "--json"]);
+    assert_eq!(error_code(&refused), "invalid_state", "value: {refused}");
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("could not be verified"),
+        "stop refusal must explain verification: {message}"
+    );
+    assert!(process_alive(holder));
+    assert!(lock_path.is_file());
+    assert!(endpoint_path.is_file());
+    assert!(store.sessions.join("owned-1.json").is_file());
+}
+
+#[test]
+fn watcher_rejects_unauthenticated_requests_before_dispatch() {
+    let store = Store::new("watcher-auth");
+    let folder = store.root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    ok(&start(&store, &folder, &["--id", "auth-1", "--label", "before"])).clone();
+    let endpoint: Value = serde_json::from_str(
+        &std::fs::read_to_string(folder.join(".ninocut").join("watcher.json")).unwrap(),
+    )
+    .unwrap();
+    let port = endpoint["port"].as_u64().unwrap() as u16;
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect watcher");
+    let request =
+        serde_json::json!({"token": "wrong-token", "command": "sync", "label": "hijacked"})
+            .to_string();
+    stream.write_all(request.as_bytes()).unwrap();
+    stream.write_all(b"\n").unwrap();
+    stream.flush().unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("read watcher response");
+    let response: Value = serde_json::from_str(line.trim()).expect("watcher response JSON");
+    assert_eq!(response["ok"], false);
+    assert_eq!(response["error"], "unauthorized watcher request");
+    let shown = ok(&store.run(&["session", "show", "--id", "auth-1", "--json"])).clone();
+    assert_eq!(shown["status"], "active");
+    assert_eq!(shown["label"], "before");
+    stop(&store, "auth-1");
+}
+
+#[test]
+fn watcher_token_uses_the_environment_and_not_process_arguments() {
+    let store = Store::new("watcher-token");
+    let folder = store.root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    ok(&start(&store, &folder, &["--id", "token-1"])).clone();
+    let endpoint: Value = serde_json::from_str(
+        &std::fs::read_to_string(folder.join(".ninocut").join("watcher.json")).unwrap(),
+    )
+    .unwrap();
+    let token = endpoint["token"].as_str().unwrap().to_string();
+    assert!(!token.is_empty());
+    let pid = endpoint["pid"].as_u64().unwrap() as u32;
+
+    let mut system = sysinfo::System::new();
+    let target = sysinfo::Pid::from_u32(pid);
+    system.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::Some(&[target]),
+        true,
+        sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always),
+    );
+    let process = system
+        .process(target)
+        .expect("watcher process is visible");
+    let args: Vec<String> = process
+        .cmd()
+        .iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        args.iter().any(|argument| argument == "__session-watch"),
+        "watcher argv missing hidden mode: {args:?}"
+    );
+    assert!(
+        args.windows(2)
+            .any(|pair| pair[0] == "--session-id" && pair[1] == "token-1"),
+        "watcher argv missing session id: {args:?}"
+    );
+    assert!(
+        args.iter().all(|argument| argument != "--token"),
+        "watcher argv must not contain --token: {args:?}"
+    );
+    assert!(
+        args.iter().all(|argument| !argument.contains(&token)),
+        "watcher token leaked into process arguments: {args:?}"
+    );
+    #[cfg(target_os = "linux")]
+    {
+        let environ =
+            std::fs::read(format!("/proc/{pid}/environ")).expect("read watcher environment");
+        let needle = format!("NINOCUT_WATCHER_TOKEN={token}");
+        assert!(
+            environ
+                .windows(needle.len())
+                .any(|window| window == needle.as_bytes()),
+            "watcher environment must carry NINOCUT_WATCHER_TOKEN"
+        );
+    }
+
+    let secret = "argv-token-must-not-be-echoed";
+    let rejected = store
+        .command()
+        .args([
+            "__session-watch",
+            "--folder",
+            folder.to_str().unwrap(),
+            "--session-id",
+            "x",
+            "--token",
+            secret,
+        ])
+        .env_remove("NINOCUT_WATCHER_TOKEN")
+        .output()
+        .expect("run watcher with argv token");
+    assert!(!rejected.status.success());
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        stderr.contains("--token is not accepted"),
+        "argv token must be rejected: {stderr}"
+    );
+    assert!(!stderr.contains(secret), "stderr echoed the token: {stderr}");
+
+    let rejected_inline = store
+        .command()
+        .args([
+            "__session-watch",
+            "--folder",
+            folder.to_str().unwrap(),
+            "--session-id",
+            "x",
+            "--token=another-secret",
+        ])
+        .env_remove("NINOCUT_WATCHER_TOKEN")
+        .output()
+        .expect("run watcher with inline argv token");
+    assert!(!rejected_inline.status.success());
+    let stderr = String::from_utf8_lossy(&rejected_inline.stderr);
+    assert!(
+        stderr.contains("--token is not accepted"),
+        "inline argv token must be rejected: {stderr}"
+    );
+    assert!(!stderr.contains("another-secret"), "stderr echoed the token: {stderr}");
+
+    let missing = store
+        .command()
+        .args([
+            "__session-watch",
+            "--folder",
+            folder.to_str().unwrap(),
+            "--session-id",
+            "x",
+        ])
+        .env_remove("NINOCUT_WATCHER_TOKEN")
+        .output()
+        .expect("run watcher without token");
+    assert!(!missing.status.success());
+    let stderr = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        stderr.contains("NINOCUT_WATCHER_TOKEN is required"),
+        "missing environment token must fail typed: {stderr}"
+    );
+    stop(&store, "token-1");
 }
