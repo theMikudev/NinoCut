@@ -2798,7 +2798,7 @@ mod tests {
 
     use ninocut_core::{BlendMode, Color, NodeId, Rect};
 
-    use super::{box_radius_gpu, f16_bits_to_f32, f32_to_f16_bits, ShaderUniform};
+    use super::{align_to, box_radius_gpu, f16_bits_to_f32, f32_to_f16_bits, ShaderUniform};
     use crate::display::{DisplayList, Layer, LayerEffect, LayerPluginEffect};
     use crate::{
         GpuRenderer, PluginEffectContext, PluginEffectHost, RenderError, RenderResult,
