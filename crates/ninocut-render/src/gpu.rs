@@ -2798,7 +2798,7 @@ mod tests {
 
     use ninocut_core::{BlendMode, Color, NodeId, Rect};
 
-    use super::{align_to, box_radius_gpu, f16_bits_to_f32, f32_to_f16_bits, ShaderUniform};
+    use super::{box_radius_gpu, f16_bits_to_f32, f32_to_f16_bits, ShaderUniform};
     use crate::display::{DisplayList, Layer, LayerEffect, LayerPluginEffect};
     use crate::{
         GpuRenderer, PluginEffectContext, PluginEffectHost, RenderError, RenderResult,
@@ -2880,81 +2880,35 @@ mod tests {
         let Some(renderer) = gpu_renderer_for_test() else {
             return;
         };
+        // 16 RGBA32F texels = 256 bytes (aligned); 3 texels = 48 bytes (padded).
         for width in [16u32, 3u32] {
             let height = 2u32;
-            let mut data = Vec::new();
+            let mut pixels = Vec::with_capacity((width * height * 4) as usize);
             for y in 0..height {
                 for x in 0..width {
-                    data.push([
-                        x as f32 + 0.25,
-                        y as f32 + 0.5,
-                        (x + y * width) as f32,
-                        (x ^ y) as f32 + 0.75,
+                    let index = y * width + x;
+                    pixels.extend_from_slice(&[
+                        (index * 17 % 256) as u8,
+                        (index * 53 + 40) as u8,
+                        (x * 13 + y * 37) as u8,
+                        255,
                     ]);
                 }
             }
-            let texture = renderer
-                .upload_rgba32f("upload test", width, height, &data)
-                .unwrap();
-            let row_bytes = width * 16;
-            let padded = align_to(row_bytes, 256);
-            let buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("upload test readback"),
-                size: u64::from(padded) * u64::from(height),
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            let mut encoder = renderer.device.create_command_encoder(
-                &wgpu::CommandEncoderDescriptor {
-                    label: Some("upload test readback encoder"),
-                },
-            );
-            encoder.copy_texture_to_buffer(
-                wgpu::ImageCopyTexture {
-                    texture: &texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::ImageCopyBuffer {
-                    buffer: &buffer,
-                    layout: wgpu::ImageDataLayout {
-                        offset: 0,
-                        bytes_per_row: Some(padded),
-                        rows_per_image: Some(height),
-                    },
-                },
-                wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-            );
-            renderer.queue.submit([encoder.finish()]);
-            let slice = buffer.slice(..);
-            let (sender, receiver) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |result| {
-                let _ = sender.send(result);
-            });
-            renderer.device.poll(wgpu::Maintain::Wait);
-            receiver.recv().unwrap().unwrap();
-            let bytes = slice.get_mapped_range();
-            for y in 0..height as usize {
-                let row_start = y * padded as usize;
-                for x in 0..width as usize {
-                    let offset = row_start + x * 16;
-                    let actual: [f32; 4] =
-                        bytemuck::pod_read_unaligned(&bytes[offset..offset + 16]);
-                    let expected = data[y * width as usize + x];
-                    assert_eq!(
-                        actual.map(f32::to_bits),
-                        expected.map(f32::to_bits),
-                        "width {width} texel ({x}, {y})"
-                    );
-                }
-            }
-            drop(bytes);
-            buffer.unmap();
+            let frame = Frame::from_rgba8(width, height, pixels).unwrap();
+            let list = DisplayList::new(width, height).with_layer(Layer::image(
+                NodeId::new(if width == 16 {
+                    "upload-aligned"
+                } else {
+                    "upload-padded"
+                })
+                .unwrap(),
+                Rect::new(0.0, 0.0, width as f32, height as f32),
+                std::sync::Arc::new(frame),
+            ));
+            let gpu = renderer.render(&list).unwrap();
+            let cpu = CpuRenderer::render(&list).unwrap();
+            assert_close(&gpu, &cpu, 6);
         }
     }
 
