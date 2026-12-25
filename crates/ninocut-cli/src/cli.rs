@@ -1058,7 +1058,7 @@ pub enum CodecCommand {
         #[arg(long, value_name = "KBPS")]
         bitrate: Option<u32>,
 
-        /// Codec for Ogg targets: opus (default), vorbis, or flac; or for MP4 audio targets: --codec flac or --codec alac with .m4a or .mp4 output (plain .m4a remains HE-AAC v1).
+        /// Codec for Ogg targets: opus (default), vorbis, or flac; or for MP4 audio targets: --codec flac (FLAC-in-MP4) or --codec alac (ALAC-in-MP4) with .m4a or .mp4 output (plain .m4a remains HE-AAC v1).
         #[arg(
             long,
             value_name = "CODEC",

@@ -68,7 +68,8 @@ pub struct AlacConfig {
     pub kb: u8,
     /// Channel count (1 or 2).
     pub channels: u8,
-    /// Maximum zero-run length field (preserved, unconstrained 16-bit value).
+    /// Maximum zero-run length field, or 0 when absent; nonzero values must
+    /// not exceed `frame_length`.
     pub max_run: u16,
     /// Maximum coded frame size in bytes, or 0 when unknown.
     pub max_frame_bytes: u32,

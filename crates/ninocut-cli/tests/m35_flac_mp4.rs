@@ -498,7 +498,7 @@ fn codec_flac_mp4_convert_probe_decode_and_capabilities() {
     let convert_command = find("codec.convert");
     assert_eq!(
         flag(convert_command, "codec")["possible_values"],
-        json!(["opus", "vorbis", "flac"])
+        json!(["opus", "vorbis", "flac", "alac"])
     );
     assert!(
         flag(convert_command, "codec")["help"]
