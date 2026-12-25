@@ -514,7 +514,8 @@ fn emf_append_dib(record: &mut Vec<u8>, dib: &Dib) -> (u32, u32, u32, u32) {
     while record.len() % 4 != 0 {
         record.push(0);
     }
-    put_u32_at(record, 4, record.len() as u32);
+    let record_len = record.len() as u32;
+    put_u32_at(record, 4, record_len);
     (bmi_offset, cb_bmi, bits_offset, cb_bits)
 }
 
@@ -1213,7 +1214,7 @@ fn wmf_encode_decode_roundtrip_determinism_probe_and_limits() {
                 );
             }
         }
-        let eof = record + stretch_bytes;
+        let eof = record + stretch_bytes as usize;
         assert_eq!(get_u32_at(&first, eof), 3);
         assert_eq!(get_u16_at(&first, eof + 4), 0);
 
@@ -1381,7 +1382,8 @@ fn emf_header_variants_probe_and_header_validation() {
     put_u32_at(&mut file, 44, 0x0002_0000);
     expect_decode(decode_emf(&file), "unsupported emf header version");
     let mut file = emf_decorated_file(108, (0, 0, 1, 1), (0, 0, 1, 1), None, None, &[red.clone()]);
-    put_u32_at(&mut file, 48, (file.len() + 4) as u32);
+    let wrong_len = (file.len() + 4) as u32;
+    put_u32_at(&mut file, 48, wrong_len);
     expect_decode(decode_emf(&file), "header nbytes");
     let mut file = emf_decorated_file(108, (0, 0, 1, 1), (0, 0, 1, 1), None, None, &[red.clone()]);
     put_u16_at(&mut file, 58, 1);
