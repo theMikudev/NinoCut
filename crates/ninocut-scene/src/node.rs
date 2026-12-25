@@ -989,10 +989,18 @@ fn approximate_text_size(content: &str, style: &TextStyle) -> Vec2 {
         .map(|line| line.chars().count())
         .max()
         .unwrap_or(0) as f32;
-    Vec2::new(
-        style.font_size * 0.6 * longest,
-        style.font_size * style.line_height * lines,
-    )
+    // Match native shaping: letter spacing advances every glyph, including the
+    // final glyph of each line (not just the gaps between glyphs). The estimate
+    // uses the longest line's Unicode scalar count as its glyph count; scene
+    // text has no max_lines field, so all lines participate in the width. Keep
+    // the legacy zero-spacing arithmetic byte-identical and clamp extreme
+    // negative spacing at zero width like the shaper's line-width floor.
+    let width = if style.letter_spacing == 0.0 {
+        style.font_size * 0.6 * longest
+    } else {
+        (style.font_size * 0.6 * longest + style.letter_spacing * longest).max(0.0)
+    };
+    Vec2::new(width, style.font_size * style.line_height * lines)
 }
 
 fn time_greater(left: Time, right: Time) -> bool {
@@ -1543,6 +1551,75 @@ mod tests {
         );
         assert_eq!(node.local_bounds().width, 200.0);
         assert_eq!(node.local_bounds().height, 40.0);
+    }
+
+    #[test]
+    fn approximate_text_size_includes_letter_spacing_per_glyph() {
+        let mut style = TextStyle::default();
+        let base_width = 16.0f32 * 0.6 * 5.0;
+
+        let zero = super::approximate_text_size("hello", &style);
+        assert_eq!(zero.x.to_bits(), base_width.to_bits());
+        assert_eq!(zero.y, 16.0 * 1.2);
+
+        // Spacing advances every glyph including the final glyph of the line.
+        style.letter_spacing = 4.0;
+        let positive = super::approximate_text_size("hello", &style);
+        assert_eq!(positive.x, base_width + 4.0 * 5.0);
+        assert_eq!(positive.y, zero.y);
+
+        style.letter_spacing = -2.0;
+        let negative = super::approximate_text_size("hello", &style);
+        assert_eq!(negative.x, base_width - 2.0 * 5.0);
+        assert_eq!(negative.y, zero.y);
+
+        // Extreme negative spacing clamps at zero instead of inverting width.
+        style.letter_spacing = -100.0;
+        assert_eq!(super::approximate_text_size("hello", &style).x, 0.0);
+
+        let node = Node::new(
+            NodeId::new("spaced").unwrap(),
+            NodeKind::Text {
+                content: "hello".to_owned(),
+                style: TextStyle {
+                    letter_spacing: 4.0,
+                    ..TextStyle::default()
+                },
+                box_size: Some(TextBoxSize::Auto),
+            },
+        );
+        assert_eq!(node.local_bounds().width, base_width + 4.0 * 5.0);
+    }
+
+    #[test]
+    fn approximate_text_size_multiline_letter_spacing_uses_widest_line() {
+        let base_width = 16.0f32 * 0.6 * 5.0;
+        let mut style = TextStyle {
+            letter_spacing: 4.0,
+            ..TextStyle::default()
+        };
+        let positive = super::approximate_text_size("hello\nhi", &style);
+        assert_eq!(positive.x, base_width + 4.0 * 5.0);
+        assert_eq!(positive.y, 16.0 * 1.2 * 2.0);
+
+        style.letter_spacing = -2.0;
+        let negative = super::approximate_text_size("hello\nhi", &style);
+        assert_eq!(negative.x, base_width - 2.0 * 5.0);
+        assert_eq!(negative.y, positive.y);
+
+        style.letter_spacing = -100.0;
+        assert_eq!(super::approximate_text_size("hello\nhi", &style).x, 0.0);
+    }
+
+    #[test]
+    fn approximate_text_size_empty_text_has_zero_width_with_letter_spacing() {
+        let style = TextStyle {
+            letter_spacing: 8.0,
+            ..TextStyle::default()
+        };
+        let empty = super::approximate_text_size("", &style);
+        assert_eq!(empty.x.to_bits(), 0.0f32.to_bits());
+        assert_eq!(empty.y, 16.0 * 1.2);
     }
 
     #[test]
