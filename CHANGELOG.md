@@ -9,6 +9,22 @@ may contain breaking changes.
 
 ### Added
 
+- **CSS text-decoration v1 (M40, branch CI 51729916307):** HTML/CSS now
+  supports non-inherited `text-decoration-line`/`-color`/`-style`/`-thickness`
+  and `text-underline-offset` plus the `text-decoration` shorthand with reset
+  rules, `currentColor`, and typed diagnostics/fallback. Decorations propagate
+  visually to in-flow inline/block descendants (stopping at out-of-flow,
+  inline-block, flex and grid), paint per laid-out text line
+  underline/overline/line-through from metrics/offset/thickness across
+  combinations, wrapping and forced states without changing layout/bounds;
+  default rendering stays pixel-identical. Semantic export emits CSS with
+  approximate parity; materialization uses native fill rects with CPU/GPU
+  parity; bounded to 16 active decorations per text run with layout fallback.
+  Limits: solid style only (dashed/dotted/double/wavy and from-font/blink
+  unsupported typed), semantic export flattens propagated decorations to the
+  innermost style, and materialized decorations omit warning-only patterns.
+  Docs/skills/tests updated.
+
 - **CSS outline v1 (M40, branch CI 51715159153):** HTML/CSS now supports
   non-inherited outline-color/style/width/offset and outline shorthand
   (resets color/style/width, preserves offset), solid/dashed/dotted/none/hidden

@@ -2374,6 +2374,24 @@ diagnostics. space keeps image size, floor(area/image) tiles pinned to origin-
   uniform top-left circle approximation, dashed/dotted rounded doesn't follow
   corner curve (clipped to rounded outer rect). Tests/docs/skills/warnings
   tables updated.
+- **CSS text-decoration v1 (implemented, branch CI 51729916307):**
+  non-inherited text-decoration-line/color/style/thickness and
+  text-underline-offset longhands + text-decoration shorthand (any valid
+  order, resets omitted longhands, currentColor resolved, typed invalid/
+  unsupported diagnostics with fallback). Visual propagation reaches in-flow
+  block/inline descendants and stops at out-of-flow, inline-block, flex and
+  grid boundaries (computed value stays non-inherited). Per laid-out text line
+  underline/overline/line-through using font metrics, underline offset and
+  thickness; combined decorations, wrapped/multiline text, per-line text
+  extents and forced states supported; layout/bounds unchanged and default
+  no-decoration rendering pixel-identical. At most 16 active decorations per
+  text run (html_layout_fallback). Semantic export emits CSS properties with
+  approximate html.text_decoration parity; materialization uses native fill
+  rects with CPU/GPU parity. Limits: only solid style (dashed/dotted/double/
+  wavy and from-font/blink typed unsupported with fallback); semantic export
+  flattens multiple propagated decorations to innermost style/color/thickness/
+  offset; materialized decorations are simple rects without unsupported-value
+  warnings. Tests/docs/skills updated.
 
 ### Cross-milestone audit hardening (implemented 2026-12-24)
 
