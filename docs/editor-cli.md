@@ -784,6 +784,50 @@ pivot:
   zero-radius dashed/dotted outlines become `outline-<n>` fill rects;
   rounded dashed/dotted outlines are skipped with
   `html_materialized_outline_unsupported`). See the `html-scenes` skill.
+  CSS text-decoration v1 supports non-inherited `text-decoration-line`
+  (`none`, or one or more of `underline`, `overline`, `line-through`;
+  `none` cannot be combined with other lines, duplicates are invalid, and
+  `blink` is `html_unsupported_value`), `text-decoration-color` (initial
+  `currentColor`, resolved against the element's final cascaded `color`;
+  explicit `currentColor` resolves the same way), `text-decoration-style`
+  (`solid` only; `dashed`/`dotted`/`double`/`wavy` emit
+  `html_unsupported_value` and fall back), `text-decoration-thickness`
+  (initial `auto` -> used thickness `max(1px, font-size / 16)`;
+  non-negative `px`/`em`/`rem`/percentage (of font size)/`calc()`; `from-font`
+  emits `html_unsupported_value`; negative values emit `html_invalid_value`),
+  `text-underline-offset` (initial `auto` -> used offset
+  `max(1px, font-size / 16)`; signed `px`/`em`/`rem`/percentage (of font
+  size)/`calc()`, negative allowed), and the `text-decoration` shorthand
+  (line/style/color/thickness tokens in any order; omitted longhands reset to
+  line `none`, style `solid`, color `currentColor`, thickness `auto`;
+  `text-underline-offset` is not part of the shorthand and keeps its value;
+  duplicates and invalid syntax emit `html_invalid_value`, unsupported tokens
+  such as `dashed`/`from-font`/`blink` emit `html_unsupported_value`, and a
+  failed declaration leaves prior values intact). None of these longhands
+  inherit computed values. For painting, an element's non-none decoration
+  propagates visually to in-flow block/inline descendant text (including
+  inline descendants), while its own decoration applies to its own text;
+  propagation stops at out-of-flow and `inline-block`/flex/grid descendants.
+  Active decorations paint outermost-to-innermost, up to 16 per text run
+  (deeper decorations are skipped with `html_layout_fallback`). Each laid-out
+  text line of affected text content paints solid rectangles spanning the
+  line's text width (`line.rect.x`/`width`) and `thickness` tall: underline
+  top = baseline + underline-offset, overline top = line top
+  (baseline - ascent), line-through centered vertically in the line box; the
+  font baseline/ascent come from text layout, color/alpha composite in linear
+  light consistent with text, and decorations are clipped to the HTML node
+  viewport inside the element opacity group. Decorations never affect layout,
+  box sizing, or layout bounds; default rendering with no decoration is
+  pixel-identical. Applies to appended rendering, forced states, HTML frame
+  semantic export (emits `text-decoration-line` with unioned line keywords,
+  `text-decoration-style`, `text-decoration-color`,
+  `text-decoration-thickness`, and `text-underline-offset` on each text line
+  with approximate `html.text_decoration` parity; multiple propagated
+  decorations flatten to the innermost style/color/thickness/offset), and
+  materialization (paints decoration rectangles as
+  `html:<id>:text-<line>-deco-<n>` native fill rects above the text node in
+  the element group, with CPU/GPU parity and no warning). See the
+  `html-scenes` skill.
   CSS inset box-shadow v1 parses comma-separated `box-shadow` lists with
   `inset` flags, offsets (negative allowed), optional non-negative blur radius
   (negative blur emits `html_invalid_value` and falls back), optional spread
@@ -871,7 +915,9 @@ pivot:
   `flex-basis` and the basis part of `flex`, `translate()`/`translateX()`/
   `translateY()` lengths, border-width longhands/shorthands (absolute units),
   `outline-width`/`outline-offset` (absolute lengths; negative offsets
-  allowed, negative widths rejected), `grid-template-columns`/
+  allowed, negative widths rejected), `text-decoration-thickness`/`text-underline-offset`
+  (resolved against font size at cascade; negative
+  offsets allowed, negative thickness rejected), `grid-template-columns`/
   `grid-template-rows` track sizes,
   `background-position`/`background-size`, and `font` shorthand
   size/line-height. `var()` substitutes before value parsing, so
@@ -3087,7 +3133,7 @@ removes incomplete output created by the failed render. Render warning codes:
 | `gpu_3d_unavailable`, `gpu_3d_fallback`, `3d_render_error`, `3d_camera_error` | 3D GPU renderer unavailable/failed (CPU 3D used); 3D render failed or no usable camera; node not painted. |
 | `invalid_index`, `degenerate_triangle`, `missing_uv_set`, `missing_normal_uv_set`, `missing_skin_attributes`, `incomplete_primitive_data`, `unsupported_primitive_mode`, `texture_unavailable`, `texture_decode_failed`, `invalid_material_value`, `unsupported_texture_uv_set`, `invalid_light`, `light_budget_exceeded` | 3D renderer diagnostics forwarded from CPU/GPU 3D: invalid indices, degenerate triangles, missing UV/skin attributes, incomplete primitives, skipped primitive modes, missing/undecodable textures, invalid material/light values, texture maps using a non-base UV set sampled with the base UV set, light budget exceeded. |
 | `html_compile_error`, `html_empty_box`, `html_clip_approximated`, `html_overflow`, `html_blur_clamped`, `html_text_shadow_error`, `html_text_error`, `html_border`, `html_outline`, `html_box_shadow_inset`, `html_background_repeat_capped` | HTML/CSS subset warnings: compile failure, non-positive box, rotated overflow clipping approximation, overflow clipping to node box, clamped text/box shadow blur, text-shadow/text rasterization failure, `html_border` only for border approximations (dashed/dotted side exceeding 256 segments scales its period; dashed/dotted or differing per-side borders with `border-radius > 0` are clipped to the rounded outer rect; uniform solid rounded borders and zero-radius per-side/pattern borders are exact), `html_outline` only for outline approximations (dashed/dotted outline side exceeding 256 segments scales its period; dashed/dotted outlines with `border-radius > 0` are clipped to the rounded outer rect; solid rounded outlines and zero-radius outline patterns are exact), `html_box_shadow_inset` only for inset box-shadow rounded-corner approximation (uniform circular radius derived from the top-left border-radius; elliptical/non-uniform corners and exact inner corner curves are not modeled), `html_background_repeat_capped` when repeated gradient tiles exceed 256 per element (only the first 256 deterministic row-major tiles are painted; `space` and `round` tile counts are also clamped so a sub-pixel tile cannot explode the grid). |
-| `html_unsupported_property`, `html_unsupported_value`, `html_unsupported_at_rule`, `html_unsupported_element`, `html_invalid_selector`, `html_invalid_declaration`, `html_invalid_value`, `html_undefined_custom_property`, `html_malformed_css`, `html_malformed_html`, `html_duplicate_id`, `html_sanitized_id`, `html_grid_placement_fallback`, `html_layout_fallback` | HTML/CSS parser/layout diagnostics prefixed `html_` (message includes selector/source position where available). |
+| `html_unsupported_property`, `html_unsupported_value`, `html_unsupported_at_rule`, `html_unsupported_element`, `html_invalid_selector`, `html_invalid_declaration`, `html_invalid_value`, `html_undefined_custom_property`, `html_malformed_css`, `html_malformed_html`, `html_duplicate_id`, `html_sanitized_id`, `html_grid_placement_fallback`, `html_layout_fallback` | HTML/CSS parser/layout diagnostics prefixed `html_` (message includes selector/source position where available). Text-decoration styles `dashed`/`dotted`/`double`/`wavy` and `from-font` emit `html_unsupported_value` and fall back; invalid/duplicate/negative values emit `html_invalid_value` and fall back; propagation beyond 16 active decorations per text run is capped with `html_layout_fallback`. |
 | `html_materialized_text_shadow_unsupported`, `html_materialized_background_image_unsupported`, `html_materialized_box_shadow_unsupported`, `html_materialized_border_unsupported`, `html_materialized_outline_unsupported` | Materialized HTML scene nodes cannot paint these properties (including outer and inset box-shadow); rounded per-side or dashed/dotted borders are skipped in materialization (uniform solid borders including uniform radius become a native stroke rect, zero-radius per-side/pattern borders become `border-<n>` fill rects); rounded dashed/dotted outlines are skipped in materialization (uniform solid outlines including uniform radius become a native stroke rect, zero-radius outline patterns become `outline-<n>` fill rects). |
 | `timeline_clip_without_asset`, `timeline_missing_asset`, `timeline_video_decode`, `timeline_invalid_clip_id` | Timeline clip skipped: no asset reference, asset missing from map, video decode failed, or clip id not usable as overlay node id. |
 | `scene_video_probe`, `scene_video_source_time`, `scene_video_asset_conflict`, `scene_video_decode` | Scene video prepare warnings: asset probe failed/no video stream, invalid/non-finite/overflow source time, multiple scene nodes using the same video asset at different source frames (asset map holds one frame; last node wins), frame decode failed. |

@@ -272,6 +272,21 @@ fn apply_value(
         (PropertyId::FontStyle, PropertyValue::FontStyle(value)) => style.font_style = value,
         (PropertyId::LineHeight, PropertyValue::LineHeight(value)) => style.line_height = value,
         (PropertyId::TextAlign, PropertyValue::TextAlign(value)) => style.text_align = value,
+        (PropertyId::TextDecorationLine, PropertyValue::TextDecorationLine(value)) => {
+            style.text_decoration_line = value
+        }
+        (PropertyId::TextDecorationColor, PropertyValue::Color(value)) => {
+            style.text_decoration_color = value
+        }
+        (PropertyId::TextDecorationStyle, PropertyValue::TextDecorationStyle(value)) => {
+            style.text_decoration_style = value
+        }
+        (PropertyId::TextDecorationThickness, PropertyValue::TextDecorationThickness(value)) => {
+            style.text_decoration_thickness = value
+        }
+        (PropertyId::TextUnderlineOffset, PropertyValue::TextUnderlineOffset(value)) => {
+            style.text_underline_offset = value
+        }
         (PropertyId::TextTransform, PropertyValue::TextTransform(value)) => {
             style.text_transform = value
         }
@@ -722,6 +737,9 @@ fn compute_with_root(
         // CSS outline-color initial is currentColor; resolve it against the
         // element's final cascaded color like border-color.
         style.outline_color = final_color;
+        // CSS text-decoration-color initial is currentColor; resolve it
+        // against the element's final cascaded color as well.
+        style.text_decoration_color = final_color;
         let mut pending = PendingAnimation::default();
         for item in &matched {
             let declaration = item.declaration;

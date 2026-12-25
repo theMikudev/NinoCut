@@ -13,8 +13,8 @@ use ninocut_html::style::{
     BackgroundBox, BackgroundClip, BackgroundEdge, BackgroundImage, BackgroundOrigin,
     BackgroundPosition, BackgroundPositionComponent, BackgroundRepeat, BackgroundRepeatAxis,
     BackgroundSize, BorderStyle, ComputedStyle, GradientStop as HtmlGradientStop, OutlineStyle,
-    Overflow, RadialShape as HtmlRadialShape, TransformOp, TextAlign as HtmlTextAlign,
-    TextStyle as HtmlTextStyle,
+    Overflow, RadialShape as HtmlRadialShape, TextAlign as HtmlTextAlign, TextDecoration,
+    TransformOp, TextStyle as HtmlTextStyle,
 };
 use ninocut_html::{Compilation, CompileOptions, ForcedStates};
 use ninocut_render::display::{
@@ -193,6 +193,7 @@ pub fn materialize_html_report(
         root,
         scene,
         html_node,
+        text,
         Vec2::ZERO,
         &mut created,
         &mut warnings,
@@ -277,6 +278,7 @@ fn materialize_box(
     box_id: BoxId,
     scene: &mut Scene,
     parent: &NodeId,
+    text: &Mutex<TextRenderer>,
     parent_origin: Vec2,
     created: &mut Vec<NodeId>,
     warnings: &mut Vec<RenderWarning>,
@@ -320,6 +322,32 @@ fn materialize_box(
                 scene.add_node(node)?;
                 scene.reparent(&id, Some(parent), None)?;
                 created.push(id);
+                if !run.decorations.is_empty() {
+                    let ascent = layout_line_ascent(text, line, &run.style);
+                    let rects = text_decoration_rects(line, &run.style, &run.decorations, ascent);
+                    for (decoration_index, decoration) in rects.into_iter().enumerate() {
+                        let decoration_id = unique_id(
+                            scene,
+                            &format!(
+                                "{}:text-{line_index}-deco-{decoration_index}",
+                                parent.as_str()
+                            ),
+                        )?;
+                        let mut decoration_node = Node::rect(
+                            decoration_id.clone(),
+                            Vec2::new(decoration.width, decoration.height),
+                        );
+                        decoration_node.material.fill = Some(decoration.color);
+                        decoration_node.transform.position = Vec3::new(
+                            decoration.x - parent_origin.x,
+                            decoration.y - parent_origin.y,
+                            0.0,
+                        );
+                        scene.add_node(decoration_node)?;
+                        scene.reparent(&decoration_id, Some(parent), None)?;
+                        created.push(decoration_id);
+                    }
+                }
             }
         }
         return Ok(());
@@ -384,6 +412,7 @@ fn materialize_box(
             *child,
             scene,
             &group_id,
+            text,
             Vec2::new(border.x, border.y),
             created,
             warnings,
@@ -882,6 +911,11 @@ fn paint_box(
             match renderer.render(&line.text, &native, width, height) {
                 Ok(rendered) => {
                     push_text_warnings(warnings, html_node, rendered.warnings());
+                    let ascent = rendered
+                        .layout
+                        .lines
+                        .first()
+                        .map_or(line.rect.height * 0.8, |laid_out| laid_out.baseline);
                     let frame = Arc::new(rendered.frame);
                     let layer = Layer::image(
                         layer_id(layout_box, html_node, &format!("text-{line_index}")),
@@ -896,6 +930,30 @@ fn paint_box(
                     .with_affine(world)
                     .with_clip(clip);
                     display.push(layer);
+                    if !text.decorations.is_empty() {
+                        let rects =
+                            text_decoration_rects(line, &text.style, &text.decorations, ascent);
+                        for (decoration_index, decoration) in rects.into_iter().enumerate() {
+                            let layer = Layer::rounded(
+                                layer_id(
+                                    layout_box,
+                                    html_node,
+                                    &format!("text-{line_index}-deco-{decoration_index}"),
+                                ),
+                                Rect::new(
+                                    origin.x + decoration.x,
+                                    origin.y + decoration.y,
+                                    decoration.width,
+                                    decoration.height,
+                                ),
+                                decoration.color,
+                                0.0,
+                            )
+                            .with_affine(world)
+                            .with_clip(clip);
+                            display.push(layer);
+                        }
+                    }
                 }
                 Err(error) => push_warning(
                     warnings,
@@ -2175,6 +2233,99 @@ fn paint_background_gradient(
             .with_clip(clip)
             .with_mask(mask),
     );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TextDecorationRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub color: Color,
+}
+
+/// Deterministic solid text-decoration rectangles for one laid-out text line.
+///
+/// `ascent` is the baseline distance from the top of `line.rect`. Underline
+/// top is `baseline + offset`; overline top is the line top (`baseline -
+/// ascent`); line-through is centered vertically in `line.rect`; every band
+/// spans the text line width and is `thickness` tall. Auto thickness and
+/// auto underline offset are `max(1px, font-size / 16)`.
+pub(crate) fn text_decoration_rects(
+    line: &ninocut_html::layout::TextLine,
+    style: &HtmlTextStyle,
+    decorations: &[TextDecoration],
+    ascent: f32,
+) -> Vec<TextDecorationRect> {
+    let rect = line.rect;
+    if !(rect.x.is_finite()
+        && rect.y.is_finite()
+        && rect.width.is_finite()
+        && rect.height.is_finite()
+        && rect.width > 0.0
+        && rect.height >= 0.0)
+    {
+        return Vec::new();
+    }
+    let font_size = if style.font_size.is_finite() && style.font_size > 0.0 {
+        style.font_size
+    } else {
+        16.0
+    };
+    let height = rect.height.max(0.0);
+    let resolved_ascent = if ascent.is_finite() {
+        ascent.clamp(0.0, height)
+    } else {
+        height * 0.8
+    };
+    let baseline = rect.y + resolved_ascent;
+    let middle = rect.y + height * 0.5;
+    let mut out = Vec::new();
+    for decoration in decorations {
+        if decoration.line.is_none() || !(decoration.color.a > 0.0) {
+            continue;
+        }
+        let thickness = decoration.thickness.to_px(font_size);
+        if !(thickness.is_finite() && thickness > 0.0) {
+            continue;
+        }
+        let offset = decoration.underline_offset.to_px(font_size);
+        let mut push = |y: f32| {
+            if y.is_finite() {
+                out.push(TextDecorationRect {
+                    x: rect.x,
+                    y,
+                    width: rect.width,
+                    height: thickness,
+                    color: decoration.color,
+                });
+            }
+        };
+        if decoration.line.underline {
+            push(baseline + offset);
+        }
+        if decoration.line.overline {
+            push(baseline - resolved_ascent);
+        }
+        if decoration.line.line_through {
+            push(middle - thickness * 0.5);
+        }
+    }
+    out
+}
+
+fn layout_line_ascent(
+    text: &Mutex<TextRenderer>,
+    line: &ninocut_html::layout::TextLine,
+    style: &HtmlTextStyle,
+) -> f32 {
+    let native = native_style(style, Some(line.rect.width.max(1.0)));
+    let mut renderer = lock_text(text);
+    renderer
+        .layout(&line.text, &native)
+        .ok()
+        .and_then(|layout| layout.lines.first().map(|laid_out| laid_out.baseline))
+        .unwrap_or(line.rect.height * 0.8)
 }
 
 fn text_parent_style<'a>(

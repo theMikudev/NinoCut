@@ -406,6 +406,180 @@ pub enum FontStyle {
     Oblique,
 }
 
+/// A combination of CSS text-decoration lines.
+///
+/// `text-decoration-line: none` is represented by all fields false. Distinct
+/// line keywords may be combined; duplicate keywords are rejected by the
+/// parser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TextDecorationLine {
+    /// `underline`.
+    pub underline: bool,
+    /// `overline`.
+    pub overline: bool,
+    /// `line-through`.
+    pub line_through: bool,
+}
+
+impl TextDecorationLine {
+    /// No decoration line.
+    pub const NONE: Self = Self {
+        underline: false,
+        overline: false,
+        line_through: false,
+    };
+
+    /// `underline`.
+    pub const UNDERLINE: Self = Self {
+        underline: true,
+        ..Self::NONE
+    };
+
+    /// `overline`.
+    pub const OVERLINE: Self = Self {
+        overline: true,
+        ..Self::NONE
+    };
+
+    /// `line-through`.
+    pub const LINE_THROUGH: Self = Self {
+        line_through: true,
+        ..Self::NONE
+    };
+
+    /// Whether no line keyword is set.
+    #[must_use]
+    pub const fn is_none(self) -> bool {
+        !self.underline && !self.overline && !self.line_through
+    }
+
+    /// Union of two line sets.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self {
+            underline: self.underline || other.underline,
+            overline: self.overline || other.overline,
+            line_through: self.line_through || other.line_through,
+        }
+    }
+}
+
+/// Computed text decoration style.
+///
+/// Only `solid` is part of the supported subset; `dashed`, `dotted`,
+/// `double`, and `wavy` are diagnosed as `html_unsupported_value` and fall
+/// back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextDecorationStyle {
+    /// Solid line.
+    #[default]
+    Solid,
+}
+
+impl TextDecorationStyle {
+    /// Canonical CSS keyword.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Solid => "solid",
+        }
+    }
+}
+
+/// Computed text decoration thickness.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum TextDecorationThickness {
+    /// `auto`: rendered as `max(1px, font-size / 16)`.
+    Auto,
+    /// Resolved non-negative length in pixels.
+    Px(f32),
+}
+
+impl Default for TextDecorationThickness {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+impl TextDecorationThickness {
+    /// Resolved pixel thickness for a font size.
+    #[must_use]
+    pub fn to_px(self, font_size: f32) -> f32 {
+        match self {
+            Self::Auto => (font_size / 16.0).max(1.0),
+            Self::Px(value) => value,
+        }
+    }
+
+    /// Whether the value is `auto`.
+    #[must_use]
+    pub const fn is_auto(self) -> bool {
+        matches!(self, Self::Auto)
+    }
+}
+
+/// Computed underline offset.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum TextUnderlineOffset {
+    /// `auto`: rendered as `max(1px, font-size / 16)` below the baseline.
+    Auto,
+    /// Offset in pixels from the alphabetic baseline; negative moves upward.
+    Px(f32),
+}
+
+impl Default for TextUnderlineOffset {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+impl TextUnderlineOffset {
+    /// Resolved pixel offset for a font size.
+    #[must_use]
+    pub fn to_px(self, font_size: f32) -> f32 {
+        match self {
+            Self::Auto => (font_size / 16.0).max(1.0),
+            Self::Px(value) => value,
+        }
+    }
+
+    /// Whether the value is `auto`.
+    #[must_use]
+    pub const fn is_auto(self) -> bool {
+        matches!(self, Self::Auto)
+    }
+}
+
+/// Effective decoration values propagated to descendant text for painting.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TextDecoration {
+    /// Decoration lines.
+    pub line: TextDecorationLine,
+    /// Decoration style.
+    pub style: TextDecorationStyle,
+    /// Resolved decoration color.
+    pub color: Color,
+    /// Decoration thickness.
+    pub thickness: TextDecorationThickness,
+    /// Underline offset.
+    pub underline_offset: TextUnderlineOffset,
+}
+
+impl Default for TextDecoration {
+    fn default() -> Self {
+        Self {
+            line: TextDecorationLine::NONE,
+            style: TextDecorationStyle::Solid,
+            color: Color::BLACK,
+            thickness: TextDecorationThickness::Auto,
+            underline_offset: TextUnderlineOffset::Auto,
+        }
+    }
+}
+
 /// Computed line height.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
@@ -1362,6 +1536,21 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     /// Text case transformation.
     pub text_transform: TextTransform,
+    /// Text decoration lines (not inherited; propagated visually to in-flow descendants).
+    #[serde(default)]
+    pub text_decoration_line: TextDecorationLine,
+    /// Text decoration style (not inherited; initial solid).
+    #[serde(default)]
+    pub text_decoration_style: TextDecorationStyle,
+    /// Text decoration color (not inherited; initial currentColor resolved by the cascade).
+    #[serde(default)]
+    pub text_decoration_color: Color,
+    /// Text decoration thickness (not inherited; initial auto).
+    #[serde(default)]
+    pub text_decoration_thickness: TextDecorationThickness,
+    /// Underline offset (not inherited; initial auto).
+    #[serde(default)]
+    pub text_underline_offset: TextUnderlineOffset,
     /// White-space processing mode.
     #[serde(default)]
     pub white_space: WhiteSpace,
@@ -1482,6 +1671,11 @@ impl ComputedStyle {
             white_space: WhiteSpace::Normal,
             overflow_wrap: OverflowWrap::Normal,
             word_break: WordBreak::Normal,
+            text_decoration_line: TextDecorationLine::NONE,
+            text_decoration_style: TextDecorationStyle::Solid,
+            text_decoration_color: Color::BLACK,
+            text_decoration_thickness: TextDecorationThickness::Auto,
+            text_underline_offset: TextUnderlineOffset::Auto,
             opacity: 1.0,
             overflow: Overflow::Visible,
             transform: Vec::new(),
@@ -1556,6 +1750,18 @@ impl ComputedStyle {
             } else {
                 0.0
             },
+        }
+    }
+
+    /// Effective text decoration values carried by this element's painting.
+    #[must_use]
+    pub fn text_decoration(&self) -> TextDecoration {
+        TextDecoration {
+            line: self.text_decoration_line,
+            style: self.text_decoration_style,
+            color: self.text_decoration_color,
+            thickness: self.text_decoration_thickness,
+            underline_offset: self.text_underline_offset,
         }
     }
 
