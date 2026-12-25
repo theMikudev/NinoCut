@@ -1090,6 +1090,85 @@ fn asset_import_list_info_relink_remove() {
 }
 
 #[test]
+fn asset_list_dedups_shared_files_and_maps_references_once() {
+    let harness = Harness::new("asset-refs");
+    let project = harness.project("AssetRefs");
+    let source = harness.root.join("source.png");
+    write_png(&source, 10, 20, 30);
+
+    harness.ok(&with_project(
+        &[
+            "asset", "import", source.to_str().unwrap(), "--id", "logo",
+        ],
+        &project,
+    ));
+    let duplicate = harness.ok(&with_project(
+        &[
+            "asset", "import", source.to_str().unwrap(), "--id", "dup", "--filename", "logo.png",
+        ],
+        &project,
+    ));
+    assert_eq!(duplicate["path"], "assets/logo.png");
+    assert_eq!(duplicate["reused"], true);
+
+    harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "image", "--id", "img", "--asset", "logo", "--size",
+            "16,16",
+        ],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "image", "--id", "dup_img", "--asset", "dup", "--size",
+            "16,16",
+        ],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &["timeline", "create", "--duration-frames", "60"],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &["timeline", "track", "add", "--id", "video.main", "--kind", "video"],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "timeline", "clip", "add", "video.main", "--id", "intro", "--kind", "image",
+            "--asset", "logo", "--start", "0", "--duration", "1",
+        ],
+        &project,
+    ));
+
+    let listed = harness.ok(&with_project(&["asset", "list"], &project));
+    assert_eq!(listed["count"], 2);
+    let assets = listed["assets"].as_array().expect("assets array");
+    assert_eq!(assets[0]["id"], "dup");
+    assert_eq!(assets[1]["id"], "logo");
+    let dup_hash = assets[0]["sha256"].as_str().expect("dup sha256");
+    let logo_hash = assets[1]["sha256"].as_str().expect("logo sha256");
+    assert_eq!(dup_hash.len(), 64);
+    assert_eq!(dup_hash, logo_hash);
+
+    let dup_references = assets[0]["references"].as_array().expect("dup references");
+    assert_eq!(dup_references.len(), 1);
+    assert_eq!(dup_references[0]["kind"], "node");
+    assert_eq!(dup_references[0]["node"], "dup_img");
+
+    let logo_references = assets[1]["references"].as_array().expect("logo references");
+    assert_eq!(logo_references.len(), 2);
+    assert_eq!(logo_references[0]["kind"], "node");
+    assert_eq!(logo_references[0]["node"], "img");
+    assert_eq!(logo_references[1]["kind"], "timeline_clip");
+    assert_eq!(logo_references[1]["track"], "video.main");
+    assert_eq!(logo_references[1]["clip"], "intro");
+
+    let info = harness.ok(&with_project(&["asset", "info", "logo"], &project));
+    assert_eq!(info["references"], assets[1]["references"]);
+}
+
+#[test]
 fn animation_clip_channel_keyframe_flow() {
     let harness = Harness::new("animation");
     let project = harness.project("Animation");

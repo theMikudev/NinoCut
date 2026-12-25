@@ -1,5 +1,6 @@
 //! Project asset management: list, import, remove, relink, and info.
 
+use std::collections::BTreeMap;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,6 +16,11 @@ use crate::editor_cli::AssetCommand;
 use crate::output::Output;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Per-file SHA-256 limit shared with project context asset summaries.
+pub(crate) const MAX_ASSET_HASH_BYTES: u64 = 64 * 1024 * 1024;
+/// Aggregate SHA-256 byte budget shared with project context asset summaries.
+pub(crate) const MAX_ASSET_HASH_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 
 const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &[
     "png", "gif", "webp", "jpg", "jpeg", "bmp", "dds", "ktx2", "tga", "ico", "cur", "xbm", "xpm", "pcx", "dpx", "cin", "emf", "wmf", "xwd", "ras", "sun", "sgi", "rgb", "bw", "rgba", "tif", "tiff", "exr", "hdr", "pic",
@@ -279,6 +285,88 @@ fn hash_file(path: &Path) -> Result<(String, u64), ErrorInfo> {
     Ok((hex, size))
 }
 
+fn sha256_file_capped(path: &Path, max_bytes: u64) -> Option<(String, u64)> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut reader = file.take(max_bytes.saturating_add(1));
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let read = reader.read(&mut buffer).ok()?;
+        if read == 0 {
+            break;
+        }
+        total += read as u64;
+        if total > max_bytes {
+            return None;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Some((hex, total))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AssetHashOutcome {
+    Hashed(String),
+    SkippedSize,
+    SkippedBudget,
+    Unreadable,
+}
+
+pub(crate) struct AssetHashCache {
+    max_file_bytes: u64,
+    remaining: u64,
+    cache: BTreeMap<PathBuf, AssetHashOutcome>,
+    canonical_paths: BTreeMap<PathBuf, PathBuf>,
+}
+
+impl AssetHashCache {
+    pub(crate) fn new() -> Self {
+        Self {
+            max_file_bytes: MAX_ASSET_HASH_BYTES,
+            remaining: MAX_ASSET_HASH_TOTAL_BYTES,
+            cache: BTreeMap::new(),
+            canonical_paths: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn hash(&mut self, path: &Path, size: u64) -> AssetHashOutcome {
+        let key = if let Some(cached) = self.canonical_paths.get(path) {
+            cached.clone()
+        } else {
+            let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            self.canonical_paths
+                .insert(path.to_path_buf(), canonical.clone());
+            canonical
+        };
+        if let Some(cached) = self.cache.get(&key) {
+            return cached.clone();
+        }
+        let outcome = if size > self.max_file_bytes {
+            AssetHashOutcome::SkippedSize
+        } else if size > self.remaining {
+            AssetHashOutcome::SkippedBudget
+        } else {
+            let cap = self.remaining.min(self.max_file_bytes);
+            match sha256_file_capped(path, cap) {
+                Some((hash, bytes)) => {
+                    self.remaining = self.remaining.saturating_sub(bytes);
+                    AssetHashOutcome::Hashed(hash)
+                }
+                None => AssetHashOutcome::Unreadable,
+            }
+        };
+        self.cache.insert(key, outcome.clone());
+        outcome
+    }
+}
+
 fn copy_atomically(source: &Path, destination: &Path) -> Result<(), ErrorInfo> {
     let parent = destination.parent().ok_or_else(|| {
         ErrorInfo::new(ErrorCode::InvalidArgument, "asset destination has no parent directory")
@@ -362,17 +450,50 @@ pub(crate) fn asset_references(project: &ninocut_engine::Project, asset: &AssetI
     references
 }
 
+fn asset_reference_map(project: &ninocut_engine::Project) -> BTreeMap<String, Vec<serde_json::Value>> {
+    let mut references: BTreeMap<String, Vec<serde_json::Value>> = BTreeMap::new();
+    for reference in project.scene.asset_references() {
+        let mut entry = json!({
+            "kind": if reference.precomp.is_some() { "precomp_node" } else { "node" },
+            "node": reference.node.to_string(),
+            "usage": reference.usage,
+        });
+        if let Some(precomp) = &reference.precomp {
+            entry["precomp"] = json!(precomp.to_string());
+        }
+        references
+            .entry(reference.asset.to_string())
+            .or_default()
+            .push(entry);
+    }
+    if let Some(timeline) = &project.timeline {
+        for track in &timeline.tracks {
+            for clip in &track.clips {
+                if let Some(asset) = &clip.asset {
+                    references.entry(asset.to_string()).or_default().push(json!({
+                        "kind": "timeline_clip",
+                        "track": track.id.to_string(),
+                        "clip": clip.id.to_string(),
+                    }));
+                }
+            }
+        }
+    }
+    references
+}
+
 fn entry_json(
-    project: &ninocut_engine::Project,
     project_dir: &Path,
     asset: &AssetId,
     relative: &str,
-) -> Result<serde_json::Value, ErrorInfo> {
+    references: &[serde_json::Value],
+    hash_cache: &mut AssetHashCache,
+) -> serde_json::Value {
     let path = project_dir.join(relative);
     if !crate::editor::project::safe_relative_asset_path(relative)
         || !ninocut_engine::asset_path_is_contained(project_dir, relative)
     {
-        return Ok(json!({
+        return json!({
             "id": asset.to_string(),
             "path": relative,
             "absolute_path": path.display().to_string(),
@@ -382,18 +503,31 @@ fn entry_json(
             "rejection_code": "asset_path_escapes_project",
             "size_bytes": serde_json::Value::Null,
             "sha256": serde_json::Value::Null,
-            "references": asset_references(project, asset),
-        }));
+            "references": references,
+        });
     }
     let metadata = std::fs::metadata(&path).ok();
     let exists = metadata.as_ref().is_some_and(std::fs::Metadata::is_file);
     let size_bytes = metadata.filter(std::fs::Metadata::is_file).map(|m| m.len());
+    let mut hash_skipped_size = false;
+    let mut hash_skipped_budget = false;
     let sha256 = if exists {
-        Some(hash_file(&path)?.0)
+        match hash_cache.hash(&path, size_bytes.unwrap_or(0)) {
+            AssetHashOutcome::Hashed(hash) => Some(hash),
+            AssetHashOutcome::SkippedSize => {
+                hash_skipped_size = true;
+                None
+            }
+            AssetHashOutcome::SkippedBudget => {
+                hash_skipped_budget = true;
+                None
+            }
+            AssetHashOutcome::Unreadable => None,
+        }
     } else {
         None
     };
-    Ok(json!({
+    let mut entry = json!({
         "id": asset.to_string(),
         "path": relative,
         "absolute_path": path.display().to_string(),
@@ -401,8 +535,15 @@ fn entry_json(
         "exists": exists,
         "size_bytes": size_bytes,
         "sha256": sha256,
-        "references": asset_references(project, asset),
-    }))
+        "references": references,
+    });
+    if hash_skipped_size {
+        entry["sha256_skipped_size_limit"] = json!(true);
+    }
+    if hash_skipped_budget {
+        entry["sha256_skipped_byte_budget"] = json!(true);
+    }
+    entry
 }
 
 pub fn dispatch(
@@ -416,9 +557,21 @@ pub fn dispatch(
         } => {
             let (project_file, project) = load_project(project_arg.project, session_id)?;
             let project_dir = project_file.parent().unwrap_or_else(|| Path::new("."));
+            let references = asset_reference_map(&project);
+            let mut hash_cache = AssetHashCache::new();
             let mut assets = Vec::new();
             for (asset, relative) in &project.assets {
-                assets.push(entry_json(&project, project_dir, asset, relative)?);
+                let asset_references = references
+                    .get(asset.as_str())
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                assets.push(entry_json(
+                    project_dir,
+                    asset,
+                    relative,
+                    asset_references,
+                    &mut hash_cache,
+                ));
             }
             let count = assets.len();
             let mut payload = project_payload(&project_file, session_id);
@@ -673,7 +826,15 @@ pub fn dispatch(
                 )
             })?;
             let project_dir = project_file.parent().unwrap_or_else(|| Path::new("."));
-            let entry = entry_json(&project, project_dir, &asset_id, &relative)?;
+            let references = asset_references(&project, &asset_id);
+            let mut hash_cache = AssetHashCache::new();
+            let entry = entry_json(
+                project_dir,
+                &asset_id,
+                &relative,
+                &references,
+                &mut hash_cache,
+            );
             let mut payload = project_payload(&project_file, session_id);
             payload["asset"] = entry.clone();
             payload["references"] = entry["references"].clone();
@@ -699,5 +860,104 @@ pub fn dispatch(
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_root(label: &str) -> PathBuf {
+        let unique = TEST_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "ninocut-asset-cache-{}-{unique}-{label}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create test root");
+        root
+    }
+
+    fn cache(max_file_bytes: u64, total_bytes: u64) -> AssetHashCache {
+        AssetHashCache {
+            max_file_bytes,
+            remaining: total_bytes,
+            cache: BTreeMap::new(),
+            canonical_paths: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn hash_cache_deduplicates_canonical_paths_within_budget() {
+        let root = temp_root("dedup");
+        let nested = root.join("nested");
+        std::fs::create_dir_all(&nested).expect("create nested dir");
+        let file = nested.join("a.png");
+        std::fs::write(&file, b"12345678").expect("write asset");
+        let alias = nested.join(".").join("a.png");
+        let other = root.join("other.png");
+        std::fs::write(&other, b"abcdefgh").expect("write other asset");
+        let expected = sha256_file_capped(&file, 8).expect("hash asset").0;
+
+        let mut cache = cache(8, 8);
+        assert_eq!(cache.hash(&file, 8), AssetHashOutcome::Hashed(expected.clone()));
+        // The alias canonicalizes to the same file and stays cached even after
+        // the aggregate byte budget has been spent.
+        assert_eq!(cache.hash(&alias, 8), AssetHashOutcome::Hashed(expected));
+        assert_eq!(cache.hash(&other, 8), AssetHashOutcome::SkippedBudget);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn hash_cache_skips_oversized_unreadable_and_over_budget_files() {
+        let root = temp_root("limits");
+        let big = root.join("big.png");
+        std::fs::write(&big, b"12345678").expect("write big asset");
+        let small = root.join("small.png");
+        std::fs::write(&small, b"1234").expect("write small asset");
+        let medium = root.join("medium.png");
+        std::fs::write(&medium, b"123456").expect("write medium asset");
+        let missing = root.join("missing.png");
+
+        assert_eq!(sha256_file_capped(&big, 4), None);
+        let mut cache = cache(6, 5);
+        assert_eq!(cache.hash(&big, 8), AssetHashOutcome::SkippedSize);
+        assert_eq!(cache.hash(&missing, 1), AssetHashOutcome::Unreadable);
+        let small_hash = sha256_file_capped(&small, 4).expect("hash small asset").0;
+        assert_eq!(cache.hash(&small, 4), AssetHashOutcome::Hashed(small_hash));
+        // 4 of 5 budget bytes are spent; a 6-byte file would exceed the
+        // remaining budget and is skipped without a partial hash.
+        assert_eq!(cache.hash(&medium, 6), AssetHashOutcome::SkippedBudget);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn entry_json_reports_hash_skip_flags_without_partial_hashes() {
+        let root = temp_root("entry");
+        let assets = root.join("assets");
+        std::fs::create_dir_all(&assets).expect("create assets dir");
+        std::fs::write(assets.join("a.png"), b"12345678").expect("write asset");
+        let asset = AssetId::new("logo").expect("asset id");
+
+        let mut size_limited = cache(4, 8);
+        let entry = entry_json(&root, &asset, "assets/a.png", &[], &mut size_limited);
+        assert_eq!(entry["exists"], true);
+        assert_eq!(entry["size_bytes"], 8);
+        assert!(entry["sha256"].is_null());
+        assert_eq!(entry["sha256_skipped_size_limit"], true);
+        assert!(entry.get("sha256_skipped_byte_budget").is_none());
+
+        let mut budget_limited = cache(8, 4);
+        let entry = entry_json(&root, &asset, "assets/a.png", &[], &mut budget_limited);
+        assert!(entry["sha256"].is_null());
+        assert!(entry.get("sha256_skipped_size_limit").is_none());
+        assert_eq!(entry["sha256_skipped_byte_budget"], true);
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

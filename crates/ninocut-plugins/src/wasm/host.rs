@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -42,6 +43,58 @@ struct GuestState {
     max_trace: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EntrypointFingerprint {
+    length: u64,
+    modified: Option<SystemTime>,
+    created: Option<SystemTime>,
+    file_id: (u64, u64),
+    change_time: (i64, i64),
+}
+
+#[cfg(unix)]
+fn entrypoint_file_id(metadata: &fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (metadata.dev(), metadata.ino())
+}
+
+#[cfg(windows)]
+fn entrypoint_file_id(metadata: &fs::Metadata) -> (u64, u64) {
+    use std::os::windows::fs::MetadataExt;
+    (
+        u64::from(metadata.volume_serial_number().unwrap_or(0)),
+        metadata.file_index().unwrap_or(0),
+    )
+}
+
+#[cfg(not(any(unix, windows)))]
+fn entrypoint_file_id(_metadata: &fs::Metadata) -> (u64, u64) {
+    (0, 0)
+}
+
+#[cfg(unix)]
+fn entrypoint_change_time(metadata: &fs::Metadata) -> (i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    (metadata.ctime(), metadata.ctime_nsec())
+}
+
+#[cfg(not(unix))]
+fn entrypoint_change_time(_metadata: &fs::Metadata) -> (i64, i64) {
+    (0, 0)
+}
+
+impl EntrypointFingerprint {
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        Self {
+            length: metadata.len(),
+            modified: metadata.modified().ok(),
+            created: metadata.created().ok(),
+            file_id: entrypoint_file_id(metadata),
+            change_time: entrypoint_change_time(metadata),
+        }
+    }
+}
+
 /// Creates and loads sandboxed WebAssembly effect plugins.
 ///
 /// The host compiles modules with Cranelift, links only the `env` trace
@@ -56,8 +109,17 @@ pub struct WasmHost {
     /// on-disk entrypoint bytes passed size, checksum, header, import, and
     /// memory validation under this host's engine and limits.
     module_cache: Arc<Mutex<BTreeMap<(String, String), Module>>>,
+    /// Entrypoint metadata fingerprints for checksummed plugins whose bytes
+    /// were verified under this host, keyed by `(plugin id, lower-case
+    /// checksum, entrypoint path)`. A changed fingerprint invalidates the
+    /// entry before the entrypoint is re-read and re-verified.
+    verified_entries: Arc<
+        Mutex<BTreeMap<(String, String, std::path::PathBuf), EntrypointFingerprint>>,
+    >,
     #[cfg(test)]
     module_compilations: Arc<AtomicU64>,
+    #[cfg(test)]
+    module_reads: Arc<AtomicU64>,
 }
 
 /// One instantiated effect plugin.
@@ -102,8 +164,11 @@ impl WasmHost {
             engine,
             limits,
             module_cache: Arc::new(Mutex::new(BTreeMap::new())),
+            verified_entries: Arc::new(Mutex::new(BTreeMap::new())),
             #[cfg(test)]
             module_compilations: Arc::new(AtomicU64::new(0)),
+            #[cfg(test)]
+            module_reads: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -163,44 +228,64 @@ impl WasmHost {
                 path.display()
             )));
         }
-        let bytes = fs::read(&path)
-            .map_err(|error| HostError::Io(format!("cannot read `{}`: {error}", path.display())))?;
-        if bytes.len() > self.limits.max_module_bytes {
-            return Err(HostError::ResourceLimit {
-                plugin: id,
-                detail: format!(
-                    "module of {} bytes exceeds the {} byte limit",
-                    bytes.len(),
-                    self.limits.max_module_bytes
-                ),
-            });
-        }
-        verify_checksum(
-            &id,
-            &plugin.record.checksum,
-            &bytes,
-            self.limits.require_checksum,
-        )?;
-        validate_wasm_header(&bytes).map_err(|error| HostError::Abi {
-            plugin: id.clone(),
-            detail: error.to_string(),
-        })?;
-
+        let fingerprint = EntrypointFingerprint::from_metadata(&metadata);
         let cache_key = if plugin.record.checksum.trim().is_empty() {
             None
         } else {
             Some((id.clone(), plugin.record.checksum.to_ascii_lowercase()))
         };
-        let module = if let Some(key) = &cache_key {
-            if let Some(module) = self.cached_module(key)? {
-                module
-            } else {
-                let module = self.compile_module(&id, &bytes)?;
-                self.cache_module(key.clone(), &module)?;
-                module
+        let verified_key = cache_key
+            .as_ref()
+            .map(|(id, checksum)| (id.clone(), checksum.clone(), path.clone()));
+        let verified_module = match (&verified_key, &cache_key) {
+            (Some(verified_key), Some(cache_key)) => {
+                self.cached_verified_module(verified_key, cache_key, &fingerprint)?
             }
+            _ => None,
+        };
+        let module = if let Some(module) = verified_module {
+            module
         } else {
-            self.compile_module(&id, &bytes)?
+            let bytes = fs::read(&path).map_err(|error| {
+                HostError::Io(format!("cannot read `{}`: {error}", path.display()))
+            })?;
+            #[cfg(test)]
+            self.module_reads.fetch_add(1, AtomicOrdering::Relaxed);
+            if bytes.len() > self.limits.max_module_bytes {
+                return Err(HostError::ResourceLimit {
+                    plugin: id,
+                    detail: format!(
+                        "module of {} bytes exceeds the {} byte limit",
+                        bytes.len(),
+                        self.limits.max_module_bytes
+                    ),
+                });
+            }
+            verify_checksum(
+                &id,
+                &plugin.record.checksum,
+                &bytes,
+                self.limits.require_checksum,
+            )?;
+            validate_wasm_header(&bytes).map_err(|error| HostError::Abi {
+                plugin: id.clone(),
+                detail: error.to_string(),
+            })?;
+            let module = if let Some(key) = &cache_key {
+                if let Some(module) = self.cached_module(key)? {
+                    module
+                } else {
+                    let module = self.compile_module(&id, &bytes)?;
+                    self.cache_module(key.clone(), &module)?;
+                    module
+                }
+            } else {
+                self.compile_module(&id, &bytes)?
+            };
+            if let Some(verified_key) = verified_key {
+                self.cache_verified_entry(verified_key, fingerprint)?;
+            }
+            module
         };
 
         let mut store = Store::new(
@@ -301,6 +386,44 @@ impl WasmHost {
             state: vec![0u8; state_bytes],
             state_fresh: true,
         })
+    }
+
+    fn cached_verified_module(
+        &self,
+        verified_key: &(String, String, std::path::PathBuf),
+        cache_key: &(String, String),
+        fingerprint: &EntrypointFingerprint,
+    ) -> Result<Option<Module>, HostError> {
+        let verified = {
+            let mut cache = self.verified_entries.lock().map_err(|_| {
+                HostError::Backend("plugin module cache lock is poisoned".to_string())
+            })?;
+            match cache.get(verified_key) {
+                Some(cached) if cached == fingerprint => true,
+                Some(_) => {
+                    cache.remove(verified_key);
+                    false
+                }
+                None => false,
+            }
+        };
+        if !verified {
+            return Ok(None);
+        }
+        self.cached_module(cache_key)
+    }
+
+    fn cache_verified_entry(
+        &self,
+        verified_key: (String, String, std::path::PathBuf),
+        fingerprint: EntrypointFingerprint,
+    ) -> Result<(), HostError> {
+        let mut cache = self
+            .verified_entries
+            .lock()
+            .map_err(|_| HostError::Backend("plugin module cache lock is poisoned".to_string()))?;
+        cache.insert(verified_key, fingerprint);
+        Ok(())
     }
 
     fn cached_module(&self, key: &(String, String)) -> Result<Option<Module>, HostError> {
@@ -2242,6 +2365,10 @@ mod tests {
         host.module_compilations.load(AtomicOrdering::Relaxed)
     }
 
+    fn reads(host: &WasmHost) -> u64 {
+        host.module_reads.load(AtomicOrdering::Relaxed)
+    }
+
     #[test]
     fn caches_compiled_modules_per_id_and_checksum_within_host() {
         let root = temp_root("reuse");
@@ -2286,6 +2413,72 @@ mod tests {
         let other = plugin_fixture(&root, "com.example.other", &wasm_a);
         host.load(&other).expect("other id load");
         assert_eq!(compilations(&host), 3);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn verified_cache_skips_rereading_unchanged_entrypoint_and_invalidates_on_tamper() {
+        let root = temp_root("verified-cache");
+        let wasm = wat::parse_str(EFFECT_WAT).expect("compile WAT");
+        let host = default_host();
+        let plugin = plugin_fixture(&root, "com.example.verified", &wasm);
+
+        host.load(&plugin).expect("first load");
+        host.load(&plugin).expect("second load");
+        assert_eq!(compilations(&host), 1);
+        assert_eq!(reads(&host), 1, "unchanged entrypoint must not be re-read");
+
+        // Verification caches are host-local.
+        let fresh = default_host();
+        fresh.load(&plugin).expect("fresh host load");
+        assert_eq!(compilations(&fresh), 1);
+        assert_eq!(reads(&fresh), 1);
+
+        // Same-length tampering invalidates the verified entry via metadata.
+        let path = plugin.path.join(PLUGIN_WASM_FILE);
+        let mut tampered = wasm.clone();
+        *tampered.last_mut().expect("wasm bytes") ^= 0x01;
+        fs::write(&path, &tampered).expect("tamper wasm");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open tampered wasm");
+        file.set_modified(SystemTime::now() + std::time::Duration::from_secs(5))
+            .expect("set tampered modified time");
+        drop(file);
+        let error = host.load(&plugin).expect_err("same-length tamper must fail");
+        assert_eq!(error.code(), "plugin.checksum");
+        assert_eq!(compilations(&host), 1);
+        assert_eq!(reads(&host), 2, "changed entrypoint must be re-read");
+
+        // Restoring the bytes re-verifies them and reuses the compiled module.
+        fs::write(&path, &wasm).expect("restore wasm");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open restored wasm");
+        file.set_modified(SystemTime::now() + std::time::Duration::from_secs(10))
+            .expect("set restored modified time");
+        drop(file);
+        host.load(&plugin).expect("restored load");
+        assert_eq!(compilations(&host), 1);
+        assert_eq!(reads(&host), 3);
+        host.load(&plugin).expect("cached restored load");
+        assert_eq!(reads(&host), 3);
+
+        // A different entrypoint path with the same id/checksum is re-read and
+        // verified, while still reusing the compiled module from the cache.
+        let alt_path = root.join("alt");
+        fs::create_dir_all(&alt_path).expect("create alt plugin dir");
+        fs::write(alt_path.join(PLUGIN_WASM_FILE), &wasm).expect("write alt wasm");
+        let mut alt = plugin.clone();
+        alt.path = alt_path;
+        host.load(&alt).expect("alt path load");
+        assert_eq!(compilations(&host), 1);
+        assert_eq!(reads(&host), 4);
+        host.load(&alt).expect("cached alt path load");
+        assert_eq!(reads(&host), 4);
 
         let _ = fs::remove_dir_all(root);
     }
