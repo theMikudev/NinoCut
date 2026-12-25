@@ -9,6 +9,16 @@ may contain breaking changes.
 
 ### Added
 
+- **CSS letter-spacing v1 (M40, branch CI 51793519261):** inherited
+  `letter-spacing` (`normal`/0px initial, signed px/em/rem and absolute calc,
+  typed diagnostics/fallback) now affects glyph advances, wrapping,
+  white-space/tabs, alignment, intrinsic widths, inline formatting and forced
+  states while default rendering stays pixel-identical; materialization maps
+  to native text letter_spacing and semantic export emits computed values with
+  approximate `html.letter_spacing` parity. Limits: no inherit/initial/unset
+  keywords, percentages, word-spacing or text-indent; justify acts as left.
+  HTML/engine tests, docs and skills updated.
+
 - **CSS text-decoration v1 (M40, branch CI 51729916307):** HTML/CSS now
   supports non-inherited `text-decoration-line`/`-color`/`-style`/`-thickness`
   and `text-underline-offset` plus the `text-decoration` shorthand with reset

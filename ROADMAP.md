@@ -2404,6 +2404,21 @@ diagnostics. space keeps image size, floor(area/image) tiles pinned to origin-
   flattens multiple propagated decorations to innermost style/color/thickness/
   offset; materialized decorations are simple rects without unsupported-value
   warnings. Tests/docs/skills updated.
+- **CSS letter-spacing v1 (implemented, branch CI 51793519261):** inherited
+  `letter-spacing`: initial/normal = 0px; signed px/em/rem and absolute-unit
+  `calc()`; percentages, malformed/duplicates emit typed `html_invalid_value`,
+  unsupported keywords/units emit `html_unsupported_value` with fallback.
+  Computed px value flows into glyph advance/line breaking/white-space/tabs/
+  alignment/overflow-wrap/word-break/intrinsics/inline formatting/forced
+  states with UTF-8-scalar-safe measurement; default/0px keeps rendering
+  pixel-identical. Materialization maps computed letter-spacing to native
+  SceneTextStyle.letter_spacing; semantic export emits computed letter-spacing
+  and marks non-zero values with approximate `html.letter_spacing` parity.
+  Limits: inherit/initial/unset keywords, percentages (incl. calc), word-spacing
+  and text-indent remain unsupported; text-align justify behaves as left in
+  this subset; extreme negative spacing falls back to half font-size for
+  space/tab measurement. 9 HTML + 6 engine tests; docs/skills updated.
+  Linux+Windows CI green.
 
 ### Cross-milestone audit hardening (implemented 2026-12-24)
 
