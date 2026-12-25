@@ -966,7 +966,7 @@ mod tests {
         let apng = crate::encode_apng(&[first.clone(), second.clone()], 1, 30)
             .expect("encode APNG");
         let frames = decode_apng(&apng).expect("decode APNG");
-        assert_eq!(frames, vec![first, second]);
+        assert_eq!(frames, vec![first, second.clone()]);
 
         let still = encode_png(&second).expect("encode still PNG");
         let decoded = decode_png(&still).expect("decode still PNG");
