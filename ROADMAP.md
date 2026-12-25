@@ -2349,6 +2349,18 @@ diagnostics. space keeps image size, floor(area/image) tiles pinned to origin-
   inset shadow/border ordering/forced states preserved; semantic export emits
   background-origin/clip/repeat + updated html.background_placement parity;
   materialized warning unchanged. Tests/docs/skills/warning tables updated.
+- **CSS background clip/repeat edge-case fixes (implemented, branch CI
+  51740793648):** background-color now clips to background-clip in paint
+  (border-box rounded mask; padding/content clips matching existing approach),
+  materialization and semantic export (background-clip emitted for color-only
+  non-default elements with accurate parity metadata); space/round patterns
+  extend from the origin box across a larger painting/clip area preserving
+  step/gap phase and the 256-tile cap/warning; space with fewer than two
+  fitting tiles behaves as a single background-position-placed image (outside
+  paint area paints nothing); repeat computes tile phase near the paint area
+  in f64 rather than independently clamping first/last indices so huge finite
+  offsets still paint the repeating grid. Eight regression tests + docs/skills
+  updated; no new warnings. Linux+Windows CI green.
 - **CSS outline v1 (implemented, branch CI 51715159153):** non-inherited
   outline-color/style/width/offset longhands + outline shorthand (any order;
   resets color/style/width, preserves outline-offset); defaults width medium

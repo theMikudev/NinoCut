@@ -401,6 +401,15 @@ may contain breaking changes.
 
 ### Fixed
 
+- **HTML CSS background clip/repeat edge-case fixes (branch CI 51740793648):**
+  background-color now respects background-clip in painting, materialization
+  and semantic export (including color-only non-default clips), space/round
+  tiles extend across larger painting/clip boxes with deterministic phase and
+  the 256-tile cap, space with fewer than two tiles honors background-position
+  as a single image, and huge finite repeat offsets compute grid phase near
+  the paint area instead of clamping indices to an off-screen first tile.
+  Regression tests and docs/skills updated.
+
 - **Plugin load/compile performance and metadata-only context listing (branch
   CI 51740875888):** WasmHost caches compiled modules per plugin id + checksum
   within a host after full validation (failures/unsigned not cached; each
