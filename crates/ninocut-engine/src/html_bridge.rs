@@ -114,12 +114,55 @@ struct HtmlMeasurer<'a> {
     text: &'a Mutex<TextRenderer>,
 }
 
+/// Resolve the effective word spacing passed to native shaping.
+///
+/// When a negative word spacing would collapse the base space advance to a
+/// non-positive value, use the same deterministic half-font-size fallback as
+/// HTML layout/tab-stop measurement instead of inverting glyph advances.
+fn effective_word_spacing(
+    renderer: &mut TextRenderer,
+    native: &TextStyle,
+    word_spacing: f32,
+) -> f32 {
+    let word_spacing = finite_or_zero(word_spacing);
+    if word_spacing >= 0.0 {
+        return word_spacing;
+    }
+    let target = native.size.max(1.0) * 0.5;
+    let mut base = native.clone();
+    base.max_width = None;
+    base.align = TextAlign::Left;
+    let base_space = renderer
+        .layout(" ", &base)
+        .ok()
+        .map(|layout| layout.width)
+        .filter(|width| width.is_finite() && *width > 0.0)
+        .unwrap_or(target);
+    let combined = base_space + word_spacing;
+    if combined.is_finite() && combined > 0.0 {
+        word_spacing
+    } else {
+        target - base_space
+    }
+}
+
 impl TextMeasurer for HtmlMeasurer<'_> {
     fn measure(&self, text: &str, style: &HtmlTextStyle) -> TextMetrics {
+        let word_spacing = finite_or_zero(style.word_spacing);
         let mut native = native_style(style, None);
         native.max_width = None;
         let mut renderer = lock_text(self.text);
-        match renderer.layout(text, &native) {
+        let effective_word_spacing = if word_spacing != 0.0 {
+            effective_word_spacing(&mut renderer, &native, word_spacing)
+        } else {
+            0.0
+        };
+        let measured = if word_spacing != 0.0 {
+            renderer.layout_with_word_spacing(text, &native, effective_word_spacing, &[])
+        } else {
+            renderer.layout(text, &native)
+        };
+        match measured {
             Ok(layout) => {
                 let height = layout.height.max(1.0);
                 let ascent = layout
@@ -133,14 +176,18 @@ impl TextMeasurer for HtmlMeasurer<'_> {
                     descent: (height - ascent).max(0.0),
                 }
             }
-            Err(_) => TextMetrics {
-                width: (text.chars().count() as f32
-                    * (style.font_size * 0.6 + finite_or_zero(style.letter_spacing)))
-                    .max(1.0),
-                height: (style.font_size * 1.2).max(1.0),
-                ascent: style.font_size * 0.8,
-                descent: style.font_size * 0.2,
-            },
+            Err(_) => {
+                let spaces = text.bytes().filter(|byte| *byte == b' ').count();
+                TextMetrics {
+                    width: (text.chars().count() as f32
+                        * (style.font_size * 0.6 + finite_or_zero(style.letter_spacing))
+                        + spaces as f32 * effective_word_spacing)
+                        .max(1.0),
+                    height: (style.font_size * 1.2).max(1.0),
+                    ascent: style.font_size * 0.8,
+                    descent: style.font_size * 0.2,
+                }
+            }
         }
     }
 }
@@ -299,9 +346,18 @@ fn materialize_box(
             }
         }
         if let Some(run) = &layout_box.text {
+            let mut word_spacing_warned = false;
             for (line_index, line) in run.lines.iter().enumerate() {
                 if line.text.trim().is_empty() {
                     continue;
+                }
+                if !word_spacing_warned && finite_or_zero(run.style.word_spacing) != 0.0 {
+                    push_materialize_warning(
+                        warnings,
+                        "html_materialized_word_spacing_unsupported",
+                        "word-spacing",
+                    );
+                    word_spacing_warned = true;
                 }
                 let base = format!("{}:text-{line_index}", parent.as_str());
                 let id = unique_id(scene, &base)?;
@@ -867,12 +923,24 @@ fn paint_box(
         }
     }
     if let Some(text) = &layout_box.text {
+        let word_spacing = finite_or_zero(text.style.word_spacing);
         for (line_index, line) in text.lines.iter().enumerate() {
             if line.text.trim().is_empty() {
                 continue;
             }
             let mut native = native_style(&text.style, Some(line.rect.width.max(1.0)));
-            native.max_width = Some(line.rect.width.max(1.0));
+            if word_spacing == 0.0 {
+                native.max_width = Some(line.rect.width.max(1.0));
+            } else {
+                native.max_width = None;
+                native.align = TextAlign::Left;
+            }
+            let effective_word_spacing = if word_spacing == 0.0 {
+                0.0
+            } else {
+                let mut renderer = lock_text(text_renderer);
+                effective_word_spacing(&mut renderer, &native, word_spacing)
+            };
             let width = line.rect.width.ceil().max(1.0) as u32;
             let height = line.rect.height.ceil().max(1.0) as u32;
             if let Some(computed) = text_parent_style(compilation, layout_box) {
@@ -889,7 +957,19 @@ fn paint_box(
                     let mut shadow_style = native.clone();
                     shadow_style.color = shadow.color;
                     let mut renderer = lock_text(text_renderer);
-                    match renderer.render(&line.text, &shadow_style, width, height) {
+                    let shadow_rendered = if word_spacing != 0.0 {
+                        renderer.render_with_word_spacing(
+                            &line.text,
+                            &shadow_style,
+                            effective_word_spacing,
+                            &line.tab_generated_space_offsets,
+                            width,
+                            height,
+                        )
+                    } else {
+                        renderer.render(&line.text, &shadow_style, width, height)
+                    };
+                    match shadow_rendered {
                         Ok(rendered) => {
                             let frame = Arc::new(rendered.frame);
                             let mut layer = Layer::image(
@@ -935,7 +1015,19 @@ fn paint_box(
                 }
             }
             let mut renderer = lock_text(text_renderer);
-            match renderer.render(&line.text, &native, width, height) {
+            let rendered = if word_spacing != 0.0 {
+                renderer.render_with_word_spacing(
+                    &line.text,
+                    &native,
+                    effective_word_spacing,
+                    &line.tab_generated_space_offsets,
+                    width,
+                    height,
+                )
+            } else {
+                renderer.render(&line.text, &native, width, height)
+            };
+            match rendered {
                 Ok(rendered) => {
                     push_text_warnings(warnings, html_node, rendered.warnings());
                     let ascent = rendered
@@ -2436,10 +2528,35 @@ fn layout_line_ascent(
     line: &ninocut_html::layout::TextLine,
     style: &HtmlTextStyle,
 ) -> f32 {
-    let native = native_style(style, Some(line.rect.width.max(1.0)));
+    let word_spacing = finite_or_zero(style.word_spacing);
+    let mut native = native_style(
+        style,
+        if word_spacing == 0.0 {
+            Some(line.rect.width.max(1.0))
+        } else {
+            None
+        },
+    );
+    if word_spacing != 0.0 {
+        native.align = TextAlign::Left;
+    }
     let mut renderer = lock_text(text);
-    renderer
-        .layout(&line.text, &native)
+    let effective_word_spacing = if word_spacing != 0.0 {
+        effective_word_spacing(&mut renderer, &native, word_spacing)
+    } else {
+        0.0
+    };
+    let measured = if word_spacing != 0.0 {
+        renderer.layout_with_word_spacing(
+            &line.text,
+            &native,
+            effective_word_spacing,
+            &line.tab_generated_space_offsets,
+        )
+    } else {
+        renderer.layout(&line.text, &native)
+    };
+    measured
         .ok()
         .and_then(|layout| layout.lines.first().map(|laid_out| laid_out.baseline))
         .unwrap_or(line.rect.height * 0.8)

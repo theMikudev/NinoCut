@@ -279,6 +279,9 @@ fn apply_value(
         (PropertyId::LetterSpacing, PropertyValue::LetterSpacing(value)) => {
             style.letter_spacing = value
         }
+        (PropertyId::WordSpacing, PropertyValue::WordSpacing(value)) => {
+            style.word_spacing = value
+        }
         (PropertyId::TextAlign, PropertyValue::TextAlign(value)) => style.text_align = value,
         (PropertyId::TextDecorationLine, PropertyValue::TextDecorationLine(value)) => {
             style.text_decoration_line = value

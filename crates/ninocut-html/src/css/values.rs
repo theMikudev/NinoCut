@@ -78,6 +78,7 @@ pub enum PropertyId {
     FontStyle,
     LineHeight,
     LetterSpacing,
+    WordSpacing,
     TextAlign,
     TextDecorationLine,
     TextDecorationColor,
@@ -184,6 +185,7 @@ impl PropertyId {
             Self::FontStyle => "font-style",
             Self::LineHeight => "line-height",
             Self::LetterSpacing => "letter-spacing",
+            Self::WordSpacing => "word-spacing",
             Self::TextAlign => "text-align",
             Self::TextDecorationLine => "text-decoration-line",
             Self::TextDecorationColor => "text-decoration-color",
@@ -290,6 +292,7 @@ impl PropertyId {
             "font-style" => Self::FontStyle,
             "line-height" => Self::LineHeight,
             "letter-spacing" => Self::LetterSpacing,
+            "word-spacing" => Self::WordSpacing,
             "text-align" => Self::TextAlign,
             "text-decoration-line" => Self::TextDecorationLine,
             "text-decoration-color" => Self::TextDecorationColor,
@@ -434,6 +437,7 @@ pub enum PropertyValue {
     FontStyle(FontStyle),
     LineHeight(LineHeight),
     LetterSpacing(f32),
+    WordSpacing(f32),
     TextAlign(TextAlign),
     TextDecorationLine(TextDecorationLine),
     TextDecorationStyle(TextDecorationStyle),
@@ -987,25 +991,25 @@ fn font_relative_length(
     Ok(if value == 0.0 { 0.0 } else { value })
 }
 
-fn parse_letter_spacing(
+fn parse_glyph_spacing(
     components: &[Component],
     context: ResolveContext,
     property: &str,
-) -> Result<PropertyValue, ValueError> {
+) -> Result<f32, ValueError> {
     let component = single(components).ok_or_else(|| {
         ValueError::invalid(
             property,
-            "expected a single letter-spacing length or normal",
+            format!("expected a single {property} length or normal"),
         )
     })?;
     if let Component::Ident(word) = component {
         if word.eq_ignore_ascii_case("normal") {
-            return Ok(PropertyValue::LetterSpacing(0.0));
+            return Ok(0.0);
         }
         return Err(ValueError::unsupported(
             property,
             format!(
-                "letter-spacing keyword \"{}\" is not supported (supported: normal or a px, em, rem, or calc() length)",
+                "{property} keyword \"{}\" is not supported (supported: normal or a px, em, rem, or calc() length)",
                 word.to_ascii_lowercase()
             ),
         ));
@@ -1014,7 +1018,7 @@ fn parse_letter_spacing(
         if component_contains_percentage(component) {
             return Err(ValueError::invalid(
                 property,
-                "letter-spacing does not accept percentages; use px, em, rem, or calc()",
+                format!("{property} does not accept percentages; use px, em, rem, or calc()"),
             ));
         }
         spacing
@@ -1023,19 +1027,19 @@ fn parse_letter_spacing(
             Component::Percentage(_) => {
                 return Err(ValueError::invalid(
                     property,
-                    "letter-spacing does not accept percentages; use px, em, rem, or calc()",
+                    format!("{property} does not accept percentages; use px, em, rem, or calc()"),
                 ));
             }
             Component::Number(value) if *value != 0.0 => {
                 return Err(ValueError::invalid(
                     property,
-                    "letter-spacing requires a length (only unitless 0 is allowed)",
+                    format!("{property} requires a length (only unitless 0 is allowed)"),
                 ));
             }
             Component::Function(_, _) => {
                 return Err(ValueError::unsupported(
                     property,
-                    "only calc() is supported as a function in letter-spacing",
+                    format!("only calc() is supported as a function in {property}"),
                 ));
             }
             _ => {
@@ -1050,13 +1054,12 @@ fn parse_letter_spacing(
         }
     };
     if !spacing.is_finite() {
-        return Err(ValueError::invalid(property, "letter-spacing must be finite"));
+        return Err(ValueError::invalid(
+            property,
+            format!("{property} must be finite"),
+        ));
     }
-    Ok(PropertyValue::LetterSpacing(if spacing == 0.0 {
-        0.0
-    } else {
-        spacing
-    }))
+    Ok(if spacing == 0.0 { 0.0 } else { spacing })
 }
 
 fn component_contains_percentage(component: &Component) -> bool {
@@ -3450,7 +3453,10 @@ pub(crate) fn parse_property(
         PropertyId::FontWeight => parse_font_weight(components, name),
         PropertyId::FontStyle => parse_font_style(components, name),
         PropertyId::LineHeight => parse_line_height(components, context, name),
-        PropertyId::LetterSpacing => parse_letter_spacing(components, context, name),
+        PropertyId::LetterSpacing => parse_glyph_spacing(components, context, name)
+            .map(PropertyValue::LetterSpacing),
+        PropertyId::WordSpacing =>
+            parse_glyph_spacing(components, context, name).map(PropertyValue::WordSpacing),
         PropertyId::TextAlign => parse_text_align(components, name),
         PropertyId::TextDecorationLine => parse_text_decoration_line(components, name),
         PropertyId::TextDecorationColor => {

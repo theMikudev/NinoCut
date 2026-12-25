@@ -202,7 +202,26 @@ struct MissingGlyph {
 
 /// Shape and lay out `text`, returning owned geometry and diagnostics.
 pub(crate) fn shape(system: &mut FontSystem, text: &str, style: &TextStyle) -> TextResult<ShapedText> {
+    shape_with_word_spacing(system, text, style, 0.0, &[])
+}
+
+/// Shape and lay out `text` with post-shaping word spacing applied after
+/// each eligible U+0020 space. Byte offsets in `word_spacing_skip_offsets` are
+/// excluded from word spacing (used for tab-generated spaces).
+pub(crate) fn shape_with_word_spacing(
+    system: &mut FontSystem,
+    text: &str,
+    style: &TextStyle,
+    word_spacing: f32,
+    word_spacing_skip_offsets: &[usize],
+) -> TextResult<ShapedText> {
     style.validate()?;
+    if !word_spacing.is_finite() {
+        return Err(crate::TextError::invalid_style(
+            "word_spacing",
+            "word spacing must be finite",
+        ));
+    }
     if text.is_empty() {
         return Ok(ShapedText {
             layout: TextLayout {
@@ -311,6 +330,9 @@ pub(crate) fn shape(system: &mut FontSystem, text: &str, style: &TextStyle) -> T
         let mut text_start = usize::MAX;
         let mut text_end = 0usize;
         let mut min_x: Option<f32> = None;
+        let mut word_shift = 0.0f32;
+        let mut pending_word_shift = 0.0f32;
+        let mut last_cluster: Option<(usize, usize)> = None;
 
         for glyph in run.glyphs {
             if glyph.glyph_id == 0 {
@@ -332,17 +354,49 @@ pub(crate) fn shape(system: &mut FontSystem, text: &str, style: &TextStyle) -> T
                 }
             }
 
+            let cluster = (glyph.start, glyph.end);
+            if last_cluster != Some(cluster) {
+                let next_word_shift = word_shift + pending_word_shift;
+                word_shift = if next_word_shift.is_finite() {
+                    next_word_shift
+                } else {
+                    0.0
+                };
+                pending_word_shift = 0.0;
+                last_cluster = Some(cluster);
+                if word_spacing != 0.0 {
+                    let text = run.text.get(glyph.start..glyph.end).unwrap_or("");
+                    let mut spaces = text.bytes().filter(|byte| *byte == b' ').count();
+                    if spaces > 0 && !word_spacing_skip_offsets.is_empty() {
+                        let skipped = word_spacing_skip_offsets
+                            .iter()
+                            .filter(|offset| **offset >= glyph.start && **offset < glyph.end)
+                            .count();
+                        spaces = spaces.saturating_sub(skipped);
+                    }
+                    let shift = spaces as f32 * word_spacing;
+                    pending_word_shift = if shift.is_finite() { shift } else { 0.0 };
+                }
+            }
+
             text_start = text_start.min(glyph.start);
             text_end = text_end.max(glyph.end);
-            min_x = Some(min_x.map_or(glyph.x, |value: f32| value.min(glyph.x)));
+            let x = glyph.x + word_shift;
+            min_x = Some(min_x.map_or(x, |value: f32| value.min(x)));
 
-            let physical = glyph.physical((0.0, run.line_y), 1.0);
+            let physical = glyph.physical((word_shift, run.line_y), 1.0);
             glyphs.push(PositionedGlyph {
                 cache_key: physical.cache_key,
                 x: physical.x,
                 y: physical.y,
             });
         }
+        let final_word_shift = word_shift + pending_word_shift;
+        word_shift = if final_word_shift.is_finite() {
+            final_word_shift
+        } else {
+            0.0
+        };
 
         if glyphs.is_empty() {
             text_start = 0;
@@ -350,7 +404,7 @@ pub(crate) fn shape(system: &mut FontSystem, text: &str, style: &TextStyle) -> T
         }
 
         let advance = if run.line_w.is_finite() {
-            run.line_w.max(0.0)
+            (run.line_w + word_shift).max(0.0)
         } else {
             0.0
         };

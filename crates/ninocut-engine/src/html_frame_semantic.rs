@@ -527,6 +527,15 @@ fn emit_text_line(
             "letter-spacing is emitted from computed style on flattened text lines; NinoCut adds the spacing to every shaped glyph advance (including the final glyph) and uses it for layout and wrapping, while browser shaping, kerning, and trailing spacing may differ",
         );
     }
+    css.push("word-spacing", &px(style.word_spacing));
+    if style.word_spacing != 0.0 {
+        add_feature(
+            features,
+            "html.word_spacing",
+            HtmlParity::Approximate,
+            "word-spacing is emitted from computed style on flattened text lines; NinoCut adds the spacing after each U+0020 word-separator space (excluding tab-generated spaces) and uses it for layout and wrapping, while browser shaping, kerning, and word-separator handling may differ",
+        );
+    }
     css.push("color", &css_color(style.color));
     css.push("text-align", text_align_css(style.text_align));
     css.push("white-space", "pre");
