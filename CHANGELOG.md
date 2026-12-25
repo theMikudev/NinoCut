@@ -401,6 +401,15 @@ may contain breaking changes.
 
 ### Fixed
 
+- **Plugin load/compile performance and metadata-only context listing (branch
+  CI 51740875888):** WasmHost caches compiled modules per plugin id + checksum
+  within a host after full validation (failures/unsigned not cached; each
+  attachment still verifies on-disk bytes and gets a fresh instance), CLI
+  memoizes plugin registry lookup per load, and PluginRegistry adds read-only
+  metadata listing for project context without reading WASM/skills/assets or
+  creating directories while preserving strict integrity listing for install/
+  update/render and identical context output. Tests/docs/roadmap updated.
+
 - **Codec/AssetMap performance + correctness hardening (branch CI
   51737901429):** PNG HDR decode uses a bit-identical 65536-entry sRGB16→linear
   LUT and single-frame 8-bit RGBA PNGs move validated output directly into a

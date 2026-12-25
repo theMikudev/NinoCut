@@ -2460,6 +2460,22 @@ Seven read-only audits on M37–M40 work and four fix branches landed:
   remove/load_model). Tests cover exhaustive LUT equality, PNG color/APNG/
   truncation paths, YUV parity, removal/emptiness/hash invalidation and alias
   behavior. Linux+Windows CI green.
+- **Plugin module cache + metadata-only listing (implemented, branch CI
+  51740875888):** WasmHost caches compiled wasmtime modules per
+  (plugin id, lowercase checksum) within one host lifetime only after
+  size/checksum/header/import/memory validation succeeds; failed/unsigned/
+  blank-checksum plugins are never cached, each attachment still re-reads and
+  verifies on-disk bytes and creates fresh Store/Instance/state, and fresh hosts
+  recompile. CliPluginHost::load memoizes registry.get per plugin id for one
+  load while retaining per-attachment params/padding/media/fuel checks.
+  PluginRegistry gains read_only construction (no directory creation),
+  list_metadata and get_metadata sharing manifest/record/filename/version/
+  checksum-shape validation and regular wasm metadata/size-cap checks without
+  reading wasm bytes, skills or package assets; strict list/get remain for
+  install/update/render. Project context uses metadata-only read-only listing
+  with identical fields/order/diagnostics. Tests cover cache reuse/invalidation/
+  tamper rejection/unsigned non-caching, metadata parity/skipped reads/no-dir
+  creation, and repeated effect rendering. Linux+Windows CI green.
 
 ## 11. Status and change policy
 
