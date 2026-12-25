@@ -56,11 +56,180 @@ fn validate_repo(repo: &str) -> Result<(), AiError> {
 /// The HuggingFace API must expose a SHA-256 (LFS oid or sha256) for every
 /// selected file; otherwise the manifest cannot be safely installed and the
 /// function returns an error instead of guessing.
+///
+/// An unauthenticated endpoint may use HTTP(S); when `HF_TOKEN` is set the
+/// bearer token is only sent over HTTPS, except to loopback hosts
+/// (`localhost`, `127.0.0.1`, `::1`).
 pub fn resolve_huggingface_manifest(
     repo: &str,
     files: &[String],
     kind: ProviderKind,
     endpoint: Option<&str>,
+) -> Result<ModelManifest, AiError> {
+    let token = std::env::var("HF_TOKEN")
+        .ok()
+        .filter(|token| !token.trim().is_empty());
+    resolve_huggingface_manifest_with_token(repo, files, kind, endpoint, token.as_deref())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndpointScheme {
+    Http,
+    Https,
+}
+
+#[derive(Debug)]
+struct ValidatedEndpoint<'a> {
+    base: &'a str,
+    scheme: EndpointScheme,
+    loopback: bool,
+}
+
+fn endpoint_error(detail: &str) -> AiError {
+    AiError::Config(format!("invalid HuggingFace endpoint: {detail}"))
+}
+
+fn validate_huggingface_endpoint(endpoint: &str) -> Result<ValidatedEndpoint<'_>, AiError> {
+    if endpoint.is_empty() {
+        return Err(AiError::Config(
+            "HuggingFace endpoint must start with http:// or https://".to_string(),
+        ));
+    }
+    if endpoint
+        .bytes()
+        .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control() || byte == b'\\')
+    {
+        return Err(endpoint_error(
+            "endpoint must not contain whitespace, control characters, or backslashes",
+        ));
+    }
+    let bytes = endpoint.as_bytes();
+    let (scheme, scheme_len) = if bytes.len() >= 8 && bytes[..8].eq_ignore_ascii_case(b"https://") {
+        (EndpointScheme::Https, 8)
+    } else if bytes.len() >= 7 && bytes[..7].eq_ignore_ascii_case(b"http://") {
+        (EndpointScheme::Http, 7)
+    } else {
+        return Err(AiError::Config(
+            "HuggingFace endpoint must start with http:// or https://".to_string(),
+        ));
+    };
+    let rest = &endpoint[scheme_len..];
+    if rest.is_empty() {
+        return Err(endpoint_error("endpoint must include a host"));
+    }
+    if rest.contains('?') || rest.contains('#') {
+        return Err(endpoint_error(
+            "endpoint must not include a query string or fragment",
+        ));
+    }
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let path = &rest[authority_end..];
+    if authority.is_empty() {
+        return Err(endpoint_error("endpoint must include a host"));
+    }
+    let (host, port) = parse_authority(authority).map_err(|detail| endpoint_error(&detail))?;
+    if let Some(port) = port {
+        if port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(endpoint_error("endpoint port must be a number"));
+        }
+        let port_number: u16 = port
+            .parse()
+            .map_err(|_| endpoint_error("endpoint port must be 1..=65535"))?;
+        if port_number == 0 {
+            return Err(endpoint_error("endpoint port must be 1..=65535"));
+        }
+    }
+    if !path.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(endpoint_error(
+            "endpoint path must contain only ASCII URL characters",
+        ));
+    }
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host == "127.0.0.1"
+        || host.eq_ignore_ascii_case("::1");
+    Ok(ValidatedEndpoint {
+        base: endpoint.trim_end_matches('/'),
+        scheme,
+        loopback,
+    })
+}
+
+fn parse_authority(authority: &str) -> Result<(&str, Option<&str>), String> {
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let close = after_open
+            .find(']')
+            .ok_or_else(|| "endpoint has an unterminated IPv6 host".to_string())?;
+        let host = &after_open[..close];
+        let remainder = &after_open[close + 1..];
+        if host.is_empty()
+            || !host
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() || matches!(byte, b':' | b'.'))
+        {
+            return Err("endpoint has an invalid IPv6 host".to_string());
+        }
+        let port = if remainder.is_empty() {
+            None
+        } else {
+            Some(
+                remainder
+                    .strip_prefix(':')
+                    .ok_or_else(|| "endpoint has an invalid host/port".to_string())?,
+            )
+        };
+        Ok((host, port))
+    } else {
+        if authority.contains('[') || authority.contains(']') {
+            return Err("endpoint has an invalid host".to_string());
+        }
+        let mut parts = authority.split(':');
+        let host = parts.next().unwrap_or_default();
+        let port = parts.next();
+        if parts.next().is_some() {
+            return Err("endpoint has an invalid host/port".to_string());
+        }
+        if host.is_empty()
+            || !host.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')
+            })
+        {
+            return Err("endpoint has an invalid host".to_string());
+        }
+        Ok((host, port))
+    }
+}
+
+fn checked_endpoint<'a>(
+    endpoint: &'a str,
+    token: Option<&str>,
+) -> Result<ValidatedEndpoint<'a>, AiError> {
+    let endpoint = validate_huggingface_endpoint(endpoint)?;
+    if let Some(token) = token.filter(|token| !token.trim().is_empty()) {
+        if token
+            .bytes()
+            .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
+        {
+            return Err(AiError::Config(
+                "HF_TOKEN must not contain whitespace or control characters".to_string(),
+            ));
+        }
+        if endpoint.scheme == EndpointScheme::Http && !endpoint.loopback {
+            return Err(AiError::Config(
+                "HuggingFace endpoint must use https when sending HF_TOKEN to a non-loopback host"
+                    .to_string(),
+            ));
+        }
+    }
+    Ok(endpoint)
+}
+
+fn resolve_huggingface_manifest_with_token(
+    repo: &str,
+    files: &[String],
+    kind: ProviderKind,
+    endpoint: Option<&str>,
+    token: Option<&str>,
 ) -> Result<ModelManifest, AiError> {
     validate_repo(repo)?;
     if files.is_empty() {
@@ -68,17 +237,12 @@ pub fn resolve_huggingface_manifest(
             "select at least one model file with --file".to_string(),
         ));
     }
-    let base = endpoint
-        .unwrap_or("https://huggingface.co")
-        .trim_end_matches('/');
-    if !(base.starts_with("https://") || base.starts_with("http://")) {
-        return Err(AiError::Config(
-            "HuggingFace endpoint must start with http:// or https://".to_string(),
-        ));
-    }
-    let token = std::env::var("HF_TOKEN")
-        .ok()
-        .filter(|token| !token.trim().is_empty());
+    let endpoint = checked_endpoint(
+        endpoint.unwrap_or("https://huggingface.co"),
+        token,
+    )?;
+    let base = endpoint.base;
+    let token = token.filter(|token| !token.trim().is_empty());
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(60))
@@ -87,7 +251,7 @@ pub fn resolve_huggingface_manifest(
         .get(&format!("{base}/api/models/{repo}?blobs=true"))
         .set("Accept", "application/json")
         .set("User-Agent", "NinoCut");
-    if let Some(token) = token.as_deref() {
+    if let Some(token) = token {
         request = request.set("Authorization", &format!("Bearer {token}"));
     }
     let response = request.call().map_err(|error| match error {
@@ -179,14 +343,14 @@ mod tests {
     use super::resolve_huggingface_manifest;
     use crate::ProviderKind;
 
-    fn serve(body: Vec<u8>) -> (String, thread::JoinHandle<()>) {
+    fn serve(body: Vec<u8>) -> (String, thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let handle = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buffer = [0u8; 4096];
             let read = stream.read(&mut buffer).unwrap();
-            let request = String::from_utf8_lossy(&buffer[..read]);
+            let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
             assert!(
                 request.contains("?blobs=true"),
                 "resolver must request HuggingFace blob metadata: {request}"
@@ -197,6 +361,7 @@ mod tests {
             );
             stream.write_all(head.as_bytes()).unwrap();
             stream.write_all(&body).unwrap();
+            request
         });
         (format!("http://{address}"), handle)
     }
@@ -287,5 +452,126 @@ mod tests {
             None
         )
         .is_err());
+    }
+
+    #[test]
+    fn endpoint_policy_requires_https_for_non_loopback_tokens() {
+        assert!(super::checked_endpoint("https://huggingface.co", Some("hf_secret")).is_ok());
+        assert!(super::checked_endpoint("https://huggingface.co/mirror", Some("hf_secret")).is_ok());
+        assert!(super::checked_endpoint("http://127.0.0.1:8080", Some("hf_secret")).is_ok());
+        assert!(super::checked_endpoint("http://localhost:8080", Some("hf_secret")).is_ok());
+        assert!(super::checked_endpoint("http://[::1]:8080", Some("hf_secret")).is_ok());
+        assert!(super::checked_endpoint("http://192.0.2.1:9", None).is_ok());
+        for endpoint in [
+            "http://huggingface.co",
+            "http://huggingface.co:443",
+            "http://192.0.2.1:9",
+            "http://10.0.0.1/api",
+            "http://localhost.example.com:8080",
+        ] {
+            let error = super::checked_endpoint(endpoint, Some("hf_secret")).unwrap_err();
+            assert_eq!(error.code(), "invalid_config", "endpoint {endpoint}");
+            assert!(
+                error.to_string().contains("https"),
+                "error must explain HTTPS requirement: {error}"
+            );
+        }
+        let error = super::checked_endpoint("https://huggingface.co", Some("hf_secret\nInjected"))
+            .unwrap_err();
+        assert_eq!(error.code(), "invalid_config");
+    }
+
+    #[test]
+    fn remote_plaintext_endpoint_with_token_is_rejected_before_request() {
+        let error = super::resolve_huggingface_manifest_with_token(
+            "acme/tiny-tts",
+            &["weights.bin".to_string()],
+            ProviderKind::Tts,
+            Some("http://192.0.2.1:9"),
+            Some("hf_secret"),
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "invalid_config");
+        assert!(error.to_string().contains("https"));
+    }
+
+    #[test]
+    fn loopback_http_sends_bearer_only_when_token_is_present() {
+        let body = serde_json::json!({
+            "siblings": [
+                {"rfilename": "weights.bin", "lfs": {"oid": sha()}}
+            ]
+        })
+        .to_string()
+        .into_bytes();
+        let (endpoint, handle) = serve(body.clone());
+        let manifest = super::resolve_huggingface_manifest_with_token(
+            "acme/tiny-tts",
+            &["weights.bin".to_string()],
+            ProviderKind::Tts,
+            Some(&endpoint),
+            Some("hf_secret"),
+        )
+        .unwrap();
+        assert_eq!(manifest.files.len(), 1);
+        let request = handle.join().unwrap().to_ascii_lowercase();
+        assert!(
+            request.contains("authorization: bearer hf_secret"),
+            "loopback token request must carry the bearer token: {request}"
+        );
+
+        let (endpoint, handle) = serve(body);
+        let manifest = super::resolve_huggingface_manifest_with_token(
+            "acme/tiny-tts",
+            &["weights.bin".to_string()],
+            ProviderKind::Tts,
+            Some(&endpoint),
+            None,
+        )
+        .unwrap();
+        assert_eq!(manifest.files.len(), 1);
+        let request = handle.join().unwrap().to_ascii_lowercase();
+        assert!(
+            !request.contains("authorization:"),
+            "missing token must not send an Authorization header: {request}"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_endpoints() {
+        for endpoint in [
+            "",
+            "ftp://huggingface.co",
+            "file:///etc/passwd",
+            "huggingface.co",
+            "https://",
+            "https:///api",
+            "https://user@huggingface.co",
+            "https://huggingface.co/api?x=1",
+            "https://huggingface.co/api#frag",
+            "https://huggingface.co\\evil",
+            "https://huggingface.co:0",
+            "https://huggingface.co:99999",
+            "https://huggingface.co:abc",
+            "https://[::1",
+            "https://[zzzz]",
+            " https://huggingface.co",
+            "https://huggingface.co/api model",
+        ] {
+            let error = super::checked_endpoint(endpoint, None).unwrap_err();
+            assert_eq!(
+                error.code(),
+                "invalid_config",
+                "endpoint {endpoint:?} must be rejected"
+            );
+        }
+        let error = resolve_huggingface_manifest(
+            "acme/tiny-tts",
+            &["weights.bin".to_string()],
+            ProviderKind::Tts,
+            Some("ftp://huggingface.co"),
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "invalid_config");
     }
 }
