@@ -567,7 +567,7 @@ fn html_frame_semantic_export_emits_background_placement_css_and_parity() {
         .find(|feature| feature.feature == "html.background_placement")
         .expect("html.background_placement feature");
     assert_eq!(placement_feature.parity, HtmlParity::Approximate);
-    assert!(placement_feature.detail.contains("padding-box"), "{}", placement_feature.detail);
+    assert!(placement_feature.detail.contains("background-origin"), "{}", placement_feature.detail);
     assert!(placement_feature.detail.contains("background-position"), "{}", placement_feature.detail);
     assert!(placement_feature.detail.contains("256"), "{}", placement_feature.detail);
 
