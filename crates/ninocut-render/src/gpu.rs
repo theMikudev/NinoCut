@@ -847,12 +847,18 @@ impl GpuRenderer {
         });
         let row_bytes = width as usize * 16;
         let padded = align_to(width * 16, 256) as usize;
-        let mut bytes = vec![0u8; padded * height as usize];
-        for row in 0..height as usize {
-            let source = &data[row * width as usize..(row + 1) * width as usize];
-            let destination = &mut bytes[row * padded..row * padded + row_bytes];
-            destination.copy_from_slice(bytemuck::cast_slice(source));
-        }
+        let bytes: Cow<'_, [u8]> = if row_bytes == padded {
+            let raw: &[u8] = bytemuck::cast_slice(data);
+            Cow::Borrowed(raw)
+        } else {
+            let mut bytes = vec![0u8; padded * height as usize];
+            for row in 0..height as usize {
+                let source = &data[row * width as usize..(row + 1) * width as usize];
+                let destination = &mut bytes[row * padded..row * padded + row_bytes];
+                destination.copy_from_slice(bytemuck::cast_slice(source));
+            }
+            Cow::Owned(bytes)
+        };
         self.queue.write_texture(
             wgpu::ImageCopyTexture {
                 texture: &texture,
@@ -2866,6 +2872,89 @@ mod tests {
                 (round_trip - value).abs() <= value.abs() * 0.001 + 1.0e-7,
                 "half round trip failed for {value}: got {round_trip}"
             );
+        }
+    }
+
+    #[test]
+    fn upload_rgba32f_handles_aligned_and_padded_rows() {
+        let Some(renderer) = gpu_renderer_for_test() else {
+            return;
+        };
+        for width in [16u32, 3u32] {
+            let height = 2u32;
+            let mut data = Vec::new();
+            for y in 0..height {
+                for x in 0..width {
+                    data.push([
+                        x as f32 + 0.25,
+                        y as f32 + 0.5,
+                        (x + y * width) as f32,
+                        (x ^ y) as f32 + 0.75,
+                    ]);
+                }
+            }
+            let texture = renderer
+                .upload_rgba32f("upload test", width, height, &data)
+                .unwrap();
+            let row_bytes = width * 16;
+            let padded = align_to(row_bytes, 256);
+            let buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("upload test readback"),
+                size: u64::from(padded) * u64::from(height),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = renderer.device.create_command_encoder(
+                &wgpu::CommandEncoderDescriptor {
+                    label: Some("upload test readback encoder"),
+                },
+            );
+            encoder.copy_texture_to_buffer(
+                wgpu::ImageCopyTexture {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::ImageCopyBuffer {
+                    buffer: &buffer,
+                    layout: wgpu::ImageDataLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded),
+                        rows_per_image: Some(height),
+                    },
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            renderer.queue.submit([encoder.finish()]);
+            let slice = buffer.slice(..);
+            let (sender, receiver) = std::sync::mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+            renderer.device.poll(wgpu::Maintain::Wait);
+            receiver.recv().unwrap().unwrap();
+            let bytes = slice.get_mapped_range();
+            for y in 0..height as usize {
+                let row_start = y * padded as usize;
+                for x in 0..width as usize {
+                    let offset = row_start + x * 16;
+                    let actual: [f32; 4] =
+                        bytemuck::pod_read_unaligned(&bytes[offset..offset + 16]);
+                    let expected = data[y * width as usize + x];
+                    assert_eq!(
+                        actual.map(f32::to_bits),
+                        expected.map(f32::to_bits),
+                        "width {width} texel ({x}, {y})"
+                    );
+                }
+            }
+            drop(bytes);
+            buffer.unmap();
         }
     }
 
