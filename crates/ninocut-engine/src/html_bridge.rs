@@ -12,7 +12,7 @@ use ninocut_scene::{
 use ninocut_html::style::{
     BackgroundBox, BackgroundClip, BackgroundEdge, BackgroundImage, BackgroundOrigin,
     BackgroundPosition, BackgroundPositionComponent, BackgroundRepeat, BackgroundRepeatAxis,
-    BackgroundSize, BorderStyle, ComputedStyle, GradientStop as HtmlGradientStop,
+    BackgroundSize, BorderStyle, ComputedStyle, GradientStop as HtmlGradientStop, OutlineStyle,
     Overflow, RadialShape as HtmlRadialShape, TransformOp, TextAlign as HtmlTextAlign,
     TextStyle as HtmlTextStyle,
 };
@@ -388,6 +388,79 @@ fn materialize_box(
             created,
             warnings,
         )?;
+    }
+    if let Some(style) = style {
+        materialize_outline(scene, &group_id, layout_box, style, created, warnings)?;
+    }
+    Ok(())
+}
+
+fn materialize_outline(
+    scene: &mut Scene,
+    group_id: &NodeId,
+    layout_box: &LayoutBox,
+    style: &ComputedStyle,
+    created: &mut Vec<NodeId>,
+    warnings: &mut Vec<RenderWarning>,
+) -> crate::EngineResult<()> {
+    let border = layout_box.border_box();
+    let Some(geometry) = outline_geometry(style, border) else {
+        return Ok(());
+    };
+    match geometry.style {
+        OutlineStyle::None => {}
+        OutlineStyle::Solid => {
+            let outline_id = unique_id(scene, &format!("{group_id}:outline"))?;
+            let mut node = Node::rect(
+                outline_id.clone(),
+                Vec2::new(geometry.outer.width, geometry.outer.height),
+            );
+            node.transform.position = Vec3::new(
+                geometry.outer.x - border.x,
+                geometry.outer.y - border.y,
+                0.0,
+            );
+            if let NodeKind::Rect { corner_radii, .. } = &mut node.kind {
+                *corner_radii = CornerRadii::uniform(geometry.radius);
+            }
+            node.material.fill = None;
+            node.material.stroke = Some(ninocut_scene::Stroke {
+                color: geometry.color,
+                width: geometry.width,
+            });
+            scene.add_node(node)?;
+            scene.reparent(&outline_id, Some(group_id), None)?;
+            created.push(outline_id);
+        }
+        OutlineStyle::Dashed | OutlineStyle::Dotted => {
+            if geometry.radius > 0.0 {
+                push_materialize_warning(
+                    warnings,
+                    "html_materialized_outline_unsupported",
+                    "border-radius on dashed/dotted outlines",
+                );
+                return Ok(());
+            }
+            let (pieces, pattern_scaled) = outline_pieces(&geometry);
+            if pattern_scaled {
+                warnings.push(RenderWarning {
+                    node: None,
+                    code: "html_outline".to_string(),
+                    message: "dashed/dotted outline pattern exceeds 256 segments on a side and is scaled to at most 256 segments per side in materialized nodes".to_string(),
+                });
+            }
+            let base_x = geometry.outer.x - border.x;
+            let base_y = geometry.outer.y - border.y;
+            for (index, piece) in pieces.iter().enumerate() {
+                let outline_id = unique_id(scene, &format!("{group_id}:outline-{index}"))?;
+                let mut node = Node::rect(outline_id.clone(), Vec2::new(piece.width, piece.height));
+                node.transform.position = Vec3::new(base_x + piece.x, base_y + piece.y, 0.0);
+                node.material.fill = Some(piece.color);
+                scene.add_node(node)?;
+                scene.reparent(&outline_id, Some(group_id), None)?;
+                created.push(outline_id);
+            }
+        }
     }
     Ok(())
 }
@@ -848,6 +921,20 @@ fn paint_box(
         );
     }
 
+    if let Some(style) = style {
+        paint_outline(
+            style,
+            layout_box,
+            origin,
+            world,
+            1.0,
+            clip,
+            html_node,
+            display,
+            warnings,
+        );
+    }
+
     if isolate && display.layers.len() > start {
         let inner = display.layers.split_off(start);
         display.push(
@@ -1080,6 +1167,199 @@ fn push_side_pieces(
                 let segment = (period * duty).min(length - offset);
                 if segment > 0.0 {
                     push(pieces, offset, segment);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OutlineGeometry {
+    pub outer: Rect,
+    pub width: f32,
+    pub offset: f32,
+    pub color: Color,
+    pub style: OutlineStyle,
+    pub radius: f32,
+}
+
+pub(crate) fn outline_geometry(style: &ComputedStyle, border: Rect) -> Option<OutlineGeometry> {
+    if !style.outline_style.is_visible() {
+        return None;
+    }
+    let width = if style.outline_width.is_finite() {
+        style.outline_width.max(0.0)
+    } else {
+        0.0
+    };
+    if !(width > 0.0) || !(style.outline_color.a > 0.0) {
+        return None;
+    }
+    let offset = finite_or_zero(style.outline_offset);
+    let outer_delta = offset + width;
+    let outer_width = border.width + outer_delta * 2.0;
+    let outer_height = border.height + outer_delta * 2.0;
+    if !outer_width.is_finite()
+        || !outer_height.is_finite()
+        || !(outer_width > 0.0)
+        || !(outer_height > 0.0)
+    {
+        return None;
+    }
+    let outer = Rect::new(
+        border.x - outer_delta,
+        border.y - outer_delta,
+        outer_width,
+        outer_height,
+    );
+    let base_radius = html_radius(style, border);
+    let radius = if base_radius > 0.0 {
+        let inner_radius = (base_radius + offset).max(0.0);
+        (inner_radius + width)
+            .max(0.0)
+            .min(outer_width.min(outer_height) * 0.5)
+    } else {
+        0.0
+    };
+    Some(OutlineGeometry {
+        outer,
+        width,
+        offset,
+        color: style.outline_color,
+        style: style.outline_style,
+        radius,
+    })
+}
+
+fn outline_border_style(style: OutlineStyle) -> BorderStyle {
+    match style {
+        OutlineStyle::None => BorderStyle::None,
+        OutlineStyle::Solid => BorderStyle::Solid,
+        OutlineStyle::Dashed => BorderStyle::Dashed,
+        OutlineStyle::Dotted => BorderStyle::Dotted,
+    }
+}
+
+fn outline_pieces(geometry: &OutlineGeometry) -> (Vec<BorderPiece>, bool) {
+    let side = BorderSide {
+        width: geometry.width,
+        style: outline_border_style(geometry.style),
+        color: geometry.color,
+    };
+    let sides = [side; 4];
+    let mut pieces = Vec::new();
+    let mut pattern_scaled = false;
+    push_border_pieces(
+        &sides,
+        geometry.outer.width,
+        geometry.outer.height,
+        &mut pieces,
+        &mut pattern_scaled,
+    );
+    (pieces, pattern_scaled)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_outline(
+    style: &ComputedStyle,
+    layout_box: &LayoutBox,
+    origin: Vec2,
+    world: Affine,
+    opacity: f32,
+    clip: Rect,
+    html_node: &NodeId,
+    display: &mut DisplayList,
+    warnings: &mut Vec<RenderWarning>,
+) {
+    let border = layout_box.border_box();
+    let Some(geometry) = outline_geometry(style, border) else {
+        return;
+    };
+    match geometry.style {
+        OutlineStyle::None => {}
+        OutlineStyle::Solid => {
+            let layer = Layer::stroke(
+                layer_id(layout_box, html_node, "outline"),
+                Rect::new(
+                    origin.x + geometry.outer.x,
+                    origin.y + geometry.outer.y,
+                    geometry.outer.width,
+                    geometry.outer.height,
+                ),
+                geometry.color,
+                geometry.width,
+                StrokeShape::RoundedRect {
+                    radius: geometry.radius,
+                },
+            )
+            .with_affine(world)
+            .with_opacity(opacity)
+            .with_clip(clip);
+            display.push(layer);
+        }
+        OutlineStyle::Dashed | OutlineStyle::Dotted => {
+            let (pieces, pattern_scaled) = outline_pieces(&geometry);
+            let mut approximations = Vec::new();
+            if geometry.radius > 0.0 {
+                approximations.push(
+                    "dashed/dotted outline pattern with border-radius is clipped to the rounded outer rectangle instead of following the corner curve",
+                );
+            }
+            if pattern_scaled {
+                approximations.push(
+                    "dashed/dotted outline pattern exceeds 256 segments on a side and is scaled to at most 256 segments per side",
+                );
+            }
+            if !approximations.is_empty() {
+                push_warning(
+                    warnings,
+                    html_node,
+                    "html_outline",
+                    &approximations.join("; "),
+                );
+            }
+            let layers: Vec<Layer> = pieces
+                .iter()
+                .enumerate()
+                .map(|(index, piece)| {
+                    Layer::rounded(
+                        layer_id(layout_box, html_node, &format!("outline-{index}")),
+                        Rect::new(
+                            origin.x + geometry.outer.x + piece.x,
+                            origin.y + geometry.outer.y + piece.y,
+                            piece.width,
+                            piece.height,
+                        ),
+                        piece.color,
+                        0.0,
+                    )
+                    .with_affine(world)
+                    .with_opacity(opacity)
+                    .with_clip(clip)
+                })
+                .collect();
+            if geometry.radius > 0.0 {
+                let mask = LayerMask {
+                    shape: RenderMaskShape::Rect {
+                        x: origin.x + geometry.outer.x,
+                        y: origin.y + geometry.outer.y,
+                        width: geometry.outer.width,
+                        height: geometry.outer.height,
+                        corner_radius: geometry.radius,
+                    },
+                    affine: world,
+                    feather: 0.0,
+                    invert: false,
+                    opacity: 1.0,
+                    mode: MaskCombine::Intersect,
+                };
+                display.push(
+                    Layer::group(layer_id(layout_box, html_node, "outline"), layers)
+                        .with_masks(vec![mask]),
+                );
+            } else {
+                for layer in layers {
+                    display.push(layer);
                 }
             }
         }

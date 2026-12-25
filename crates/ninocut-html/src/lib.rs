@@ -420,7 +420,7 @@ pub use style::{
     BackgroundSize, BorderStyle, BoxShadow, BoxSizing, ComputedStyle, Corners,
     Dimension, Display,
     Easing, Edges, FlexDirection, FlexWrap, FontStyle, GradientStop, GridAutoFlow, GridLine,
-    GridPlacement, IterationCount, JustifyContent, LineHeight, LinearGradient, Overflow,
-    OverflowWrap, Position, RadialGradient, RadialShape, Radius, Size, TextAlign, TextShadow,
+    GridPlacement, IterationCount, JustifyContent, LineHeight, LinearGradient, OutlineStyle,
+    Overflow, OverflowWrap, Position, RadialGradient, RadialShape, Radius, Size, TextAlign, TextShadow,
     TextTransform, TextStyle, TrackSize, TransformOp, TransitionSpec, WhiteSpace, WordBreak,
 };

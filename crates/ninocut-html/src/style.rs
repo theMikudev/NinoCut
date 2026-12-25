@@ -342,6 +342,33 @@ impl BorderStyle {
     }
 }
 
+/// Outline line style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutlineStyle {
+    /// No outline.
+    #[default]
+    None,
+    /// Solid line.
+    Solid,
+    /// Dashed line.
+    Dashed,
+    /// Dotted line.
+    Dotted,
+}
+
+impl OutlineStyle {
+    /// Whether an outline with this style is painted.
+    #[must_use]
+    pub const fn is_visible(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
+fn default_outline_width() -> f32 {
+    3.0
+}
+
 /// One corner radius.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Radius {
@@ -1288,6 +1315,18 @@ pub struct ComputedStyle {
     pub border_color: Edges<Color>,
     /// Corner radii.
     pub border_radius: Corners<Radius>,
+    /// Outline width in pixels (CSS initial `medium` = 3px; outlines are not inherited).
+    #[serde(default = "default_outline_width")]
+    pub outline_width: f32,
+    /// Outline style (not inherited; initial none).
+    #[serde(default)]
+    pub outline_style: OutlineStyle,
+    /// Outline color (not inherited; initial currentColor resolved by the cascade).
+    #[serde(default)]
+    pub outline_color: Color,
+    /// Outline offset in pixels (not inherited; negative allowed).
+    #[serde(default)]
+    pub outline_offset: f32,
     /// Text color.
     pub color: Color,
     /// Background color.
@@ -1421,6 +1460,10 @@ impl ComputedStyle {
                 bottom_right: Radius::default(),
                 bottom_left: Radius::default(),
             },
+            outline_width: 3.0,
+            outline_style: OutlineStyle::None,
+            outline_color: Color::BLACK,
+            outline_offset: 0.0,
             color: Color::BLACK,
             background_color: Color::TRANSPARENT,
             background_image: BackgroundImage::None,
