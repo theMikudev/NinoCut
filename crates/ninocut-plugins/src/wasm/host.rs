@@ -61,10 +61,7 @@ fn entrypoint_file_id(metadata: &fs::Metadata) -> (u64, u64) {
 #[cfg(windows)]
 fn entrypoint_file_id(metadata: &fs::Metadata) -> (u64, u64) {
     use std::os::windows::fs::MetadataExt;
-    (
-        u64::from(metadata.volume_serial_number().unwrap_or(0)),
-        metadata.file_index().unwrap_or(0),
-    )
+    (u64::from(metadata.file_attributes()), 0)
 }
 
 #[cfg(not(any(unix, windows)))]

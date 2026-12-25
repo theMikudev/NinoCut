@@ -1104,11 +1104,11 @@ fn asset_list_dedups_shared_files_and_maps_references_once() {
     ));
     let duplicate = harness.ok(&with_project(
         &[
-            "asset", "import", source.to_str().unwrap(), "--id", "dup", "--filename", "logo.png",
+            "asset", "import", source.to_str().unwrap(), "--id", "dup",
         ],
         &project,
     ));
-    assert_eq!(duplicate["path"], "assets/logo.png");
+    assert_eq!(duplicate["path"], "assets/source.png");
     assert_eq!(duplicate["reused"], true);
 
     harness.ok(&with_project(
