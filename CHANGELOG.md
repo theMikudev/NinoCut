@@ -9,6 +9,19 @@ may contain breaking changes.
 
 ### Added
 
+- **Bounded WMF/EMF raster codecs (M35, branch CI 51848276189):** pure-Rust
+  no-dependency strict little-endian Enhanced Metafile (`.emf`) and Windows
+  Metafile (`.wmf`) decoders/encoders with validated headers/records/EOF and
+  a bounded raster subset (SRCCOPY, identity transform, 1/4/8/16/24/32-bit
+  BI_RGB/BI_BITFIELDS DIBs, nearest-neighbor scaling/mirroring/clipping)
+  composited onto opaque white RGBA8; deterministic Extension2 +
+  EMR_STRETCHDIBITS + EOF and placeable + standard + META_STRETCHDIB + EOF
+  encoders dropping alpha. Other records/ROPs/transforms/blends/compressed
+  DIBs typed unsupported, malformed typed decode; bounds 16,384 px side /
+  64 Mi pixels / 256 MiB. Probe `emf`/`wmf` metadata, CLI convert/probe/frames/
+  capabilities, engine assets `.emf`/`.wmf` (`image_emf`/`image_wmf`), docs and
+  skills updated. Limits: raster subset only (no vector/text playback).
+
 - **BC6H and BC7 decode for DDS/KTX2 (M35, branch CI 51834814161):**
   pure-Rust no-dependency deterministic block decoders: BC7 modes 0-7
   (P-bits, rotation, index selection, 1-3 subsets, anchor fixup, straight

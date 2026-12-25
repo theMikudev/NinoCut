@@ -1652,7 +1652,22 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   color_type/compression; CLI convert/probe/frames/capabilities, `.cin` asset
   `image_cineon`, docs/skills/tests; limits no alpha encode/other depths/
   channels/packing/interleave/sign/sense/multi-image/animation/log
-  conversion), PICT/WMF/EMF, and PCX-adjacent legacy image formats;
+  conversion), PICT, and PCX-adjacent legacy image formats;
+  **WMF/EMF raster subset implemented** (branch CI 51848276189; pure-Rust
+  no-deps strict little-endian EMF (`0x464D4520`, 88/100/108+ header, aligned
+  records, exact EMR_EOF) and WMF (optional validated placeable header,
+  standard header type 1/2 `0x0300`, word records, exact META_EOF) decode to
+  opaque white RGBA8 via bounded raster records (EMF BITBLT/STRETCHBLT/
+  SETDIBITSTODEVICE/STRETCHDIBITS/ALPHABLEND; WMF DIBBITBLT/DIBSTRETCHBLT/
+  SETDIBTODEV/STRETCHDIB, SRCCOPY/DIB_RGB_COLORS) with 1/4/8/16/24/32-bit
+  BI_RGB/BI_BITFIELDS DIBs, nearest-neighbor scale/mirror/clip; deterministic
+  Extension2+STRETCHDIBITS+EOF / placeable+standard+STRETCHDIB+EOF encoders
+  dropping alpha; other records/ROPs/transforms/blends/compressed DIBs typed
+  unsupported, malformed typed decode; bounds 16,384 side/64 Mi px/256 MiB;
+  probe `emf`/`wmf` bits 8/channels 4/rgba/metafile/video_bits_per_pixel 32
+  (unsupported WMF probe falls back to format wmf without info); CLI
+  convert/probe/frames/capabilities, `.emf`/`.wmf` assets `image_emf`/
+  `image_wmf`, docs/skills/tests; no vector/text playback)
   **CUR cursors and XBM/XPM implemented** (branch CI 50832345494; CUR ICO
   type 2 decode with validated in-bounds hotspots + deterministic single-entry
   PNG CUR encode + CLI --hotspot, XBM strict parser 1=opaque black/0=transparent
