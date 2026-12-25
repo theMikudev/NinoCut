@@ -69,14 +69,8 @@ fn looks_like_xwd_prefix(prefix: &[u8]) -> bool {
     if prefix.len() < 100 {
         return false;
     }
-    let byte_order = [prefix[28], prefix[29], prefix[30], prefix[31]];
-    let big_endian = if byte_order == [0, 0, 0, 0] {
-        false
-    } else if byte_order == [0, 0, 0, 1] {
-        true
-    } else {
-        return false;
-    };
+    // The XWD v7 header is always big-endian; byte_order at offset 28 only
+    // selects pixel data word/bit order (0 LSBFirst or 1 MSBFirst).
     let field = |index: usize| -> u32 {
         let offset = index * 4;
         let raw = [
@@ -85,13 +79,10 @@ fn looks_like_xwd_prefix(prefix: &[u8]) -> bool {
             prefix[offset + 2],
             prefix[offset + 3],
         ];
-        if big_endian {
-            u32::from_be_bytes(raw)
-        } else {
-            u32::from_le_bytes(raw)
-        }
+        u32::from_be_bytes(raw)
     };
-    field(1) == 7
+    matches!(field(7), 0 | 1)
+        && field(1) == 7
         && field(0) >= 100
         && field(2) <= 2
         && (1..=32).contains(&field(3))

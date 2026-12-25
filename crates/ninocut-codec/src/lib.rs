@@ -50,9 +50,9 @@
 //! type 2, 1/8/24/32-bit depths, equal-RGB colormaps, deterministic 24-bit
 //! BGR standard encode), SGI RGB (.sgi/.rgb/.bw/.rgba big-endian 512-byte
 //! header, verbatim/RLE bpc=1, 1..=4 channels to straight RGBA8, deterministic
-//! 24-bit RGB verbatim encode), XWD (X Window Dump v7 header, ZPixmap/XYBitmap/
-//! XYPixmap, TrueColor masks/indexed tables/grayscale, deterministic 32-bit
-//! little-endian TrueColor encode), DPX (big/little-endian header, 8/10/16-bit
+//! 24-bit RGB verbatim encode), XWD (X Window Dump v7 big-endian header,
+//! ZPixmap/XYBitmap/XYPixmap with Xlib XY packing, TrueColor masks/indexed
+//! tables/grayscale, deterministic 32-bit TrueColor encode), DPX (big/little-endian header, 8/10/16-bit
 //! single-element Luma/RGB/RGBA/ABGR raw data with packed and filled 10-bit
 //! packings, deterministic 10-bit RGB filled Method A big-endian encode),
 //! Cineon (.cin big-endian 1024-byte header, 10-bit RGB three-samples-per-word
@@ -300,7 +300,7 @@ pub use dpx::{
 };
 pub use xwd::{
     MAX_XWD_COLORS, MAX_XWD_DIMENSION, MAX_XWD_INPUT_BYTES, MAX_XWD_OUTPUT_BYTES,
-    MAX_XWD_PIXELS, MAX_XWD_WORKING_BYTES, decode_xwd, encode_xwd,
+    MAX_XWD_PIXELS, MAX_XWD_TRUECOLOR_COLORS, MAX_XWD_WORKING_BYTES, decode_xwd, encode_xwd,
 };
 pub use theora::{decode_theora_ogv, encode_theora_ogv};
 pub use tiff::{

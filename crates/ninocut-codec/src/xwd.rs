@@ -2,50 +2,64 @@
 //!
 //! Decoding accepts a version 7 XWD file (XWDFileHeader, 100 bytes) bounded to
 //! 16,384 pixels per side, 64 Mi pixels, 256 MiB input/output, and 256 MiB
-//! decoded image data. The header endianness is selected from the fixed
-//! `byte_order` field at byte offset 28: LSBFirst (0) is a little-endian
-//! header, MSBFirst (1) is a big-endian header; any other byte pattern is
-//! `CodecError::Decode`. `header_size` must be at least 100 and within the
-//! input; the bytes between the 100-byte header and `header_size` (the window
-//! name, including its optional trailing NUL) are ignored.
+//! decoded image data. The 100-byte header and every XWDColor entry are always
+//! big-endian (network byte order). The `byte_order` field at byte offset 28
+//! describes only pixel data word byte order (LSBFirst 0 or MSBFirst 1); any
+//! other value is `CodecError::Decode`. `header_size` must be at least 100
+//! and within the input; the bytes between the 100-byte header and
+//! `header_size` (the window name, including its optional trailing NUL) are
+//! ignored.
 //!
 //! Supported layouts:
 //! - ZPixmap (2): 1/8/16/24/32-bit pixels. TrueColor (4) extracts red, green,
 //!   and blue from contiguous, non-overlapping, nonzero masks within the
-//!   pixmap depth (scaled to 8 bits with rounding); PseudoColor (3) and
-//!   StaticColor (2) index the XWDColor table for 1- and 8-bit pixels;
-//!   StaticGray (0) and GrayScale (1) decode an optional XWDColor table
-//!   (indexed, up to 8-bit indices) or a grayscale ramp (1/8/16-bit pixels).
+//!   pixmap depth (scaled to 8 bits with rounding); an optional big-endian
+//!   XWDColor table (up to 65,536 entries; entries must have flags 0x07 and
+//!   pad 0) is accepted and ignored for pixel extraction, matching Xorg xwd
+//!   output. PseudoColor (3) and StaticColor (2) index the XWDColor table for
+//!   1- and 8-bit pixels; StaticGray (0) and GrayScale (1) decode an optional
+//!   XWDColor table (indexed, up to 8-bit indices) or a grayscale ramp
+//!   (1/8/16-bit pixels).
 //! - XYBitmap (0): depth 1, bits_per_pixel 1; a single 1-bit plane decoded
-//!   with `bitmap_bit_order` (LSBFirst 0 or MSBFirst 1), palette or black/white.
+//!   with Xlib XY semantics: pixels start at `x + xoffset`, bits are packed in
+//!   `bitmap_unit` (8/16/32, at most `bitmap_pad`) units normalized using
+//!   `byte_order` and `bitmap_bit_order` (LSBFirst 0 or MSBFirst 1), palette
+//!   or black/white.
 //! - XYPixmap (1): 1-bit planes in most-significant to least-significant bit
 //!   order for depth 1..=32 (`bits_per_pixel` 1 or equal to the depth),
-//!   interpreted as TrueColor masks, an indexed XWDColor table (depth <= 8),
-//!   or a grayscale ramp (depth <= 32).
+//!   using the same Xlib XY packing as XYBitmap, interpreted as TrueColor
+//!   masks, an indexed XWDColor table (depth <= 8), or a grayscale ramp
+//!   (depth <= 32).
 //!
-//! XWDColor entries are 12 bytes in header byte order: u32 pixel, u16 red,
-//! green, blue, u8 flags, u8 pad. Color table entries must have unique
+//! XWDColor entries are 12 bytes big-endian: u32 pixel, u16 red, green, blue,
+//! u8 flags, u8 pad. Indexed/grayscale color table entries must have unique
 //! in-range pixel values, flags exactly 0x07, pad 0, and 16-bit RGB channels
 //! are reduced to 8 bits by taking the high byte. Every pixel referenced by
 //! an indexed image must exist in the table. DirectColor (5), unknown visual
 //! classes, unsupported pixmap formats, unsupported bits_per_pixel values,
-//! TrueColor color tables, and grayscale color tables for >8-bit pixels are
-//! typed `CodecError::Unsupported`.
+//! indexed color tables over 256 entries, TrueColor tables over 65,536
+//! entries, and grayscale color tables for >8-bit pixels are typed
+//! `CodecError::Unsupported`.
 //!
-//! `bytes_per_line` must be at least ceil(width * bits_per_pixel / 8) for
-//! ZPixmap or ceil(width / 8) for XY formats; extra row padding bytes and
-//! padding bits are ignored (not required to be zero). The image data must
-//! fill exactly the remaining input (planes are `depth * bytes_per_line *
-//! height` for XYPixmap); truncated, overrunning, malformed, or trailing
-//! input is `CodecError::Decode`. XWD has no alpha channel: every decoded
-//! pixel is straight-alpha RGBA8 with alpha 255 (opaque).
+//! `bytes_per_line` must be at least the XCreateImage rounded stride: for
+//! ZPixmap ceil(width * bits_per_pixel / bitmap_pad) * (bitmap_pad / 8)
+//! bytes, and for XY formats ceil((width + xoffset) / bitmap_pad) *
+//! (bitmap_pad / 8) bytes. Extra row padding bytes and padding bits are
+//! ignored (not required to be zero). XY formats require `bitmap_unit` and
+//! `bitmap_pad` in 8/16/32 with `bitmap_unit <= bitmap_pad`, and
+//! `bitmap_bit_order` 0/1. The image data must fill exactly the remaining
+//! input (planes are `depth * bytes_per_line * height` for XYPixmap);
+//! truncated, overrunning, malformed, or trailing input is
+//! `CodecError::Decode`. XWD has no alpha channel: every decoded pixel is
+//! straight-alpha RGBA8 with alpha 255 (opaque).
 //!
-//! Encoding writes a deterministic little-endian (`byte_order` 0) XWD v7
-//! ZPixmap TrueColor image with 32 bits per pixel (depth 24), standard masks
-//! red `0x00FF0000`, green `0x0000FF00`, blue `0x000000FF`,
-//! `bits_per_rgb` 8, `bitmap_unit`/`bitmap_pad` 32, `bytes_per_line` =
-//! width * 4, window name `NinoCut\0` (`header_size` 108), and little-endian
-//! B, G, R, 0 pixels. Alpha is dropped to opaque 255.
+//! Encoding writes a deterministic XWD v7 ZPixmap TrueColor image with a
+//! big-endian header and `byte_order` 0 (LSBFirst 32-bit pixel words), 32
+//! bits per pixel (depth 24), standard masks red `0x00FF0000`, green
+//! `0x0000FF00`, blue `0x000000FF`, `bits_per_rgb` 8, `bitmap_unit`/
+//! `bitmap_pad` 32, `bytes_per_line` = width * 4, window name `NinoCut\0`
+//! (`header_size` 108), and LSBFirst B, G, R, 0 pixel bytes. Alpha is dropped
+//! to opaque 255.
 
 use crate::{CodecError, ContainerFormat, Frame, MediaInfo};
 
@@ -61,6 +75,8 @@ pub const MAX_XWD_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_XWD_WORKING_BYTES: u64 = 256 * 1024 * 1024;
 /// Maximum XWDColor entries retained for indexed images.
 pub const MAX_XWD_COLORS: usize = 256;
+/// Maximum accepted TrueColor XWDColor table entries (ignored for pixels).
+pub const MAX_XWD_TRUECOLOR_COLORS: usize = 65_536;
 
 const XWD_HEADER_BYTES: usize = 100;
 const XWD_FILE_VERSION: u32 = 7;
@@ -152,6 +168,8 @@ struct XwdHeader {
     width: u32,
     height: u32,
     bits_per_pixel: u32,
+    xoffset: usize,
+    bitmap_unit_bits: usize,
     byte_order_lsb: bool,
     bit_order_msb: bool,
     bytes_per_line: usize,
@@ -215,21 +233,8 @@ fn read_xwd_fields(bytes: &[u8]) -> Result<XwdFields, CodecError> {
             bytes.len()
         )));
     }
-    let byte_order_bytes = [
-        bytes[28],
-        bytes[29],
-        bytes[30],
-        bytes[31],
-    ];
-    let big_endian = if byte_order_bytes == [0, 0, 0, 0] {
-        false
-    } else if byte_order_bytes == [0, 0, 0, 1] {
-        true
-    } else {
-        return Err(decode_error(format!(
-            "invalid XWD byte_order field bytes {byte_order_bytes:02X?}; expected LSBFirst 0 (little-endian) or MSBFirst 1 (big-endian)"
-        )));
-    };
+    // The XWD v7 header is always big-endian (network byte order); byte_order
+    // only describes the pixel data word/bit byte order.
     let field = |index: usize| -> u32 {
         let offset = index * 4;
         let raw = [
@@ -238,11 +243,7 @@ fn read_xwd_fields(bytes: &[u8]) -> Result<XwdFields, CodecError> {
             bytes[offset + 2],
             bytes[offset + 3],
         ];
-        if big_endian {
-            u32::from_be_bytes(raw)
-        } else {
-            u32::from_le_bytes(raw)
-        }
+        u32::from_be_bytes(raw)
     };
     let fields = XwdFields {
         header_size: field(0),
@@ -282,9 +283,9 @@ fn read_xwd_fields(bytes: &[u8]) -> Result<XwdFields, CodecError> {
 
 /// True when the prefix starts with a plausible version 7 XWD header.
 ///
-/// XWD has no signature; classification validates the fixed endianness word,
-/// version 7, and pixmap format 0..=2 without requiring the complete image
-/// data. Full header, dimensions, palette, mask, layout, and data validation
+/// XWD has no signature; classification validates the big-endian version 7
+/// header's byte_order field (0/1) and pixmap format 0..=2 without requiring
+/// the complete image data. Full header, dimensions, palette, mask, layout, and data validation
 /// happens in the parser/probe so malformed fields keep their typed
 /// decode/unsupported errors.
 pub(crate) fn looks_like_xwd(prefix: &[u8]) -> bool {
@@ -335,16 +336,19 @@ fn parse_channel_mask(
     })
 }
 
-fn parse_xwd_palette(
+fn color_table_range(
     bytes: &[u8],
     start: usize,
     ncolors: usize,
-    little_endian: bool,
-    max_index: usize,
-) -> Result<Vec<Option<[u8; 3]>>, CodecError> {
+) -> Result<(usize, usize), CodecError> {
     let table_bytes = ncolors
         .checked_mul(XWD_COLOR_BYTES)
         .ok_or_else(|| CodecError::Unsupported("XWD color table size overflows".to_string()))?;
+    if table_bytes > MAX_XWD_INPUT_BYTES {
+        return Err(CodecError::Unsupported(format!(
+            "XWD color table exceeds the {MAX_XWD_INPUT_BYTES}-byte input limit"
+        )));
+    }
     let end = start
         .checked_add(table_bytes)
         .ok_or_else(|| decode_error("XWD color table offset overflows"))?;
@@ -354,15 +358,26 @@ fn parse_xwd_palette(
             bytes.len().saturating_sub(start)
         )));
     }
+    Ok((start, end))
+}
+
+fn parse_xwd_palette(
+    bytes: &[u8],
+    start: usize,
+    ncolors: usize,
+    max_index: usize,
+) -> Result<Vec<Option<[u8; 3]>>, CodecError> {
+    let (start, end) = color_table_range(bytes, start, ncolors)?;
     let table = &bytes[start..end];
     let mut palette = vec![None; max_index];
     for entry_index in 0..ncolors {
         let offset = entry_index * XWD_COLOR_BYTES;
         let entry = &table[offset..offset + XWD_COLOR_BYTES];
-        let pixel = read_u32_endian(&entry[0..4], little_endian);
-        let red = read_u16_endian(&entry[4..6], little_endian);
-        let green = read_u16_endian(&entry[6..8], little_endian);
-        let blue = read_u16_endian(&entry[8..10], little_endian);
+        // XWDColor entries are always big-endian regardless of byte_order.
+        let pixel = u32::from_be_bytes([entry[0], entry[1], entry[2], entry[3]]);
+        let red = u16::from_be_bytes([entry[4], entry[5]]);
+        let green = u16::from_be_bytes([entry[6], entry[7]]);
+        let blue = u16::from_be_bytes([entry[8], entry[9]]);
         let flags = entry[10];
         let pad = entry[11];
         let pixel_index = usize::try_from(pixel).map_err(|_| {
@@ -393,6 +408,48 @@ fn parse_xwd_palette(
         palette[pixel_index] = Some([(red >> 8) as u8, (green >> 8) as u8, (blue >> 8) as u8]);
     }
     Ok(palette)
+}
+
+fn validate_truecolor_color_table(
+    bytes: &[u8],
+    start: usize,
+    ncolors: usize,
+) -> Result<(), CodecError> {
+    let (start, end) = color_table_range(bytes, start, ncolors)?;
+    let table = &bytes[start..end];
+    for entry_index in 0..ncolors {
+        let offset = entry_index * XWD_COLOR_BYTES;
+        let entry = &table[offset..offset + XWD_COLOR_BYTES];
+        // Parse all big-endian XWDColor fields; TrueColor pixel extraction uses
+        // the header masks, so the table values themselves are ignored.
+        let _pixel = u32::from_be_bytes([entry[0], entry[1], entry[2], entry[3]]);
+        let _red = u16::from_be_bytes([entry[4], entry[5]]);
+        let _green = u16::from_be_bytes([entry[6], entry[7]]);
+        let _blue = u16::from_be_bytes([entry[8], entry[9]]);
+        let flags = entry[10];
+        let pad = entry[11];
+        if flags != 0x07 {
+            return Err(decode_error(format!(
+                "XWD TrueColor color table entry {entry_index} has invalid flags 0x{flags:02X} (expected 0x07)"
+            )));
+        }
+        if pad != 0 {
+            return Err(decode_error(format!(
+                "XWD TrueColor color table entry {entry_index} has nonzero pad byte 0x{pad:02X}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn xcreate_image_row_bytes(bits: u64, pad: u32) -> Option<u64> {
+    // Xlib ROUNDUP(nbits, pad) = ceil(nbits / pad) * (pad / 8) bytes.
+    let pad = u64::from(pad);
+    if pad == 0 || pad % 8 != 0 {
+        return None;
+    }
+    let units = bits.checked_add(pad - 1)? / pad;
+    units.checked_mul(pad / 8)
 }
 
 fn parse_xwd_header(bytes: &[u8]) -> Result<XwdHeader, CodecError> {
@@ -519,12 +576,6 @@ fn parse_xwd_header(bytes: &[u8]) -> Result<XwdHeader, CodecError> {
             fields.colormap_entries
         )));
     }
-    if fields.ncolors > MAX_XWD_COLORS as u32 {
-        return Err(CodecError::Unsupported(format!(
-            "XWD color table has {} entries, exceeding the {MAX_XWD_COLORS}-entry limit",
-            fields.ncolors
-        )));
-    }
     let visual = fields.visual_class;
     if visual > VISUAL_DIRECT_COLOR {
         return Err(decode_error(format!(
@@ -535,6 +586,19 @@ fn parse_xwd_header(bytes: &[u8]) -> Result<XwdHeader, CodecError> {
         return Err(CodecError::Unsupported(
             "XWD DirectColor visuals are not supported".to_string(),
         ));
+    }
+    if visual == VISUAL_TRUE_COLOR {
+        if fields.ncolors as usize > MAX_XWD_TRUECOLOR_COLORS {
+            return Err(CodecError::Unsupported(format!(
+                "XWD TrueColor color table has {} entries, exceeding the {MAX_XWD_TRUECOLOR_COLORS}-entry limit",
+                fields.ncolors
+            )));
+        }
+    } else if fields.ncolors > MAX_XWD_COLORS as u32 {
+        return Err(CodecError::Unsupported(format!(
+            "XWD color table has {} entries, exceeding the {MAX_XWD_COLORS}-entry limit",
+            fields.ncolors
+        )));
     }
 
     let (plane_count, row_needed, xy_planes, probe_bits_per_pixel) = match format {
@@ -547,7 +611,8 @@ fn parse_xwd_header(bytes: &[u8]) -> Result<XwdHeader, CodecError> {
             let row_bits = u64::from(width)
                 .checked_mul(u64::from(bpp))
                 .ok_or_else(|| CodecError::Unsupported("XWD scanline size overflows".to_string()))?;
-            let row_needed_u64 = (row_bits + 7) / 8;
+            let row_needed_u64 = xcreate_image_row_bytes(row_bits, fields.bitmap_pad)
+                .ok_or_else(|| CodecError::Unsupported("XWD scanline size overflows".to_string()))?;
             let row_needed = usize::try_from(row_needed_u64).map_err(|_| {
                 CodecError::Unsupported("XWD scanline size overflows usize".to_string())
             })?;
@@ -564,7 +629,17 @@ fn parse_xwd_header(bytes: &[u8]) -> Result<XwdHeader, CodecError> {
                     "XWD XYBitmap requires bits_per_pixel 1, got {bpp}"
                 )));
             }
-            let row_needed_u64 = (u64::from(width) + 7) / 8;
+            if fields.bitmap_unit > fields.bitmap_pad {
+                return Err(decode_error(format!(
+                    "XWD XY formats require bitmap_unit {} <= bitmap_pad {}",
+                    fields.bitmap_unit, fields.bitmap_pad
+                )));
+            }
+            let row_bits = u64::from(width)
+                .checked_add(u64::from(fields.xoffset))
+                .ok_or_else(|| CodecError::Unsupported("XWD bitmap row size overflows".to_string()))?;
+            let row_needed_u64 = xcreate_image_row_bytes(row_bits, fields.bitmap_pad)
+                .ok_or_else(|| CodecError::Unsupported("XWD bitmap row size overflows".to_string()))?;
             let row_needed = usize::try_from(row_needed_u64).map_err(|_| {
                 CodecError::Unsupported("XWD bitmap row size overflows usize".to_string())
             })?;
@@ -576,9 +651,19 @@ fn parse_xwd_header(bytes: &[u8]) -> Result<XwdHeader, CodecError> {
                     "XWD XYPixmap requires bits_per_pixel 1 (or pixmap_depth), got {bpp}"
                 )));
             }
+            if fields.bitmap_unit > fields.bitmap_pad {
+                return Err(decode_error(format!(
+                    "XWD XY formats require bitmap_unit {} <= bitmap_pad {}",
+                    fields.bitmap_unit, fields.bitmap_pad
+                )));
+            }
             let plane_count = usize::try_from(depth)
                 .map_err(|_| CodecError::Unsupported("XWD plane count overflows usize".to_string()))?;
-            let row_needed_u64 = (u64::from(width) + 7) / 8;
+            let row_bits = u64::from(width)
+                .checked_add(u64::from(fields.xoffset))
+                .ok_or_else(|| CodecError::Unsupported("XWD bitmap row size overflows".to_string()))?;
+            let row_needed_u64 = xcreate_image_row_bytes(row_bits, fields.bitmap_pad)
+                .ok_or_else(|| CodecError::Unsupported("XWD bitmap row size overflows".to_string()))?;
             let row_needed = usize::try_from(row_needed_u64).map_err(|_| {
                 CodecError::Unsupported("XWD bitmap row size overflows usize".to_string())
             })?;
@@ -595,7 +680,8 @@ fn parse_xwd_header(bytes: &[u8]) -> Result<XwdHeader, CodecError> {
     })?;
     if bytes_per_line < row_needed {
         return Err(decode_error(format!(
-            "XWD bytes_per_line {bytes_per_line} is shorter than the required {row_needed} byte(s)"
+            "XWD bytes_per_line {bytes_per_line} is shorter than the required {row_needed} byte(s) for bitmap_pad {}",
+            fields.bitmap_pad
         )));
     }
     let working_bytes = u64::from(fields.bytes_per_line)
@@ -636,7 +722,7 @@ fn parse_xwd_header(bytes: &[u8]) -> Result<XwdHeader, CodecError> {
         )));
     }
 
-    let little_endian = fields.byte_order == 0;
+    let byte_order_lsb = fields.byte_order == 0;
     if !xy_planes && visual != VISUAL_TRUE_COLOR && depth != bpp {
         return Err(decode_error(format!(
             "XWD non-truecolor image requires pixmap_depth equal to bits_per_pixel, got depth {depth} and bits_per_pixel {bpp}"
@@ -646,9 +732,7 @@ fn parse_xwd_header(bytes: &[u8]) -> Result<XwdHeader, CodecError> {
     let (layout, color_type, channels, bits_per_channel) = match visual {
         VISUAL_TRUE_COLOR => {
             if fields.ncolors != 0 {
-                return Err(CodecError::Unsupported(
-                    "XWD TrueColor images with color table entries are not supported".to_string(),
-                ));
+                validate_truecolor_color_table(bytes, header_size, ncolors)?;
             }
             let red = parse_channel_mask(fields.red_mask, depth, fields.bits_per_rgb, "red")?;
             let green = parse_channel_mask(fields.green_mask, depth, fields.bits_per_rgb, "green")?;
@@ -688,13 +772,7 @@ fn parse_xwd_header(bytes: &[u8]) -> Result<XwdHeader, CodecError> {
                 )));
             }
             let max_index = 1usize << value_bits;
-            let palette = parse_xwd_palette(
-                bytes,
-                header_size,
-                ncolors,
-                little_endian,
-                max_index,
-            )?;
+            let palette = parse_xwd_palette(bytes, header_size, ncolors, max_index)?;
             (
                 XwdLayout::Indexed {
                     palette,
@@ -727,13 +805,7 @@ fn parse_xwd_header(bytes: &[u8]) -> Result<XwdHeader, CodecError> {
                     )));
                 }
                 let max_index = 1usize << value_bits;
-                let palette = parse_xwd_palette(
-                    bytes,
-                    header_size,
-                    ncolors,
-                    little_endian,
-                    max_index,
-                )?;
+                let palette = parse_xwd_palette(bytes, header_size, ncolors, max_index)?;
                 (
                     XwdLayout::Indexed {
                         palette,
@@ -767,11 +839,15 @@ fn parse_xwd_header(bytes: &[u8]) -> Result<XwdHeader, CodecError> {
     };
     let pixels_usize = usize::try_from(pixels)
         .map_err(|_| CodecError::Unsupported("XWD pixel count overflows usize".to_string()))?;
+    let xoffset = usize::try_from(fields.xoffset)
+        .map_err(|_| CodecError::Unsupported("XWD xoffset overflows usize".to_string()))?;
     Ok(XwdHeader {
         width,
         height,
         bits_per_pixel: bpp,
-        byte_order_lsb: little_endian,
+        xoffset,
+        bitmap_unit_bits: fields.bitmap_unit as usize,
+        byte_order_lsb,
         bit_order_msb: fields.bitmap_bit_order == 1,
         bytes_per_line,
         pixels: pixels_usize,
@@ -787,13 +863,45 @@ fn parse_xwd_header(bytes: &[u8]) -> Result<XwdHeader, CodecError> {
     })
 }
 
+fn xy_pixel_bit(row: &[u8], x: usize, header: &XwdHeader) -> Result<u32, CodecError> {
+    let xoff = x
+        .checked_add(header.xoffset)
+        .ok_or_else(|| decode_error("XWD XY pixel coordinate overflows"))?;
+    let unit_bits = header.bitmap_unit_bits;
+    let unit_bytes = unit_bits / 8;
+    let unit_start = (xoff / unit_bits)
+        .checked_mul(unit_bytes)
+        .ok_or_else(|| decode_error("XWD XY bitmap unit offset overflows"))?;
+    let unit_end = unit_start
+        .checked_add(unit_bytes)
+        .ok_or_else(|| decode_error("XWD XY bitmap unit range overflows"))?;
+    let raw = row
+        .get(unit_start..unit_end)
+        .ok_or_else(|| decode_error("XWD XY bitmap row is truncated"))?;
+    let mut unit = [0u8; 4];
+    unit[..unit_bytes].copy_from_slice(raw);
+    // Xlib XYNORMALIZE: present the bitmap unit in LSBFirst byte and bit
+    // order before indexing the bit inside the unit.
+    if header.byte_order_lsb != !header.bit_order_msb {
+        unit[..unit_bytes].reverse();
+    }
+    if header.bit_order_msb {
+        for byte in &mut unit[..unit_bytes] {
+            *byte = byte.reverse_bits();
+        }
+    }
+    let bit = xoff % unit_bits;
+    Ok(u32::from((unit[bit / 8] >> (bit % 8)) & 1))
+}
+
 /// Decode an XWD stream into a straight-alpha RGBA8 frame (alpha always 255).
 ///
-/// The version 7 header, endianness, layout, masks or color table, row stride,
-/// and exact image data length are validated before allocation. Unsupported
-/// formats/visuals/pixel depths return `CodecError::Unsupported`; malformed,
-/// truncated, overrunning, or trailing input returns `CodecError::Decode`.
-/// XWD has no alpha channel, so output is always opaque.
+/// The version 7 header (always big-endian), layout, masks or color table,
+/// row stride, pixel byte order, and exact image data length are validated
+/// before allocation. Unsupported formats/visuals/pixel depths return
+/// `CodecError::Unsupported`; malformed, truncated, overrunning, or trailing
+/// input returns `CodecError::Decode`. XWD has no alpha channel, so output is
+/// always opaque.
 pub fn decode_xwd(bytes: &[u8]) -> Result<Frame, CodecError> {
     let header = parse_xwd_header(bytes)?;
     let width = header.width as usize;
@@ -831,16 +939,7 @@ pub fn decode_xwd(bytes: &[u8]) -> Result<Frame, CodecError> {
                     let row = data
                         .get(plane_row_offset..row_end)
                         .ok_or_else(|| decode_error("XWD plane row is truncated"))?;
-                    let byte = row
-                        .get(x / 8)
-                        .copied()
-                        .ok_or_else(|| decode_error("XWD bitmap row is truncated"))?;
-                    let shift = if header.bit_order_msb {
-                        7 - (x % 8)
-                    } else {
-                        x % 8
-                    };
-                    value = (value << 1) | u32::from((byte >> shift) & 1);
+                    value = (value << 1) | xy_pixel_bit(row, x, &header)?;
                 }
                 value
             } else {
@@ -955,8 +1054,9 @@ pub fn decode_xwd(bytes: &[u8]) -> Result<Frame, CodecError> {
 
 /// Encode an RGBA8 frame as a deterministic XWD v7 ZPixmap TrueColor image.
 ///
-/// Output is little-endian (`byte_order` 0), 32 bits per pixel at depth 24,
-/// standard red/green/blue masks, `bytes_per_line` = width * 4, window name
+/// The header is always big-endian, while `byte_order` 0 declares LSBFirst
+/// 32-bit pixel words. Output has 32 bits per pixel at depth 24, standard
+/// red/green/blue masks, `bytes_per_line` = width * 4, window name
 /// `NinoCut\0` (`header_size` 108), and B/G/R/0 pixel bytes. Alpha is
 /// discarded (XWD has no alpha; decoded output is opaque). Dimensions and
 /// output size are bounded to 16,384 per side, 64 Mi pixels, and 256 MiB;
@@ -1030,7 +1130,7 @@ pub fn encode_xwd(frame: &Frame) -> Result<Vec<u8>, CodecError> {
     }
     let mut bytes = Vec::with_capacity(total_bytes);
     let push = |bytes: &mut Vec<u8>, value: u32| {
-        bytes.extend_from_slice(&value.to_le_bytes());
+        bytes.extend_from_slice(&value.to_be_bytes());
     };
     push(&mut bytes, header_size_u32);
     push(&mut bytes, XWD_FILE_VERSION);
