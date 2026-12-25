@@ -1,0 +1,42 @@
+name: Temp session security verification
+
+on:
+  push:
+    branches: [fix/session-watcher-security]
+  workflow_dispatch:
+
+concurrency:
+  group: tmp-session-security-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+  RUST_TEST_THREADS: "1"
+
+jobs:
+  verify:
+    name: ${{ matrix.os }} session security verification
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+      - name: Unit tests for session and watcher
+        run: cargo test --locked -p ninocut-cli --lib session
+      - name: Session integration tests
+        run: cargo test --locked -p ninocut-cli --test sessions
