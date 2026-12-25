@@ -60,7 +60,7 @@ fn has_code(compilation: &Compilation, code: DiagnosticCode) -> bool {
 #[test]
 fn background_placement_defaults_and_non_inheritance() {
     let compilation = compile_with(
-        r#"<div id="parent" style="background-color:#112233;background-image:linear-gradient(#ff0000,#0000ff);background-position:right 10px bottom 20px;background-size:30px 20px;background-repeat:repeat-x"><div id="child" style="width:10px;height:10px"></div></div>"#,
+        r#"<div id="parent" style="background-color:#112233;background-image:linear-gradient(#ff0000,#0000ff);background-position:right 10px bottom 20px;background-size:30px 20px;background-repeat:repeat-x;background-origin:border-box;background-clip:content-box"><div id="child" style="width:10px;height:10px"></div></div>"#,
         "",
     );
     assert!(
@@ -70,6 +70,8 @@ fn background_placement_defaults_and_non_inheritance() {
     );
     let parent = style(&compilation, "parent");
     assert_eq!(parent.background_repeat, BackgroundRepeat::repeat_x());
+    assert_eq!(parent.background_origin, BackgroundOrigin::BorderBox);
+    assert_eq!(parent.background_clip, BackgroundClip::ContentBox);
     match parent.background_position.x {
         BackgroundPositionComponent::Edge {
             edge: BackgroundEdge::Right,
