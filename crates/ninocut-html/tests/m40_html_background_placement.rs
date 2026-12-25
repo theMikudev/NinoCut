@@ -650,6 +650,7 @@ fn background_placement_invalid_and_unsupported_values_are_typed() {
         "#a { background-size: cover 50%; }",
         "#a { background-position: 1px 2px 3px 4px 5px; }",
         "#a { background-position: left 10px right 20px; }",
+        "#a { background-repeat: repeat space round; }",
     ] {
         let compilation = compile_with(r#"<div id="a"></div>"#, css);
         assert!(
@@ -663,7 +664,6 @@ fn background_placement_invalid_and_unsupported_values_are_typed() {
         "#a { background-size: stretch; }",
         "#a { background-position: beyond; }",
         "#a { background-repeat: stretch; }",
-        "#a { background-repeat: repeat space round; }",
         "#a { background-origin: text; }",
         "#a { background-clip: text; }",
         "#a { background: url(image.png); }",
