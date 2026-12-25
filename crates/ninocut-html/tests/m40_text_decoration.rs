@@ -548,27 +548,13 @@ fn text_decoration_does_not_affect_layout_geometry() {
     assert_eq!(decorated.margin, plain.margin);
     assert_eq!(decorated.fragments, plain.fragments);
 
-    let plain_runs: Vec<_> = compilation
-        .layout
-        .iter()
-        .filter_map(|(_, layout_box)| layout_box.text.as_ref())
-        .collect();
-    let decorated_runs: Vec<_> = compilation
-        .layout
-        .iter()
-        .filter_map(|(_, layout_box)| layout_box.text.as_ref())
-        .collect();
-    assert_eq!(plain_runs.len(), decorated_runs.len());
-    for (plain_run, decorated_run) in plain_runs.iter().zip(decorated_runs.iter()) {
-        assert_eq!(plain_run.text, decorated_run.text);
-        assert_eq!(plain_run.style, decorated_run.style);
-        assert_eq!(plain_run.lines, decorated_run.lines);
-        assert!(plain_run.decorations.is_empty());
-    }
+    let plain_run = first_text_run(&compilation, "plain");
     let decorated_run = first_text_run(&compilation, "decorated");
+    assert_eq!(plain_run.text, decorated_run.text);
+    assert_eq!(plain_run.style, decorated_run.style);
+    assert_eq!(plain_run.lines, decorated_run.lines);
+    assert!(plain_run.decorations.is_empty());
     assert!(decorated_run.lines.len() >= 2, "test text should wrap: {:?}", decorated_run.lines);
     assert_eq!(decorated_run.decorations.len(), 1);
-    let decorated_plain_run = first_text_run(&compilation, "plain");
-    assert!(decorated_plain_run.decorations.is_empty());
     assert!(matches!(style(&compilation, "plain").display, Display::Block));
 }
