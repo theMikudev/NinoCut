@@ -639,10 +639,8 @@ impl PluginRegistry {
         let result = (|| -> PluginResult<InstalledPlugin> {
             write_package(&self.root, &stage, manifest, wasm, readme, skills, assets, &record)?;
             fsutil::rename_contained(&self.root, &stage, &target).map_err(|error| {
-                map_rename_error(
-                    error,
-                    format!("cannot publish installed plugin `{}`: {error}", manifest.id),
-                )
+                let message = format!("cannot publish installed plugin `{}`: {error}", manifest.id);
+                map_rename_error(error, message)
             })?;
             Ok(InstalledPlugin {
                 record,
@@ -796,10 +794,8 @@ impl PluginRegistry {
         let result = (|| -> PluginResult<InstalledPlugin> {
             write_package(&self.root, &stage, manifest, wasm, readme, skills, assets, &record)?;
             fsutil::rename_contained(&self.root, &target, &backup).map_err(|error| {
-                map_rename_error(
-                    error,
-                    format!("cannot stage installed plugin `{}`: {error}", manifest.id),
-                )
+                let message = format!("cannot stage installed plugin `{}`: {error}", manifest.id);
+                map_rename_error(error, message)
             })?;
             if let Err(error) = fsutil::rename_contained(&self.root, &stage, &target) {
                 let restore = fsutil::rename_contained(&self.root, &backup, &target);
@@ -870,10 +866,8 @@ impl PluginRegistry {
         let target = self.existing_plugin_dir(id)?;
         let trash = self.fresh_staging_path(id, "remove")?;
         fsutil::rename_contained(&self.root, &target, &trash).map_err(|error| {
-            map_rename_error(
-                error,
-                format!("cannot remove installed plugin `{id}`: {error}"),
-            )
+            let message = format!("cannot remove installed plugin `{id}`: {error}");
+            map_rename_error(error, message)
         })?;
         if let Err(error) = fsutil::remove_tree_contained(&self.root, &trash) {
             let restore = fsutil::rename_contained(&self.root, &trash, &target);
