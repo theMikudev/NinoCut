@@ -178,9 +178,13 @@ pub(crate) fn parse_html(
             continue;
         };
         if nodes.len() >= max_elements {
-            // Iteratively tear down the unprocessed parser subtrees so a deep
-            // malicious document cannot overflow the stack while dropping.
+            // Iteratively tear down the current handle and every unprocessed
+            // parser subtree so a deep malicious document cannot overflow the
+            // stack while dropping. The current handle still owns its children
+            // because it has not been converted into the arena yet, so it must
+            // join the iterative cleanup before returning.
             cleanup.extend(stack.drain(..).map(|(handle, _)| handle));
+            cleanup.push(handle);
             while let Some(handle) = cleanup.pop() {
                 let children: Vec<Handle> = handle.children.borrow().iter().cloned().collect();
                 handle.children.borrow_mut().clear();
@@ -345,6 +349,33 @@ mod tests {
                 "fragment should parse without diagnostics: {diagnostics:?}"
             );
         }
+    }
+
+    #[test]
+    fn resource_limit_tears_down_deep_unprocessed_subtree_iteratively() {
+        use crate::error::CompileError;
+
+        // The limit is reached while the popped handle still owns a deep
+        // unprocessed tail. Returning must drain that subtree iteratively
+        // instead of letting RcDom's recursive drop overflow the stack.
+        let depth = 80_000;
+        let mut source = String::with_capacity(depth * 11);
+        for _ in 0..depth {
+            source.push_str("<div>");
+        }
+        for _ in 0..depth {
+            source.push_str("</div>");
+        }
+        let mut diagnostics = Diagnostics::default();
+        let error = parse_html(&source, 4, &mut diagnostics).expect_err("element limit");
+        assert!(matches!(
+            error,
+            CompileError::ResourceLimit {
+                resource: "elements",
+                limit: 4,
+                actual: 5
+            }
+        ));
     }
 
     #[test]
