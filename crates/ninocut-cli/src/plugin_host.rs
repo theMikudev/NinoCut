@@ -17,8 +17,8 @@ use std::path::PathBuf;
 
 use ninocut_core::{ErrorCode, ErrorInfo, FrameRate, NodeId, Rect};
 use ninocut_plugins::{
-    EffectFrameContext, EffectInput, EffectInputV2, EffectLimits, HostError, PluginError,
-    PluginManifest, PluginRegistry, WasmEffect, WasmHost, MAX_EFFECT_FUEL_LIMIT,
+    EffectFrameContext, EffectInput, EffectInputV2, EffectLimits, HostError, InstalledPlugin,
+    PluginError, PluginManifest, PluginRegistry, WasmEffect, WasmHost, MAX_EFFECT_FUEL_LIMIT,
     MIN_EFFECT_FUEL_LIMIT, OUTPUT_FORMAT_RGBA8,
 };
 use ninocut_render::{
@@ -312,6 +312,9 @@ impl CliPluginHost {
         let mut effects = BTreeMap::new();
         let mut fuel_profiles = Vec::new();
         let mut wasm_hosts: BTreeMap<(u64, u64), WasmHost> = BTreeMap::new();
+        // Validate each unique plugin id once per load; per-attachment params,
+        // padding, media, and fuel checks still run below for every attachment.
+        let mut installed_plugins: BTreeMap<String, InstalledPlugin> = BTreeMap::new();
         let mut register =
             |display_id: &NodeId, node: &Node, in_precomp: bool| -> Result<(), ErrorInfo> {
             let mut enabled_index = 0usize;
@@ -340,9 +343,15 @@ impl CliPluginHost {
                         ),
                     ));
                 }
-                let installed = registry
-                    .get(&effect.plugin)
-                    .map_err(|error| registry_error(&effect.plugin, error))?;
+                let installed = if let Some(installed) = installed_plugins.get(&effect.plugin) {
+                    installed.clone()
+                } else {
+                    let installed = registry
+                        .get(&effect.plugin)
+                        .map_err(|error| registry_error(&effect.plugin, error))?;
+                    installed_plugins.insert(effect.plugin.clone(), installed.clone());
+                    installed
+                };
                 let manifest = installed.manifest.clone();
                 if manifest.effect.media.is_audio() {
                     return Err(ErrorInfo::new(

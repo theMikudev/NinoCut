@@ -1,7 +1,12 @@
 //! Sandboxed WebAssembly effect host built on `wasmtime`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::{Arc, Mutex};
+
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use wasmtime::{
     Caller, Config, Engine, Extern, ExternType, Instance, Linker, Memory, Module, Store,
@@ -46,6 +51,13 @@ struct GuestState {
 pub struct WasmHost {
     engine: Engine,
     limits: EffectLimits,
+    /// Verified compiled modules keyed by `(plugin id, lower-case checksum)`
+    /// for the lifetime of this host. Entries are only inserted after the
+    /// on-disk entrypoint bytes passed size, checksum, header, import, and
+    /// memory validation under this host's engine and limits.
+    module_cache: Arc<Mutex<BTreeMap<(String, String), Module>>>,
+    #[cfg(test)]
+    module_compilations: Arc<AtomicU64>,
 }
 
 /// One instantiated effect plugin.
@@ -86,7 +98,13 @@ impl WasmHost {
         config.wasm_memory64(false);
         let engine =
             Engine::new(&config).map_err(|error| HostError::Backend(error.to_string()))?;
-        Ok(Self { engine, limits })
+        Ok(Self {
+            engine,
+            limits,
+            module_cache: Arc::new(Mutex::new(BTreeMap::new())),
+            #[cfg(test)]
+            module_compilations: Arc::new(AtomicU64::new(0)),
+        })
     }
 
     #[must_use]
@@ -168,46 +186,22 @@ impl WasmHost {
             detail: error.to_string(),
         })?;
 
-        let module = Module::new(&self.engine, &bytes).map_err(|error| HostError::Abi {
-            plugin: id.clone(),
-            detail: format!("not a valid WebAssembly module: {error}"),
-        })?;
-        for import in module.imports() {
-            if import.module() != HOST_MODULE || import.name() != HOST_TRACE {
-                return Err(HostError::UnsupportedImport {
-                    module: import.module().to_string(),
-                    name: import.name().to_string(),
-                });
+        let cache_key = if plugin.record.checksum.trim().is_empty() {
+            None
+        } else {
+            Some((id.clone(), plugin.record.checksum.to_ascii_lowercase()))
+        };
+        let module = if let Some(key) = &cache_key {
+            if let Some(module) = self.cached_module(key)? {
+                module
+            } else {
+                let module = self.compile_module(&id, &bytes)?;
+                self.cache_module(key.clone(), &module)?;
+                module
             }
-            let compatible = match import.ty() {
-                ExternType::Func(function) => {
-                    let params: Vec<ValType> = function.params().collect();
-                    params.len() == 2
-                        && ValType::I32.matches(&params[0])
-                        && ValType::I32.matches(&params[1])
-                        && function.results().next().is_none()
-                }
-                _ => false,
-            };
-            if !compatible {
-                return Err(HostError::Abi {
-                    plugin: id,
-                    detail: format!(
-                        "import `{HOST_MODULE}.{HOST_TRACE}` must have type (i32, i32) -> ()"
-                    ),
-                });
-            }
-        }
-        let minimum_memory = declared_memory_bytes(&module, &id)?;
-        if minimum_memory > self.limits.max_memory_bytes as u64 {
-            return Err(HostError::ResourceLimit {
-                plugin: id,
-                detail: format!(
-                    "module declares {minimum_memory} bytes of minimum memory, limit is {}",
-                    self.limits.max_memory_bytes
-                ),
-            });
-        }
+        } else {
+            self.compile_module(&id, &bytes)?
+        };
 
         let mut store = Store::new(
             &self.engine,
@@ -307,6 +301,70 @@ impl WasmHost {
             state: vec![0u8; state_bytes],
             state_fresh: true,
         })
+    }
+
+    fn cached_module(&self, key: &(String, String)) -> Result<Option<Module>, HostError> {
+        let cache = self
+            .module_cache
+            .lock()
+            .map_err(|_| HostError::Backend("plugin module cache lock is poisoned".to_string()))?;
+        Ok(cache.get(key).cloned())
+    }
+
+    fn cache_module(&self, key: (String, String), module: &Module) -> Result<(), HostError> {
+        let mut cache = self
+            .module_cache
+            .lock()
+            .map_err(|_| HostError::Backend("plugin module cache lock is poisoned".to_string()))?;
+        cache.insert(key, module.clone());
+        Ok(())
+    }
+
+    fn compile_module(&self, id: &str, bytes: &[u8]) -> Result<Module, HostError> {
+        let module = Module::new(&self.engine, bytes).map_err(|error| HostError::Abi {
+            plugin: id.to_string(),
+            detail: format!("not a valid WebAssembly module: {error}"),
+        })?;
+        #[cfg(test)]
+        self.module_compilations
+            .fetch_add(1, AtomicOrdering::Relaxed);
+        for import in module.imports() {
+            if import.module() != HOST_MODULE || import.name() != HOST_TRACE {
+                return Err(HostError::UnsupportedImport {
+                    module: import.module().to_string(),
+                    name: import.name().to_string(),
+                });
+            }
+            let compatible = match import.ty() {
+                ExternType::Func(function) => {
+                    let params: Vec<ValType> = function.params().collect();
+                    params.len() == 2
+                        && ValType::I32.matches(&params[0])
+                        && ValType::I32.matches(&params[1])
+                        && function.results().next().is_none()
+                }
+                _ => false,
+            };
+            if !compatible {
+                return Err(HostError::Abi {
+                    plugin: id.to_string(),
+                    detail: format!(
+                        "import `{HOST_MODULE}.{HOST_TRACE}` must have type (i32, i32) -> ()"
+                    ),
+                });
+            }
+        }
+        let minimum_memory = declared_memory_bytes(&module, id)?;
+        if minimum_memory > self.limits.max_memory_bytes as u64 {
+            return Err(HostError::ResourceLimit {
+                plugin: id.to_string(),
+                detail: format!(
+                    "module declares {minimum_memory} bytes of minimum memory, limit is {}",
+                    self.limits.max_memory_bytes
+                ),
+            });
+        }
+        Ok(module)
     }
 }
 
@@ -2074,5 +2132,198 @@ impl std::fmt::Debug for WasmEffect {
             .field("plugin", &self.plugin)
             .field("poisoned", &self.poisoned)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::{EffectMetadata, PLUGIN_SCHEMA};
+    use crate::registry::InstalledRecord;
+    use std::path::{Path, PathBuf};
+
+    const EFFECT_WAT: &str = r#"
+(module
+  (memory (export "memory") 1)
+  (func (export "alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "dealloc") (param i32 i32))
+  (func (export "process") (param i32 i32 i32 i32 i32 i32) (result i32)
+    (i32.const 64)))
+"#;
+
+    const EFFECT_ALT_WAT: &str = r#"
+(module
+  (memory (export "memory") 1)
+  (func (export "alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "dealloc") (param i32 i32))
+  (func (export "process") (param i32 i32 i32 i32 i32 i32) (result i32)
+    (drop (i32.const 0))
+    (i32.const 64)))
+"#;
+
+    const MEMORY_HUNGRY_WAT: &str = r#"
+(module
+  (memory (export "memory") 512)
+  (func (export "alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "dealloc") (param i32 i32))
+  (func (export "process") (param i32 i32 i32 i32 i32 i32) (result i32)
+    (i32.const 64)))
+"#;
+
+    fn temp_root(label: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let unique = NEXT.fetch_add(1, AtomicOrdering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "ninocut-host-cache-{}-{unique}-{label}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("create test root");
+        root
+    }
+
+    fn sample_manifest(id: &str) -> PluginManifest {
+        PluginManifest {
+            schema: PLUGIN_SCHEMA.to_string(),
+            id: id.to_string(),
+            name: "Test Effect".to_string(),
+            plugin_type: "effect".to_string(),
+            description: String::new(),
+            author: String::new(),
+            license: "MIT".to_string(),
+            skills: Vec::new(),
+            effect: EffectMetadata {
+                name: "Test Effect".to_string(),
+                description: String::new(),
+                media: EffectMedia::Image,
+                state_bytes: 0,
+                fuel_limit: None,
+                params: Vec::new(),
+                inputs: Vec::new(),
+                output: None,
+                presets: Vec::new(),
+            },
+        }
+    }
+
+    fn plugin_fixture(root: &Path, id: &str, wasm: &[u8]) -> InstalledPlugin {
+        let manifest = sample_manifest(id);
+        let path = root.join("plugins").join(id);
+        fs::create_dir_all(&path).expect("create plugin dir");
+        fs::write(path.join(PLUGIN_WASM_FILE), wasm).expect("write plugin wasm");
+        InstalledPlugin {
+            record: InstalledRecord {
+                id: id.to_string(),
+                version: "1.0.0".to_string(),
+                tag: None,
+                repository: None,
+                asset: None,
+                checksum: blake3::hash(wasm).to_hex().to_string(),
+                enabled: true,
+                plugin_type: PLUGIN_TYPE_EFFECT.to_string(),
+                effect: manifest.effect.clone(),
+                skills: Vec::new(),
+                package: None,
+            },
+            manifest,
+            path,
+        }
+    }
+
+    fn default_host() -> WasmHost {
+        WasmHost::new(EffectLimits {
+            fuel: 5_000_000,
+            ..EffectLimits::default()
+        })
+        .expect("create effect host")
+    }
+
+    fn compilations(host: &WasmHost) -> u64 {
+        host.module_compilations.load(AtomicOrdering::Relaxed)
+    }
+
+    #[test]
+    fn caches_compiled_modules_per_id_and_checksum_within_host() {
+        let root = temp_root("reuse");
+        let wasm_a = wat::parse_str(EFFECT_WAT).expect("compile WAT A");
+        let wasm_b = wat::parse_str(EFFECT_ALT_WAT).expect("compile WAT B");
+        let host = default_host();
+        let plugin = plugin_fixture(&root, "com.example.cached", &wasm_a);
+
+        let first = host.load(&plugin).expect("first load");
+        let second = host.load(&plugin).expect("second load");
+        assert_eq!(first.plugin_id(), "com.example.cached");
+        assert_eq!(second.plugin_id(), "com.example.cached");
+        assert_eq!(compilations(&host), 1);
+
+        // The cache is host-local; a fresh host compiles the module again.
+        let fresh = default_host();
+        fresh.load(&plugin).expect("fresh host load");
+        assert_eq!(compilations(&fresh), 1);
+        assert_eq!(compilations(&host), 1);
+
+        // Per-load checksum validation still runs even when the module is cached.
+        let mut tampered = wasm_a.clone();
+        tampered.push(0);
+        fs::write(plugin.path.join(PLUGIN_WASM_FILE), &tampered).expect("tamper wasm");
+        let error = host.load(&plugin).expect_err("tampered bytes must fail");
+        assert_eq!(error.code(), "plugin.checksum");
+        assert_eq!(compilations(&host), 1);
+        fs::write(plugin.path.join(PLUGIN_WASM_FILE), &wasm_a).expect("restore wasm");
+
+        // Uppercase checksum spellings hit the same cache entry.
+        let mut uppercase = plugin.clone();
+        uppercase.record.checksum = uppercase.record.checksum.to_ascii_uppercase();
+        host.load(&uppercase).expect("uppercase checksum load");
+        assert_eq!(compilations(&host), 1);
+
+        // A different payload checksum misses the cache.
+        let updated = plugin_fixture(&root, "com.example.cached", &wasm_b);
+        host.load(&updated).expect("updated checksum load");
+        assert_eq!(compilations(&host), 2);
+
+        // The cache key includes the plugin id.
+        let other = plugin_fixture(&root, "com.example.other", &wasm_a);
+        host.load(&other).expect("other id load");
+        assert_eq!(compilations(&host), 3);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn does_not_cache_unsigned_or_invalid_modules() {
+        let root = temp_root("unsigned");
+        let wasm = wat::parse_str(EFFECT_WAT).expect("compile WAT");
+        let host = WasmHost::new(EffectLimits {
+            require_checksum: false,
+            fuel: 5_000_000,
+            ..EffectLimits::default()
+        })
+        .expect("create relaxed host");
+        let mut plugin = plugin_fixture(&root, "com.example.unsigned", &wasm);
+        plugin.record.checksum.clear();
+        host.load(&plugin).expect("first unsigned load");
+        host.load(&plugin).expect("second unsigned load");
+        assert_eq!(compilations(&host), 2);
+
+        let limited = WasmHost::new(EffectLimits {
+            fuel: 5_000_000,
+            max_memory_bytes: 1024 * 1024,
+            ..EffectLimits::default()
+        })
+        .expect("create limited host");
+        let hungry = wat::parse_str(MEMORY_HUNGRY_WAT).expect("compile hungry WAT");
+        let limited_plugin = plugin_fixture(&root, "com.example.limited", &hungry);
+        let error = limited
+            .load(&limited_plugin)
+            .expect_err("memory limit must reject module");
+        assert_eq!(error.code(), "plugin.resource_limit");
+        let error = limited
+            .load(&limited_plugin)
+            .expect_err("rejected module must not be cached");
+        assert_eq!(error.code(), "plugin.resource_limit");
+        assert_eq!(compilations(&limited), 2);
+
+        let _ = fs::remove_dir_all(root);
     }
 }

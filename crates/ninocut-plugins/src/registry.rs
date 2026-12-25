@@ -176,6 +176,17 @@ impl PluginRegistry {
         Ok(Self { root })
     }
 
+    /// Opens an existing registry at `root` without creating directories.
+    ///
+    /// Intended for read-only inspection through
+    /// [`list_metadata`](Self::list_metadata) and
+    /// [`get_metadata`](Self::get_metadata). Use [`new`](Self::new) to open or
+    /// create a registry for install, update, or removal.
+    #[must_use]
+    pub fn read_only(root: PathBuf) -> Self {
+        Self { root }
+    }
+
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
@@ -185,32 +196,7 @@ impl PluginRegistry {
         self.root.join(PLUGINS_DIR)
     }
 
-    fn staging_dir(&self) -> PathBuf {
-        self.root.join("staging")
-    }
-
-    fn fresh_stage_path(&self, id: &str, tag: &str) -> PluginResult<PathBuf> {
-        let staging = self.staging_dir();
-        fs::create_dir_all(&staging)?;
-        let unique = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
-        let safe_id: String = id
-            .chars()
-            .map(|character| {
-                if character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-') {
-                    character
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        Ok(staging.join(format!(
-            "{tag}-{safe_id}-{}-{unique}",
-            std::process::id()
-        )))
-    }
-
-    /// Lists installed plugins in deterministic id order.
-    pub fn list(&self) -> PluginResult<Vec<InstalledPlugin>> {
+    fn plugin_dirs(&self) -> PluginResult<Vec<(String, PathBuf)>> {
         let plugins_dir = self.plugins_dir();
         if !plugins_dir.exists() {
             return Ok(Vec::new());
@@ -239,14 +225,12 @@ impl PluginRegistry {
                 .ok_or_else(|| PluginError::invalid("plugin directory name is not UTF-8"))?
                 .to_string();
             validate_id(&id)?;
-            plugins.push(read_installed_plugin(&path, &id)?);
+            plugins.push((id, path));
         }
-        plugins.sort_by(|left, right| left.record.id.cmp(&right.record.id));
         Ok(plugins)
     }
 
-    /// Returns one installed plugin by id after validating its files/checksum.
-    pub fn get(&self, id: &str) -> PluginResult<InstalledPlugin> {
+    fn existing_plugin_dir(&self, id: &str) -> PluginResult<PathBuf> {
         validate_id(id)?;
         let path = self.plugins_dir().join(id);
         match fs::symlink_metadata(&path) {
@@ -266,7 +250,72 @@ impl PluginRegistry {
             }
             Err(error) => return Err(PluginError::Io(error)),
         }
+        Ok(path)
+    }
+
+    fn staging_dir(&self) -> PathBuf {
+        self.root.join("staging")
+    }
+
+    fn fresh_stage_path(&self, id: &str, tag: &str) -> PluginResult<PathBuf> {
+        let staging = self.staging_dir();
+        fs::create_dir_all(&staging)?;
+        let unique = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+        let safe_id: String = id
+            .chars()
+            .map(|character| {
+                if character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-') {
+                    character
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        Ok(staging.join(format!(
+            "{tag}-{safe_id}-{}-{unique}",
+            std::process::id()
+        )))
+    }
+
+    /// Lists installed plugins in deterministic id order.
+    pub fn list(&self) -> PluginResult<Vec<InstalledPlugin>> {
+        let mut plugins = Vec::new();
+        for (id, path) in self.plugin_dirs()? {
+            plugins.push(read_installed_plugin(&path, &id)?);
+        }
+        plugins.sort_by(|left, right| left.record.id.cmp(&right.record.id));
+        Ok(plugins)
+    }
+
+    /// Lists installed plugins in deterministic id order using only manifest
+    /// metadata, installed records, and entrypoint file metadata.
+    ///
+    /// Unlike [`list`](Self::list), this does not read `plugin.wasm`, skill
+    /// bodies, or package asset trees, so it is intended for read-only
+    /// inspection rather than installation or rendering validation.
+    pub fn list_metadata(&self) -> PluginResult<Vec<InstalledPlugin>> {
+        let mut plugins = Vec::new();
+        for (id, path) in self.plugin_dirs()? {
+            plugins.push(read_installed_metadata_only(&path, &id)?);
+        }
+        plugins.sort_by(|left, right| left.record.id.cmp(&right.record.id));
+        Ok(plugins)
+    }
+
+    /// Returns one installed plugin by id after validating its files/checksum.
+    pub fn get(&self, id: &str) -> PluginResult<InstalledPlugin> {
+        let path = self.existing_plugin_dir(id)?;
         read_installed_plugin(&path, id)
+    }
+
+    /// Returns one installed plugin by id using only manifest metadata,
+    /// installed record, and entrypoint file metadata.
+    ///
+    /// Unlike [`get`](Self::get), this does not read `plugin.wasm`, skill
+    /// bodies, or package asset trees.
+    pub fn get_metadata(&self, id: &str) -> PluginResult<InstalledPlugin> {
+        let path = self.existing_plugin_dir(id)?;
+        read_installed_metadata_only(&path, id)
     }
 
     /// Installs a local development plugin directory containing `marketplace.json`
@@ -1255,7 +1304,10 @@ fn write_package(
     Ok(())
 }
 
-fn read_installed_plugin(path: &Path, expected_id: &str) -> PluginResult<InstalledPlugin> {
+fn read_installed_metadata(
+    path: &Path,
+    expected_id: &str,
+) -> PluginResult<(InstalledRecord, PluginManifest)> {
     let metadata_bytes = fsutil::read_regular_file_bounded(&path.join(METADATA_FILE), MAX_METADATA_BYTES)
         .map_err(|error| map_read_error(&path.join(METADATA_FILE), error))?;
     let metadata_text = String::from_utf8(metadata_bytes).map_err(|error| {
@@ -1295,6 +1347,13 @@ fn read_installed_plugin(path: &Path, expected_id: &str) -> PluginResult<Install
     }
     if let Some(package) = &record.package {
         validate_package_record_metadata(package, &record.version, record.tag.as_deref())?;
+    }
+    Ok((record, manifest))
+}
+
+fn read_installed_plugin(path: &Path, expected_id: &str) -> PluginResult<InstalledPlugin> {
+    let (record, manifest) = read_installed_metadata(path, expected_id)?;
+    if let Some(package) = &record.package {
         validate_installed_assets(path, &package.assets)?;
     }
     let _ = read_skill_files_from_dir(path, &manifest)?;
@@ -1312,6 +1371,29 @@ fn read_installed_plugin(path: &Path, expected_id: &str) -> PluginResult<Install
             record.checksum
         )));
     }
+    Ok(InstalledPlugin {
+        record,
+        manifest,
+        path: path.to_path_buf(),
+    })
+}
+
+fn read_installed_metadata_only(path: &Path, expected_id: &str) -> PluginResult<InstalledPlugin> {
+    let (record, manifest) = read_installed_metadata(path, expected_id)?;
+    if let Some(asset) = &record.asset {
+        validate_asset_filename(asset)?;
+    }
+    validate_version(&record.version)?;
+    if record.checksum.len() != 64 || !record.checksum.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(PluginError::Checksum(format!(
+            "installed plugin `{expected_id}` has malformed checksum `{}`",
+            record.checksum
+        )));
+    }
+    let wasm_path = path.join(PLUGIN_WASM_FILE);
+    let _ = fsutil::regular_file_metadata_bounded(&wasm_path, MAX_PLUGIN_WASM_BYTES)
+        .map_err(|error| map_read_error(&wasm_path, error))?;
     Ok(InstalledPlugin {
         record,
         manifest,

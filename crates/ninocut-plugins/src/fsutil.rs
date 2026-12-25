@@ -49,8 +49,12 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Reads a regular, non-symlink file with a strict byte cap.
-pub(crate) fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+/// Validates regular, non-symlink file metadata against a strict byte cap
+/// without opening or reading the file.
+pub(crate) fn regular_file_metadata_bounded(
+    path: &Path,
+    max_bytes: u64,
+) -> io::Result<fs::Metadata> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() {
         return Err(io::Error::new(
@@ -74,6 +78,12 @@ pub(crate) fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> io::Resu
             ),
         ));
     }
+    Ok(metadata)
+}
+
+/// Reads a regular, non-symlink file with a strict byte cap.
+pub(crate) fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+    let metadata = regular_file_metadata_bounded(path, max_bytes)?;
     let file = File::open(path)?;
     let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
     let mut reader = file.take(max_bytes.saturating_add(1));
