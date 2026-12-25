@@ -11,7 +11,7 @@ use cssparser::{Delimiter, ParseError, Parser, Token};
 use crate::diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity, SourceLocation};
 use crate::error::ValueErrorKind;
 
-use self::selector::{parse_selector_list, Selector};
+use self::selector::{parse_selector_list, Selector, SelectorErrorKind};
 use self::syntax::{components, serialize, split_commas, strip_important, trim};
 use self::values::{is_supported_property, PropertyId};
 
@@ -763,16 +763,16 @@ pub(crate) fn parse_stylesheet(
                 }
                 let selector_text = prelude.trim().to_owned();
                 let (selectors, errors) = parse_selector_list(&selector_text);
-                for message in errors {
+                for error in errors {
+                    let code = match error.kind {
+                        SelectorErrorKind::Invalid => DiagnosticCode::InvalidSelector,
+                        SelectorErrorKind::Complexity => DiagnosticCode::ComplexityLimit,
+                    };
                     diagnostics.push(
-                        Diagnostic::new(
-                            Severity::Warning,
-                            DiagnosticCode::InvalidSelector,
-                            message,
-                        )
-                        .with_stylesheet(sheet_index)
-                        .with_selector(selector_text.clone())
-                        .with_location(rule_location),
+                        Diagnostic::new(Severity::Warning, code, error.message)
+                            .with_stylesheet(sheet_index)
+                            .with_selector(selector_text.clone())
+                            .with_location(rule_location),
                     );
                 }
                 let parsed = match parser.parse_nested_block(|inner| {

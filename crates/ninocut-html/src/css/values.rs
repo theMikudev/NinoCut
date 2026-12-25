@@ -4374,47 +4374,192 @@ pub(crate) fn expand_shorthand(
     }
 }
 
-/// Resolve `var()` references inside a component list.
-pub(crate) fn substitute_variables(
+/// Maximum nested `var()` substitution depth.
+pub(crate) const MAX_VAR_SUBSTITUTION_DEPTH: usize = 16;
+
+/// Maximum expanded components produced for one declaration value.
+pub(crate) const MAX_VAR_SUBSTITUTION_COMPONENTS: usize = 4096;
+
+/// Maximum expanded component payload bytes produced for one declaration.
+pub(crate) const MAX_VAR_SUBSTITUTION_BYTES: usize = 64 * 1024;
+
+/// Maximum component visits/parses performed for one declaration.
+pub(crate) const MAX_VAR_SUBSTITUTION_WORK: usize = 16_384;
+
+/// Classification of a `var()` substitution problem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VariableErrorKind {
+    /// A referenced custom property is undefined and has no fallback.
+    Undefined,
+    /// Malformed `var()` syntax or custom property value.
+    Invalid,
+    /// Substitution exceeded a deterministic depth/work/output budget.
+    Complexity,
+}
+
+/// One recoverable problem found while substituting `var()` references.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VariableError {
+    /// Diagnostic classification.
+    pub kind: VariableErrorKind,
+    /// Human-readable explanation.
+    pub message: String,
+}
+
+struct SubstitutionBudget<'a> {
+    custom_properties: &'a BTreeMap<String, String>,
+    errors: &'a mut Vec<VariableError>,
+    work: usize,
+    components: usize,
+    bytes: usize,
+    failed: bool,
+}
+
+impl<'a> SubstitutionBudget<'a> {
+    fn new(
+        custom_properties: &'a BTreeMap<String, String>,
+        errors: &'a mut Vec<VariableError>,
+    ) -> Self {
+        Self {
+            custom_properties,
+            errors,
+            work: 0,
+            components: 0,
+            bytes: 0,
+            failed: false,
+        }
+    }
+
+    fn fail_complexity(&mut self, message: String) {
+        if !self.failed {
+            self.failed = true;
+            self.errors.push(VariableError {
+                kind: VariableErrorKind::Complexity,
+                message,
+            });
+        }
+    }
+
+    fn push_error(&mut self, kind: VariableErrorKind, message: String) {
+        if !self.failed {
+            self.errors.push(VariableError { kind, message });
+        }
+    }
+
+    fn charge_work(&mut self, amount: usize) -> bool {
+        if self.failed {
+            return false;
+        }
+        self.work = self.work.saturating_add(amount);
+        if self.work > MAX_VAR_SUBSTITUTION_WORK {
+            self.fail_complexity(format!(
+                "custom property substitution exceeded {MAX_VAR_SUBSTITUTION_WORK} work steps"
+            ));
+            return false;
+        }
+        true
+    }
+
+    fn charge_output(&mut self, component: &Component) -> bool {
+        if self.failed {
+            return false;
+        }
+        self.components = self.components.saturating_add(1);
+        if self.components > MAX_VAR_SUBSTITUTION_COMPONENTS {
+            self.fail_complexity(format!(
+                "custom property substitution exceeded {MAX_VAR_SUBSTITUTION_COMPONENTS} expanded components"
+            ));
+            return false;
+        }
+        self.bytes = self.bytes.saturating_add(component_bytes(component));
+        if self.bytes > MAX_VAR_SUBSTITUTION_BYTES {
+            self.fail_complexity(format!(
+                "custom property substitution exceeded {MAX_VAR_SUBSTITUTION_BYTES} expanded bytes"
+            ));
+            return false;
+        }
+        true
+    }
+}
+
+fn component_bytes(component: &Component) -> usize {
+    match component {
+        Component::Ident(value)
+        | Component::AtKeyword(value)
+        | Component::Hash(value, _)
+        | Component::String(value)
+        | Component::Url(value)
+        | Component::Dimension(_, value)
+        | Component::Function(value, _) => value.len().saturating_add(16),
+        _ => 16,
+    }
+}
+
+fn substitute_variables_inner(
     components: &[Component],
-    custom_properties: &BTreeMap<String, String>,
+    budget: &mut SubstitutionBudget<'_>,
     depth: usize,
-    errors: &mut Vec<String>,
 ) -> Vec<Component> {
-    if depth > 16 {
-        errors.push("custom property substitution exceeded 16 levels".to_owned());
+    if budget.failed {
         return Vec::new();
     }
-    let mut out = Vec::with_capacity(components.len());
+    if depth > MAX_VAR_SUBSTITUTION_DEPTH {
+        budget.fail_complexity(format!(
+            "custom property substitution exceeded {MAX_VAR_SUBSTITUTION_DEPTH} levels"
+        ));
+        return Vec::new();
+    }
+    let custom_properties = budget.custom_properties;
+    let mut out = Vec::with_capacity(components.len().min(MAX_VAR_SUBSTITUTION_COMPONENTS));
     for component in components {
+        if !budget.charge_work(1) {
+            return Vec::new();
+        }
         match component {
             Component::Function(name, inner) if name.eq_ignore_ascii_case("var") => {
                 let groups = split_commas(inner);
                 let Some(name_group) = groups.first() else {
-                    errors.push("var() needs a custom property name".to_owned());
+                    budget.push_error(
+                        VariableErrorKind::Invalid,
+                        "var() needs a custom property name".to_owned(),
+                    );
                     continue;
                 };
                 let Some(Component::Ident(property_name)) = single(name_group) else {
-                    errors.push("var() needs a custom property name".to_owned());
+                    budget.push_error(
+                        VariableErrorKind::Invalid,
+                        "var() needs a custom property name".to_owned(),
+                    );
                     continue;
                 };
                 if !property_name.starts_with("--") {
-                    errors.push(format!(
-                        "var() argument \"{property_name}\" is not a custom property"
-                    ));
+                    budget.push_error(
+                        VariableErrorKind::Invalid,
+                        format!("var() argument \"{property_name}\" is not a custom property"),
+                    );
                     continue;
                 }
                 if let Some(value) = custom_properties.get(property_name) {
+                    // Charge raw payload scanning (in 64-byte chunks) before
+                    // parsing so repeatedly referencing a large custom
+                    // property value cannot multiply parser work outside the
+                    // work-step budget.
+                    let scan_steps = value.len().saturating_add(63) / 64;
+                    if !budget.charge_work(scan_steps.max(1)) {
+                        return Vec::new();
+                    }
                     match super::syntax::components(value) {
                         Ok(parsed) => {
-                            out.extend(substitute_variables(
-                                &parsed,
-                                custom_properties,
-                                depth + 1,
-                                errors,
-                            ));
+                            if !budget.charge_work(parsed.len()) {
+                                return Vec::new();
+                            }
+                            let expanded = substitute_variables_inner(&parsed, budget, depth + 1);
+                            if budget.failed {
+                                return Vec::new();
+                            }
+                            out.extend(expanded);
                         }
-                        Err(error) => errors.push(error.to_string()),
+                        Err(error) => budget.push_error(VariableErrorKind::Invalid, error.to_string()),
                     }
                 } else if groups.len() > 1 {
                     let fallback: Vec<Component> = groups
@@ -4429,29 +4574,65 @@ pub(crate) fn substitute_variables(
                             group
                         })
                         .collect();
-                    out.extend(substitute_variables(
-                        &fallback,
-                        custom_properties,
-                        depth + 1,
-                        errors,
-                    ));
+                    let expanded = substitute_variables_inner(&fallback, budget, depth + 1);
+                    if budget.failed {
+                        return Vec::new();
+                    }
+                    out.extend(expanded);
                 } else {
-                    errors.push(format!(
-                        "custom property \"{property_name}\" is not defined"
-                    ));
+                    budget.push_error(
+                        VariableErrorKind::Undefined,
+                        format!("custom property \"{property_name}\" is not defined"),
+                    );
                 }
             }
             Component::Function(name, inner) => {
-                let inner = substitute_variables(inner, custom_properties, depth + 1, errors);
-                out.push(Component::Function(name.clone(), inner));
+                let inner = substitute_variables_inner(inner, budget, depth + 1);
+                if budget.failed {
+                    return Vec::new();
+                }
+                let result = Component::Function(name.clone(), inner);
+                if !budget.charge_output(&result) {
+                    return Vec::new();
+                }
+                out.push(result);
             }
             Component::Block(kind, inner) => {
-                let inner = substitute_variables(inner, custom_properties, depth + 1, errors);
-                out.push(Component::Block(*kind, inner));
+                let inner = substitute_variables_inner(inner, budget, depth + 1);
+                if budget.failed {
+                    return Vec::new();
+                }
+                let result = Component::Block(*kind, inner);
+                if !budget.charge_output(&result) {
+                    return Vec::new();
+                }
+                out.push(result);
             }
-            other => out.push(other.clone()),
+            other => {
+                if !budget.charge_output(other) {
+                    return Vec::new();
+                }
+                out.push(other.clone());
+            }
         }
     }
     out
+}
+
+/// Resolve `var()` references inside a component list with bounded depth,
+/// work, output component, and output byte budgets. Exceeding a budget returns
+/// an empty list (declaration fallback) and records a typed complexity error.
+pub(crate) fn substitute_variables(
+    components: &[Component],
+    custom_properties: &BTreeMap<String, String>,
+    errors: &mut Vec<VariableError>,
+) -> Vec<Component> {
+    let mut budget = SubstitutionBudget::new(custom_properties, errors);
+    let expanded = substitute_variables_inner(components, &mut budget, 0);
+    if budget.failed {
+        Vec::new()
+    } else {
+        expanded
+    }
 }
 

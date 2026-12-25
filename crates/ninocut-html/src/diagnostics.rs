@@ -46,6 +46,9 @@ pub enum DiagnosticCode {
     GridPlacementFallback,
     /// A layout construct was approximated; the box tree is still usable.
     LayoutFallback,
+    /// A selector or `var()` expansion exceeded a deterministic complexity
+    /// budget and was skipped or fell back safely.
+    ComplexityLimit,
 }
 
 impl DiagnosticCode {
@@ -67,6 +70,7 @@ impl DiagnosticCode {
             Self::SanitizedId => "sanitized_id",
             Self::GridPlacementFallback => "grid_placement_fallback",
             Self::LayoutFallback => "layout_fallback",
+            Self::ComplexityLimit => "complexity_limit",
         }
     }
 }

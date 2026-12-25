@@ -362,6 +362,20 @@ outside that list; line breaking still has no full UAX #14, CJK per-character,
 or bidi rules. Nesting is bounded (64 calc/parenthesis levels, 64 leading unary
 signs, 72 CSS component/block levels) with typed `html_malformed_css`/
 `html_invalid_value` diagnostics and fallback for deeper input.
+Selectors and `var()` are also bounded deterministically: each rule selector
+prelude is limited to 4096 bytes, each complex selector to 64 compound parts
+and 128 simple selectors; matching uses a 2048-step per-element/per-selector
+iterative worklist budget. Over-limit selectors are skipped, and
+matching-budget exhaustion treats the selector as
+non-matching for that element, emitting `html_complexity_limit` with selector,
+stylesheet/location and element where available. `var()` substitution is
+capped at 16 levels, 16384 work steps, 4096 expanded components and 64 KiB
+expanded payload per declaration; exceeding a cap emits
+`html_complexity_limit` with selector, stylesheet/location and element where
+available and falls back to the previous declaration or initial value
+(undefined custom properties stay `html_undefined_custom_property`; malformed
+`var()` syntax reports `html_invalid_value`). `:nth-child()` An+B arithmetic
+is widened so extreme `i32` values cannot overflow or panic.
 
 Unsupported/unpainted: `@media`, `@import`, `@font-face`, tables,
 floats, pseudo-elements, URL images, multiple background image layers (more

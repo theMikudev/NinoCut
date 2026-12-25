@@ -891,6 +891,23 @@ pivot:
   shorthand, `calc()` in colors/shadows/gradients/opacity/`flex-grow`/
   `flex-shrink`, or properties outside this list; line breaking remains without
   full UAX #14, CJK per-character, or bidi rules.
+  Selector and `var()` complexity is bounded deterministically: each rule
+  selector prelude is limited to 4096 bytes, each complex selector to 64
+  compound parts and 128 simple selectors, and matching uses a 2048-step
+  per-element/per-selector budget (pathological descendant/sibling
+  backtracking is iterative and bounded). Over-limit selectors are skipped and
+  budget exhaustion treats the selector as non-matching for that element,
+  reporting `html_complexity_limit` with selector, source location/stylesheet
+  and element where available. `var()` substitution is limited to 16 nested
+  levels, 16384 work steps, 4096 expanded components and 64 KiB of expanded
+  component payload per declaration; exceeding a limit reports
+  `html_complexity_limit` (selector, stylesheet/location, element) and falls
+  back to the previous declaration or initial value without unbounded recursion
+  or memory growth (undefined custom properties remain
+  `html_undefined_custom_property`; malformed `var()` syntax reports
+  `html_invalid_value`).
+  `:nth-child()` An+B matching uses widened arithmetic, so extreme `i32`
+  coefficients/offsets cannot overflow or panic.
 - **mesh3d**: `--asset ID`, optional `--size W,H` / `--clear-size`.
 - **path**: `--commands JSON` or `--commands-file FILE`, `--closed BOOL`,
   `--fill-rule RULE`. Commands are a non-empty JSON array of
@@ -3087,7 +3104,7 @@ removes incomplete output created by the failed render. Render warning codes:
 | `gpu_3d_unavailable`, `gpu_3d_fallback`, `3d_render_error`, `3d_camera_error` | 3D GPU renderer unavailable/failed (CPU 3D used); 3D render failed or no usable camera; node not painted. |
 | `invalid_index`, `degenerate_triangle`, `missing_uv_set`, `missing_normal_uv_set`, `missing_skin_attributes`, `incomplete_primitive_data`, `unsupported_primitive_mode`, `texture_unavailable`, `texture_decode_failed`, `invalid_material_value`, `unsupported_texture_uv_set`, `invalid_light`, `light_budget_exceeded` | 3D renderer diagnostics forwarded from CPU/GPU 3D: invalid indices, degenerate triangles, missing UV/skin attributes, incomplete primitives, skipped primitive modes, missing/undecodable textures, invalid material/light values, texture maps using a non-base UV set sampled with the base UV set, light budget exceeded. |
 | `html_compile_error`, `html_empty_box`, `html_clip_approximated`, `html_overflow`, `html_blur_clamped`, `html_text_shadow_error`, `html_text_error`, `html_border`, `html_outline`, `html_box_shadow_inset`, `html_background_repeat_capped` | HTML/CSS subset warnings: compile failure, non-positive box, rotated overflow clipping approximation, overflow clipping to node box, clamped text/box shadow blur, text-shadow/text rasterization failure, `html_border` only for border approximations (dashed/dotted side exceeding 256 segments scales its period; dashed/dotted or differing per-side borders with `border-radius > 0` are clipped to the rounded outer rect; uniform solid rounded borders and zero-radius per-side/pattern borders are exact), `html_outline` only for outline approximations (dashed/dotted outline side exceeding 256 segments scales its period; dashed/dotted outlines with `border-radius > 0` are clipped to the rounded outer rect; solid rounded outlines and zero-radius outline patterns are exact), `html_box_shadow_inset` only for inset box-shadow rounded-corner approximation (uniform circular radius derived from the top-left border-radius; elliptical/non-uniform corners and exact inner corner curves are not modeled), `html_background_repeat_capped` when repeated gradient tiles exceed 256 per element (only the first 256 deterministic row-major tiles are painted; `space` and `round` tile counts are also clamped so a sub-pixel tile cannot explode the grid). |
-| `html_unsupported_property`, `html_unsupported_value`, `html_unsupported_at_rule`, `html_unsupported_element`, `html_invalid_selector`, `html_invalid_declaration`, `html_invalid_value`, `html_undefined_custom_property`, `html_malformed_css`, `html_malformed_html`, `html_duplicate_id`, `html_sanitized_id`, `html_grid_placement_fallback`, `html_layout_fallback` | HTML/CSS parser/layout diagnostics prefixed `html_` (message includes selector/source position where available). |
+| `html_unsupported_property`, `html_unsupported_value`, `html_unsupported_at_rule`, `html_unsupported_element`, `html_invalid_selector`, `html_invalid_declaration`, `html_invalid_value`, `html_undefined_custom_property`, `html_malformed_css`, `html_malformed_html`, `html_duplicate_id`, `html_sanitized_id`, `html_grid_placement_fallback`, `html_layout_fallback`, `html_complexity_limit` | HTML/CSS parser/layout diagnostics prefixed `html_` (message includes selector/source position where available). `html_complexity_limit` reports deterministic selector or `var()` complexity budgets (`html_` diag message names the budget; selectors are skipped/non-matching and declarations fall back). |
 | `html_materialized_text_shadow_unsupported`, `html_materialized_background_image_unsupported`, `html_materialized_box_shadow_unsupported`, `html_materialized_border_unsupported`, `html_materialized_outline_unsupported` | Materialized HTML scene nodes cannot paint these properties (including outer and inset box-shadow); rounded per-side or dashed/dotted borders are skipped in materialization (uniform solid borders including uniform radius become a native stroke rect, zero-radius per-side/pattern borders become `border-<n>` fill rects); rounded dashed/dotted outlines are skipped in materialization (uniform solid outlines including uniform radius become a native stroke rect, zero-radius outline patterns become `outline-<n>` fill rects). |
 | `timeline_clip_without_asset`, `timeline_missing_asset`, `timeline_video_decode`, `timeline_invalid_clip_id` | Timeline clip skipped: no asset reference, asset missing from map, video decode failed, or clip id not usable as overlay node id. |
 | `scene_video_probe`, `scene_video_source_time`, `scene_video_asset_conflict`, `scene_video_decode` | Scene video prepare warnings: asset probe failed/no video stream, invalid/non-finite/overflow source time, multiple scene nodes using the same video asset at different source frames (asset map holds one frame; last node wins), frame decode failed. |
