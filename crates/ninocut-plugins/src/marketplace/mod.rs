@@ -12,6 +12,7 @@ mod error;
 mod index;
 mod release;
 mod schedule;
+mod url;
 
 pub use client::{
     normalize_version_request, CacheMeta, MarketplaceClient, MarketplaceConfig,

@@ -37,6 +37,9 @@ use super::schedule::{
     next_check_from_latest_run, next_local_check_unix, parse_rfc3339_unix, CacheSchedule,
     CACHE_SCHEDULE_FILE, CACHE_SCHEDULE_SCHEMA, MARKETPLACE_WORKFLOW_FILE, SCHEDULE_SOURCE_OFFLINE,
 };
+use super::url::{
+    resolve_redirect_location, validate_base_url, validate_http_url, MAX_REDIRECTS,
+};
 pub use super::schedule::{MAX_ACTIONS_RESPONSE_BYTES, MAX_SCHEDULE_BYTES};
 
 /// Default GitHub API base.
@@ -343,6 +346,7 @@ impl MarketplaceClient {
             .timeout_connect(Duration::from_secs(10))
             .timeout_read(Duration::from_secs(60))
             .timeout_write(Duration::from_secs(10))
+            .redirects(0)
             .build();
         Self {
             config,
@@ -389,19 +393,45 @@ impl MarketplaceClient {
         self.now_unix.unwrap_or_else(current_unix_seconds)
     }
 
-    fn api_url(&self, path: &str) -> String {
-        format!("{}{}", self.config.api_base.trim_end_matches('/'), path)
+    fn validate_base(label: &str, base: &str) -> Result<(), MarketplaceError> {
+        validate_base_url(base).map_err(|reason| {
+            MarketplaceError::Invalid(format!(
+                "invalid GitHub {label} base URL `{base}`: {reason}"
+            ))
+        })
     }
 
-    fn raw_url(&self, repository: &RepositoryRef, reference: &str, file: &str) -> String {
-        format!(
+    fn validate_bases(&self) -> Result<(), MarketplaceError> {
+        Self::validate_base("API", &self.config.api_base)?;
+        Self::validate_base("raw", &self.config.raw_base)
+    }
+
+    fn api_url(&self, path: &str) -> Result<String, MarketplaceError> {
+        let base = self.config.api_base.trim_end_matches('/');
+        Self::validate_base("API", base)?;
+        let url = format!("{base}{path}");
+        validate_http_url(&url).map_err(|reason| {
+            MarketplaceError::Invalid(format!("unsupported GitHub API URL `{url}`: {reason}"))
+        })?;
+        Ok(url)
+    }
+
+    fn raw_url(
+        &self,
+        repository: &RepositoryRef,
+        reference: &str,
+        file: &str,
+    ) -> Result<String, MarketplaceError> {
+        let base = self.config.raw_base.trim_end_matches('/');
+        Self::validate_base("raw", base)?;
+        let url = format!(
             "{}/{}/{}/{}/{}",
-            self.config.raw_base.trim_end_matches('/'),
-            repository.owner,
-            repository.repo,
-            reference,
-            file
-        )
+            base, repository.owner, repository.repo, reference, file
+        );
+        validate_http_url(&url).map_err(|reason| {
+            MarketplaceError::Invalid(format!("unsupported GitHub raw URL `{url}`: {reason}"))
+        })?;
+        Ok(url)
     }
 
     fn repository_ref(&self) -> Result<RepositoryRef, MarketplaceError> {
@@ -443,7 +473,7 @@ impl MarketplaceClient {
         let reference = self.validate_ref()?.to_string();
         let contents_url = self.api_url(&format!(
             "/repos/{repository_name}/contents/marketplace.json?ref={reference}"
-        ));
+        ))?;
         let contents_bytes = self.get_bytes(
             &contents_url,
             MAX_CONTENTS_RESPONSE_BYTES,
@@ -496,10 +526,13 @@ impl MarketplaceClient {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string)
-            .unwrap_or_else(|| self.raw_url(&repository, &reference, "marketplace.json"));
-        if !(download_url.starts_with("https://") || download_url.starts_with("http://")) {
+            .map_or_else(
+                || self.raw_url(&repository, &reference, "marketplace.json"),
+                Ok,
+            )?;
+        if let Err(reason) = validate_http_url(&download_url) {
             return Err(MarketplaceError::Invalid(format!(
-                "unsupported marketplace.json download URL `{download_url}`"
+                "unsupported marketplace.json download URL `{download_url}`: {reason}"
             )));
         }
         let bytes = self.get_bytes(&download_url, MAX_INDEX_BYTES, "application/json")?;
@@ -534,9 +567,11 @@ impl MarketplaceClient {
     }
 
     fn fetch_latest_workflow_run_unix(&self, repository_name: &str) -> Option<i64> {
-        let url = self.api_url(&format!(
-            "/repos/{repository_name}/actions/workflows/{MARKETPLACE_WORKFLOW_FILE}/runs?per_page=1"
-        ));
+        let url = self
+            .api_url(&format!(
+                "/repos/{repository_name}/actions/workflows/{MARKETPLACE_WORKFLOW_FILE}/runs?per_page=1"
+            ))
+            .ok()?;
         let bytes = self
             .get_bytes(
                 &url,
@@ -716,7 +751,7 @@ impl MarketplaceClient {
         &self,
         repository: &RepositoryRef,
     ) -> Result<RepositoryMetadata, MarketplaceError> {
-        let url = self.raw_url(repository, "HEAD", "marketplace.json");
+        let url = self.raw_url(repository, "HEAD", "marketplace.json")?;
         let bytes = self.get_bytes(&url, MAX_METADATA_BYTES, "application/json")?;
         let raw = std::str::from_utf8(&bytes).map_err(|error| {
             MarketplaceError::Manifest(format!("marketplace.json is not UTF-8: {error}"))
@@ -829,7 +864,7 @@ impl MarketplaceClient {
             } else {
                 format!("per_page={RELEASES_PER_PAGE}&page={page}")
             };
-            let url = self.api_url(&format!("/repos/{full_name}/releases?{query}"));
+            let url = self.api_url(&format!("/repos/{full_name}/releases?{query}"))?;
             let bytes =
                 self.get_bytes(&url, MAX_RELEASE_API_BYTES, "application/vnd.github+json")?;
             let page_releases: Vec<GitHubRelease> = parse_json(&bytes, &url)?;
@@ -1372,9 +1407,9 @@ impl MarketplaceClient {
             }
         }
         let url = asset.browser_download_url.trim();
-        if !(url.starts_with("https://") || url.starts_with("http://")) {
+        if let Err(reason) = validate_http_url(url) {
             return Err(MarketplaceError::Invalid(format!(
-                "unsupported {asset_name} download URL `{url}`"
+                "unsupported {asset_name} download URL `{url}`: {reason}"
             )));
         }
         let bytes = self.get_bytes(url, max_bytes, "application/octet-stream")?;
@@ -1547,7 +1582,7 @@ impl MarketplaceClient {
             } else {
                 format!("{prefix}/{path}")
             };
-            let url = self.raw_url(repository, tag, &relative);
+            let url = self.raw_url(repository, tag, &relative)?;
             let bytes = self.get_bytes(&url, MAX_SKILL_FILE_BYTES, "text/plain; charset=utf-8")?;
             validate_skill_bytes(path, &bytes)
                 .map_err(|error| MarketplaceError::Invalid(error.to_string()))?;
@@ -1572,27 +1607,71 @@ impl MarketplaceClient {
         max_bytes: u64,
         accept: &str,
     ) -> Result<Vec<u8>, MarketplaceError> {
-        let request = self
-            .agent
-            .get(url)
-            .set("User-Agent", USER_AGENT)
-            .set("Accept", accept)
-            .set("X-GitHub-Api-Version", "2022-11-28");
-        let response = match request.call() {
-            Ok(response) => response,
-            Err(ureq::Error::Status(status, _)) => {
+        self.validate_bases()?;
+        validate_http_url(url).map_err(|reason| {
+            MarketplaceError::Invalid(format!(
+                "unsupported marketplace URL `{url}`: {reason}"
+            ))
+        })?;
+        let mut current = url.to_string();
+        let mut redirects = 0usize;
+        loop {
+            let request = self
+                .agent
+                .get(&current)
+                .set("User-Agent", USER_AGENT)
+                .set("Accept", accept)
+                .set("X-GitHub-Api-Version", "2022-11-28");
+            let response = match request.call() {
+                Ok(response) => response,
+                Err(ureq::Error::Status(status, _)) => {
+                    return Err(MarketplaceError::Http {
+                        url: current,
+                        status,
+                    });
+                }
+                Err(ureq::Error::Transport(error)) => {
+                    return Err(MarketplaceError::Network(format!(
+                        "request `{current}` failed: {error}"
+                    )));
+                }
+            };
+            let status = response.status();
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                let location = response
+                    .header("Location")
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string);
+                let Some(location) = location else {
+                    return Err(MarketplaceError::Http {
+                        url: current,
+                        status,
+                    });
+                };
+                drop(response);
+                if redirects >= MAX_REDIRECTS {
+                    return Err(MarketplaceError::Network(format!(
+                        "request `{url}` exceeded {MAX_REDIRECTS} redirects"
+                    )));
+                }
+                let next = resolve_redirect_location(&current, &location).map_err(|reason| {
+                    MarketplaceError::Invalid(format!(
+                        "unsupported redirect URL `{location}` from `{current}`: {reason}"
+                    ))
+                })?;
+                redirects += 1;
+                current = next;
+                continue;
+            }
+            if (300..400).contains(&status) {
                 return Err(MarketplaceError::Http {
-                    url: url.to_string(),
+                    url: current,
                     status,
                 });
             }
-            Err(ureq::Error::Transport(error)) => {
-                return Err(MarketplaceError::Network(format!(
-                    "request `{url}` failed: {error}"
-                )));
-            }
-        };
-        read_bounded_response(response, url, max_bytes)
+            return read_bounded_response(response, &current, max_bytes);
+        }
     }
 }
 
@@ -1688,4 +1767,197 @@ pub fn normalize_version_request(version: Option<&str>) -> Option<&str> {
     version
         .map(str::trim)
         .filter(|value| !value.is_empty() && *value != "latest")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::thread;
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_cache(label: &str) -> PathBuf {
+        let unique = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "ninocut-marketplace-url-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn client(api_base: &str, raw_base: &str, label: &str) -> MarketplaceClient {
+        MarketplaceClient::new(
+            MarketplaceConfig::new(temp_cache(label))
+                .with_api_base(api_base)
+                .with_raw_base(raw_base),
+        )
+    }
+
+    fn repository() -> RepositoryRef {
+        RepositoryRef::parse_slug("acme/plugin").unwrap()
+    }
+
+    fn serve(responses: Vec<&'static str>) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            for response in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer).unwrap();
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        (format!("http://{address}"), handle)
+    }
+
+    #[test]
+    fn base_url_overrides_require_https_or_loopback_http() {
+        let remote_http = client("http://api.github.com", DEFAULT_RAW_BASE, "api-http");
+        let error = remote_http.api_url("/repos/o/r").unwrap_err();
+        assert!(matches!(error, MarketplaceError::Invalid(_)), "{error:?}");
+        assert!(error.to_string().contains("invalid GitHub API base URL"));
+
+        let remote_http = client(DEFAULT_API_BASE, "http://raw.githubusercontent.com", "raw-http");
+        let error = remote_http
+            .raw_url(&repository(), "main", "marketplace.json")
+            .unwrap_err();
+        assert!(matches!(error, MarketplaceError::Invalid(_)), "{error:?}");
+        assert!(error.to_string().contains("invalid GitHub raw base URL"));
+
+        for base in [
+            "ftp://api.github.com",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://",
+            "https://user@api.github.com",
+            "https://api.github.com?x=1",
+            "http://api.github.com:0",
+        ] {
+            let bad = client(base, DEFAULT_RAW_BASE, "api-invalid");
+            let error = bad.api_url("/repos/o/r").unwrap_err();
+            assert!(
+                matches!(error, MarketplaceError::Invalid(_)),
+                "base {base:?} must be rejected: {error:?}"
+            );
+            let bad = client(DEFAULT_API_BASE, base, "raw-invalid");
+            let error = bad
+                .raw_url(&repository(), "main", "marketplace.json")
+                .unwrap_err();
+            assert!(
+                matches!(error, MarketplaceError::Invalid(_)),
+                "raw base {base:?} must be rejected: {error:?}"
+            );
+        }
+
+        for base in [
+            "https://api.github.com",
+            "http://127.0.0.1:8080/api",
+            "http://localhost:9000/api",
+            "http://[::1]:9000/api",
+        ] {
+            let good = client(base, DEFAULT_RAW_BASE, "api-ok");
+            assert_eq!(
+                good.api_url("/repos/o/r").unwrap(),
+                format!("{base}/repos/o/r")
+            );
+        }
+        for base in [
+            "https://raw.githubusercontent.com",
+            "http://127.0.0.1:8080/raw",
+            "http://localhost:9000/raw",
+            "http://[::1]:9000/raw",
+        ] {
+            let good = client(DEFAULT_API_BASE, base, "raw-ok");
+            assert_eq!(
+                good.raw_url(&repository(), "main", "marketplace.json")
+                    .unwrap(),
+                format!("{base}/acme/plugin/main/marketplace.json")
+            );
+        }
+    }
+
+    #[test]
+    fn get_bytes_rejects_invalid_base_override_before_network() {
+        let client = client(
+            DEFAULT_API_BASE,
+            "http://raw.githubusercontent.com",
+            "invalid-base-config",
+        );
+        let error = client
+            .get_bytes(
+                "http://127.0.0.1:9/plugin.wasm",
+                64,
+                "application/octet-stream",
+            )
+            .unwrap_err();
+        assert!(matches!(error, MarketplaceError::Invalid(_)), "{error:?}");
+        assert!(
+            error.to_string().contains("invalid GitHub raw base URL"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn get_bytes_rejects_remote_plaintext_and_invalid_download_urls_before_network() {
+        let client = client(DEFAULT_API_BASE, DEFAULT_RAW_BASE, "download-url");
+        for url in [
+            "http://github.com/o/r/releases/download/v1.0.0/plugin.wasm",
+            "http://objects.githubusercontent.com/plugin.wasm",
+            "http://192.0.2.1/plugin.wasm",
+            "http://raw.githubusercontent.com/o/r/main/plugin.wasm",
+            "ftp://github.com/plugin.wasm",
+            "file:///C:/plugin.wasm",
+            "javascript:alert(1)",
+            "https://user@github.com/plugin.wasm",
+            "https://github.com/o/r#fragment",
+        ] {
+            let error = client
+                .get_bytes(url, 64, "application/octet-stream")
+                .unwrap_err();
+            assert!(
+                matches!(error, MarketplaceError::Invalid(_)),
+                "URL {url:?} must be rejected as invalid: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn get_bytes_follows_validated_loopback_redirects() {
+        let (base, handle) = serve(vec![
+            "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+        ]);
+        let client = client(DEFAULT_API_BASE, DEFAULT_RAW_BASE, "redirect-ok");
+        let bytes = client
+            .get_bytes(&format!("{base}/start"), 64, "application/octet-stream")
+            .unwrap();
+        assert_eq!(bytes, b"ok");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn get_bytes_rejects_remote_plaintext_redirect_without_following() {
+        let (base, handle) = serve(vec![
+            "HTTP/1.1 302 Found\r\nLocation: http://github.com/evil/plugin.wasm\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ]);
+        let client = client(DEFAULT_API_BASE, DEFAULT_RAW_BASE, "redirect-plaintext");
+        let error = client
+            .get_bytes(&format!("{base}/start"), 64, "application/octet-stream")
+            .unwrap_err();
+        match error {
+            MarketplaceError::Invalid(message) => {
+                assert!(
+                    message.contains("plaintext http") || message.contains("https"),
+                    "redirect error must explain the HTTPS policy: {message}"
+                );
+            }
+            other => panic!("expected invalid redirect error, got {other:?}"),
+        }
+        handle.join().unwrap();
+    }
 }

@@ -202,10 +202,37 @@ pub(crate) fn build_releases(
 }
 
 fn valid_download_url(url: &str) -> bool {
-    let url = url.trim();
-    !url.is_empty()
-        && url.len() <= 2048
-        && (url.starts_with("https://") || url.starts_with("http://"))
+    super::url::is_allowed_http_url(url.trim())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_download_url;
+
+    #[test]
+    fn download_urls_require_https_except_loopback_http() {
+        assert!(valid_download_url(
+            "https://github.com/o/r/releases/download/v1.0.0/plugin.wasm"
+        ));
+        assert!(valid_download_url(
+            "https://objects.githubusercontent.com/github-production-release-asset?sig=abc"
+        ));
+        assert!(valid_download_url("http://127.0.0.1:8080/plugin.wasm"));
+        assert!(valid_download_url("http://localhost/plugin.wasm"));
+        for url in [
+            "",
+            "http://github.com/o/r/releases/download/v1.0.0/plugin.wasm",
+            "http://objects.githubusercontent.com/plugin.wasm",
+            "http://192.168.1.20/plugin.wasm",
+            "ftp://github.com/o/r/plugin.wasm",
+            "file:///C:/plugin.wasm",
+            "javascript:alert(1)",
+            "https://user@github.com/plugin.wasm",
+            "https://github.com/o/r#fragment",
+        ] {
+            assert!(!valid_download_url(url), "{url:?} must be rejected");
+        }
+    }
 }
 
 pub(crate) fn select_release<'a>(

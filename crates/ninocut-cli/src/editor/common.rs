@@ -85,23 +85,206 @@ pub fn save_project(
     session_id: Option<&str>,
 ) -> Result<(), ErrorInfo> {
     project.validate().map_err(engine_error)?;
-    project.save(path).map_err(engine_error)?;
-    let id = crate::session_required(session_id)?;
-    crate::session::notify_project_changed(id)?;
-    Ok(())
+    let pretty_json = project.to_json_pretty().map_err(engine_error)?;
+    save_project_prepared(path, &pretty_json, session_id)
 }
 
 /// Save an already-serialized pretty project document with the same atomic
 /// write and watcher notification semantics as [`save_project`].
+///
+/// The session is validated before any file is written. If the watcher
+/// notification fails after the atomic rename, the exact original file bytes
+/// (or original absence) are restored unless the project file was modified
+/// externally after the save; the original typed notification error is
+/// returned with the rollback outcome appended.
 pub(crate) fn save_project_prepared(
     path: &std::path::Path,
     pretty_json: &str,
     session_id: Option<&str>,
 ) -> Result<(), ErrorInfo> {
-    Project::save_pretty_json(path, pretty_json).map_err(engine_error)?;
     let id = crate::session_required(session_id)?;
-    crate::session::notify_project_changed(id)?;
-    Ok(())
+    crate::session::load(id)?;
+    save_project_prepared_in_session(
+        path,
+        pretty_json,
+        id,
+        &crate::session::notify_project_changed,
+    )
+}
+
+fn save_project_prepared_in_session(
+    path: &std::path::Path,
+    pretty_json: &str,
+    session_id: &str,
+    notify: &dyn Fn(&str) -> Result<(), ErrorInfo>,
+) -> Result<(), ErrorInfo> {
+    let original = snapshot_original_project(path)?;
+    Project::save_pretty_json(path, pretty_json).map_err(engine_error)?;
+    match notify(session_id) {
+        Ok(()) => Ok(()),
+        Err(cause) => {
+            let outcome =
+                rollback_saved_project(path, session_id, &original, pretty_json, notify);
+            Err(append_project_rollback_detail(cause, outcome))
+        }
+    }
+}
+
+#[derive(Debug)]
+enum OriginalProject {
+    Absent,
+    Present(Vec<u8>),
+}
+
+fn snapshot_original_project(path: &std::path::Path) -> Result<OriginalProject, ErrorInfo> {
+    match std::fs::metadata(path) {
+        Ok(metadata) => {
+            if !metadata.is_file() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("project file is not a regular file: {}", path.display()),
+                ));
+            }
+            read_project_json_bytes(path).map(OriginalProject::Present)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(OriginalProject::Absent),
+        Err(error) => Err(ErrorInfo::io("read project file metadata", error)),
+    }
+}
+
+fn is_written_project_bytes(current: &[u8], pretty_json: &str) -> bool {
+    let Some(total) = pretty_json.len().checked_add(1) else {
+        return false;
+    };
+    current.len() == total
+        && &current[..pretty_json.len()] == pretty_json.as_bytes()
+        && current.last() == Some(&b'\n')
+}
+
+enum ProjectSaveRollback {
+    NothingToDo,
+    Restored {
+        notify_error: Option<ErrorInfo>,
+        created_file: bool,
+    },
+    Skipped(String),
+    RestoreFailed(std::io::Error),
+}
+
+fn rollback_saved_project(
+    path: &std::path::Path,
+    session_id: &str,
+    original: &OriginalProject,
+    written_pretty_json: &str,
+    notify: &dyn Fn(&str) -> Result<(), ErrorInfo>,
+) -> ProjectSaveRollback {
+    if matches!(original, OriginalProject::Absent) {
+        match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return ProjectSaveRollback::NothingToDo
+            }
+            Err(error) => {
+                return ProjectSaveRollback::Skipped(format!(
+                    "current project file could not be inspected: {error}"
+                ))
+            }
+            Ok(_) => {}
+        }
+        let current = match read_project_json_bytes(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return ProjectSaveRollback::Skipped(format!(
+                    "current project bytes could not be read safely: {}",
+                    error.message
+                ))
+            }
+        };
+        if !is_written_project_bytes(&current, written_pretty_json) {
+            return ProjectSaveRollback::Skipped(
+                "project file was modified externally after save; external changes preserved"
+                    .to_string(),
+            );
+        }
+        if let Err(error) = std::fs::remove_file(path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return ProjectSaveRollback::RestoreFailed(error);
+            }
+        }
+        let notify_error = notify(session_id).err();
+        return ProjectSaveRollback::Restored {
+            notify_error,
+            created_file: true,
+        };
+    }
+    let OriginalProject::Present(original_bytes) = original else {
+        return ProjectSaveRollback::NothingToDo;
+    };
+    let current = match read_project_json_bytes(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return ProjectSaveRollback::Skipped(format!(
+                "current project bytes could not be read safely: {}",
+                error.message
+            ))
+        }
+    };
+    if current == *original_bytes {
+        return ProjectSaveRollback::NothingToDo;
+    }
+    if !is_written_project_bytes(&current, written_pretty_json) {
+        return ProjectSaveRollback::Skipped(
+            "project file was modified externally after save; external changes preserved"
+                .to_string(),
+        );
+    }
+    if let Err(error) = crate::session::write_atomic_exact(path, original_bytes) {
+        return ProjectSaveRollback::RestoreFailed(error);
+    }
+    let notify_error = notify(session_id).err();
+    ProjectSaveRollback::Restored {
+        notify_error,
+        created_file: false,
+    }
+}
+
+fn append_project_rollback_detail(
+    mut cause: ErrorInfo,
+    outcome: ProjectSaveRollback,
+) -> ErrorInfo {
+    let detail = match outcome {
+        ProjectSaveRollback::NothingToDo => return cause,
+        ProjectSaveRollback::Restored {
+            notify_error: None,
+            created_file: false,
+        } => "rollback restored the exact original project bytes".to_owned(),
+        ProjectSaveRollback::Restored {
+            notify_error: None,
+            created_file: true,
+        } => "rollback removed the newly created project file and restored the original absent state"
+            .to_owned(),
+        ProjectSaveRollback::Restored {
+            notify_error: Some(notify),
+            created_file: false,
+        } => format!(
+            "rollback restored the exact original project bytes, but rollback watcher notification failed: {}",
+            notify.message
+        ),
+        ProjectSaveRollback::Restored {
+            notify_error: Some(notify),
+            created_file: true,
+        } => format!(
+            "rollback removed the newly created project file and restored the original absent state, but rollback watcher notification failed: {}",
+            notify.message
+        ),
+        ProjectSaveRollback::Skipped(reason) => {
+            format!("rollback was not applied: {reason}")
+        }
+        ProjectSaveRollback::RestoreFailed(restore) => format!(
+            "additionally failed to restore the original project file state: {restore}"
+        ),
+    };
+    cause.message = format!("{}; {detail}", cause.message);
+    cause
 }
 
 /// Read a size-limited regular file into bytes without trusting metadata alone.
@@ -697,4 +880,226 @@ pub fn parse_frame_rate_arg(value: &str, label: &str) -> Result<FrameRate, Error
     crate::parse_frame_rate(value).map_err(|error| {
         ErrorInfo::new(ErrorCode::InvalidArgument, format!("invalid {label}: {}", error.message))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let unique = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "ninocut-editor-common-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn notify_failure(message: &str) -> ErrorInfo {
+        ErrorInfo::new(ErrorCode::InvalidState, message)
+    }
+
+    #[test]
+    fn save_project_prepared_requires_session_before_writing() {
+        let root = temp_dir("session");
+        let project_file = root.join("project.json");
+        let original = b"{\"name\":\"original\"}";
+        let replacement = "{\n  \"name\": \"changed\"\n}";
+        std::fs::write(&project_file, original).unwrap();
+
+        let error = save_project_prepared(&project_file, replacement, None).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidState);
+        assert_eq!(std::fs::read(&project_file).unwrap(), original);
+
+        let missing = format!(
+            "missing-session-{}-{}",
+            std::process::id(),
+            TEST_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let error = save_project_prepared(&project_file, replacement, Some(&missing)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotFound, "{error:?}");
+        assert_eq!(std::fs::read(&project_file).unwrap(), original);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_project_rolls_back_exact_original_bytes_when_notify_fails() {
+        let root = temp_dir("notify-rollback");
+        let project_file = root.join("project.json");
+        let original = b"{\"a\":1}";
+        let replacement = "{\n  \"a\": 2\n}";
+        std::fs::write(&project_file, original).unwrap();
+        let calls = Cell::new(0usize);
+        let notify = |_session: &str| -> Result<(), ErrorInfo> {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                Err(notify_failure("session watcher unavailable"))
+            } else {
+                Ok(())
+            }
+        };
+
+        let error = save_project_prepared_in_session(
+            &project_file,
+            replacement,
+            "session-test",
+            &notify,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidState);
+        assert!(error.message.contains("session watcher unavailable"), "{}", error.message);
+        assert!(
+            error.message.contains("restored the exact original project bytes"),
+            "{}",
+            error.message
+        );
+        assert_eq!(std::fs::read(&project_file).unwrap(), original);
+        assert_eq!(calls.get(), 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_project_removes_new_file_when_notify_fails() {
+        let root = temp_dir("notify-absent");
+        let project_file = root.join("project.json");
+        let replacement = "{\n  \"a\": 1\n}";
+        let calls = Cell::new(0usize);
+        let notify = |_session: &str| -> Result<(), ErrorInfo> {
+            calls.set(calls.get() + 1);
+            Err(notify_failure("session watcher unavailable"))
+        };
+
+        let error = save_project_prepared_in_session(
+            &project_file,
+            replacement,
+            "session-test",
+            &notify,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidState);
+        assert!(
+            error
+                .message
+                .contains("restored the original absent state"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error
+                .message
+                .contains("rollback watcher notification failed"),
+            "{}",
+            error.message
+        );
+        assert!(!project_file.exists());
+        assert_eq!(calls.get(), 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_project_success_writes_expected_bytes_and_notifies_once() {
+        let root = temp_dir("success");
+        let project_file = root.join("project.json");
+        std::fs::write(&project_file, b"old bytes").unwrap();
+        let replacement = "{\n  \"a\": 1\n}";
+        let calls = Cell::new(0usize);
+        let notify = |_session: &str| -> Result<(), ErrorInfo> {
+            calls.set(calls.get() + 1);
+            Ok(())
+        };
+
+        save_project_prepared_in_session(&project_file, replacement, "session-test", &notify)
+            .unwrap();
+        assert_eq!(calls.get(), 1);
+        assert_eq!(
+            std::fs::read(&project_file).unwrap(),
+            format!("{replacement}\n").into_bytes()
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rollback_preserves_external_edits_made_after_save() {
+        let root = temp_dir("external");
+        let project_file = root.join("project.json");
+        let original = b"{\"a\":1}";
+        let replacement = "{\n  \"a\": 2\n}";
+        let external = b"{\"a\": 3}";
+        std::fs::write(&project_file, original).unwrap();
+        let calls = Cell::new(0usize);
+        let notify = |_session: &str| -> Result<(), ErrorInfo> {
+            calls.set(calls.get() + 1);
+            std::fs::write(&project_file, external).unwrap();
+            Err(notify_failure("session watcher unavailable"))
+        };
+
+        let error = save_project_prepared_in_session(
+            &project_file,
+            replacement,
+            "session-test",
+            &notify,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidState);
+        assert!(error.message.contains("modified externally after save"), "{}", error.message);
+        assert_eq!(std::fs::read(&project_file).unwrap(), external);
+        assert_eq!(calls.get(), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rollback_reports_failed_rollback_notification() {
+        let root = temp_dir("rollback-notify");
+        let project_file = root.join("project.json");
+        let original = b"{\"a\":1}";
+        let replacement = "{\n  \"a\": 2\n}";
+        std::fs::write(&project_file, original).unwrap();
+        let calls = Cell::new(0usize);
+        let notify = |_session: &str| -> Result<(), ErrorInfo> {
+            calls.set(calls.get() + 1);
+            Err(notify_failure("session watcher stopped"))
+        };
+
+        let error = save_project_prepared_in_session(
+            &project_file,
+            replacement,
+            "session-test",
+            &notify,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidState);
+        assert!(
+            error
+                .message
+                .contains("rollback watcher notification failed: session watcher stopped"),
+            "{}",
+            error.message
+        );
+        assert_eq!(std::fs::read(&project_file).unwrap(), original);
+        assert_eq!(calls.get(), 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_project_prepared_preserves_non_regular_target_error() {
+        let root = temp_dir("directory");
+        let project_file = root.join("project.json");
+        std::fs::create_dir(&project_file).unwrap();
+        let error = save_project_prepared_in_session(
+            &project_file,
+            "{}",
+            "session-test",
+            &|_: &str| Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(project_file.is_dir());
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
