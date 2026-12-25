@@ -241,7 +241,8 @@ audio sample rate/channels/sample frames/duration (Ogg FLAC reports container
 `ogg`, `audio_codec: "flac"`, STREAMINFO rate/channels and EOS/STREAMINFO
 sample frames/duration; FLAC-in-MP4/M4A reports container `mp4`,
 `audio_codec: "flac"`, STREAMINFO rate/channels, additive `audio_bits_per_sample`
-and sample frames/durations; ProRes MOV with optional PCM16 audio reports
+and sample frames/durations; ALAC-in-MP4/M4A reports `audio_codec: "alac"`,
+`audio_bits_per_sample` (16/24) and sample frames/durations; ProRes MOV with optional PCM16 audio reports
 `audio_codec: "pcm"`, sample rate/channels, `audio_bits_per_sample: 16`,
 audio sample frames/duration and `duration_ms` = max(video, audio)),
 audio_profile
@@ -252,7 +253,7 @@ non-null info with video_codec hevc, dimensions, fps, frame count, and codec
 fields. `codec capabilities`
 (global, no session) reports supported formats including VP8/AV1/HEVC/ProRes/
 Theora/HE-AAC/WebP lossy+animated/JPEG CMYK+L16/Ogg Opus+Vorbis+FLAC encode+decode/
-FLAC-in-MP4/M4A (`flac-mp4`) encode+decode/MP3 CBR+VBR/extended FLAC, encode/decode availability, limits,
+FLAC-in-MP4/M4A (`flac-mp4`) encode+decode/ALAC-in-MP4/M4A (`alac-mp4`) encode+decode/MP3 CBR+VBR/extended FLAC/ALAC 16/24-bit, encode/decode availability, limits,
 `render_outputs`, and `hardware_acceleration`; `codec hardware --json`
 reports `available:false`, `supported:false`, reason, and `software_codecs`.
 `codec frames` decodes all new video containers (IVF VP8/AV1, HEVC Annex-B,
