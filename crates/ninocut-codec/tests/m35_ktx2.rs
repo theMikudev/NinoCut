@@ -1238,7 +1238,7 @@ fn ktx2_decodes_bc6h_and_bc7_blocks_and_validation() {
     bad[OFF_DFD_SAMPLE0 + 8] = 1;
     expect_decode(decode_ktx2(&bad), "range");
     let mut bad = bc7_unorm.clone();
-    bad[OFF_DFD_SAMPLE0 + 12] = 255;
+    bad[OFF_DFD_SAMPLE0 + 12] = 0;
     expect_decode(decode_ktx2(&bad), "range");
     let mut bad = bc7_unorm.clone();
     put_u32(&mut bad, OFF_DFD_WORD4, 8);
