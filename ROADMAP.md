@@ -2517,6 +2517,23 @@ Seven read-only audits on M37–M40 work and four fix branches landed:
   (or remove a newly created file only if unchanged) when watcher notification
   fails, preserving external edits and typed rollback error context. Docs and
   tests updated. Linux+Windows CI green.
+- **Daemon lifecycle and session containment (implemented, branch CI
+  51746873946):** JobManager permits only one active render job; stop cancels
+  queued/running jobs and new starts are rejected until the old worker exits
+  and is joined; monotonic job IDs and atomic finalization prevent stale
+  workers from clobbering active/last state; shutdown/Drop cancel and join.
+  PNG/MP4 executors check cancellation before/after loading, before render,
+  between MP4 frames and before writes, creating output dirs only after the
+  cancel check (native MP4 encode itself remains non-interruptible mid-encode;
+  non-cooperative executors can block new starts/shutdown by design). Daemon
+  ProjectOpen/ProjectClose/RenderStart validate optional session_id against
+  discovery index + .ninocut/active.json (ninocut.session/v3), canonicalize
+  project/output paths inside the session folder or daemon workspace for
+  legacy requests, reject traversal/absolute escapes/symlink escapes/roots/
+  mixed sessions with typed errors, and add Response.error_code additively.
+  Human daemon start prints the actual daemon PID from status; docs/tests
+  updated (read-only CLI session files; TOCTOU remains outside a real
+  sandbox). Linux+Windows CI green.
 
 ## 11. Status and change policy
 

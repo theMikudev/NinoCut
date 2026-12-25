@@ -401,6 +401,15 @@ may contain breaking changes.
 
 ### Fixed
 
+- **Daemon job lifecycle and session containment (branch CI 51746873946):**
+  daemon render jobs now enforce single active execution with deterministic
+  stop→start handoff, monotonic job IDs, stale-worker-safe finalization,
+  cancellation checks in PNG/MP4 executors, and cancel/join on shutdown.
+  Daemon ProjectOpen/ProjectClose/RenderStart validate session_id and contain
+  project/output paths within the session folder (or legacy daemon workspace)
+  with typed errors and additive Response.error_code; human daemon start prints
+  the actual daemon PID. Docs/tests updated.
+
 - **Network and editor-save safety hardening (branch CI 51744367726):**
   `HF_TOKEN` is only sent over HTTPS to non-loopback HuggingFace endpoints
   with strict endpoint/token validation; marketplace API/raw bases and
