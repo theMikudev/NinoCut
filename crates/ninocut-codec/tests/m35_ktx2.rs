@@ -1244,7 +1244,7 @@ fn ktx2_decodes_bc6h_and_bc7_blocks_and_validation() {
     put_u32(&mut bad, OFF_DFD_WORD4, 8);
     expect_decode(decode_ktx2(&bad), "bytesplane");
     let mut bad = bc7_unorm.clone();
-    put_u32(&mut bad, OFF_DFD_WORD1, 2 | (56 << 16));
+    put_u32(&mut bad, OFF_DFD_WORD1, 2 | (24 << 16));
     expect_decode(decode_ktx2(&bad), "sample count");
     let mut bad = bc7_unorm.clone();
     put_u64(&mut bad, OFF_LEVEL0_LENGTH, 8);
