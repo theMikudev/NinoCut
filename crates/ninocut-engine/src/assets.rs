@@ -591,7 +591,7 @@ impl AssetMap {
                         && (version == 0x0300 || version == 0x0100)
                         && size_words >= 12
                         && max_record >= 3
-                })
+                });
         let netpbm_magic = prefix.len() >= 3
             && prefix[0] == b'P'
             && (b'1'..=b'7').contains(&prefix[1])
