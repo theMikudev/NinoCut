@@ -481,8 +481,8 @@ mod tests {
     #[test]
     fn stop_then_start_rejects_until_old_worker_exits_without_overlap() {
         let executor = Arc::new(LatchExecutor::new());
-        let executor_trait: Arc<dyn JobExecutor> = Arc::clone(&executor);
-        let manager = JobManager::new(&executor_trait);
+        let executor_trait: Arc<dyn JobExecutor> = executor.clone();
+        let manager = JobManager::new(executor_trait);
         let first = manager.start(job()).unwrap();
         assert_eq!(first.state, JobState::Queued);
         assert!(wait_for(|| executor.started.load(Ordering::SeqCst)));
@@ -522,8 +522,8 @@ mod tests {
     #[test]
     fn stale_worker_success_after_stop_does_not_complete_or_clobber_new_job() {
         let executor = Arc::new(LatchExecutor::new());
-        let executor_trait: Arc<dyn JobExecutor> = Arc::clone(&executor);
-        let manager = JobManager::new(&executor_trait);
+        let executor_trait: Arc<dyn JobExecutor> = executor.clone();
+        let manager = JobManager::new(executor_trait);
         let first = manager.start(job()).unwrap();
         assert!(wait_for(|| executor.started.load(Ordering::SeqCst)));
         let stopped = manager.stop().unwrap();
