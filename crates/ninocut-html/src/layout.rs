@@ -445,6 +445,21 @@ fn first_scalar_len(text: &str) -> usize {
     text.chars().next().map_or(0, char::len_utf8)
 }
 
+/// Clamp a measured text width to a finite, non-negative layout extent.
+fn clamped_measured_width(width: f32) -> f32 {
+    if width.is_finite() {
+        width.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// Normalize measured text metrics before using their width in layout.
+fn clamped_text_metrics(mut metrics: TextMetrics) -> TextMetrics {
+    metrics.width = clamped_measured_width(metrics.width);
+    metrics
+}
+
 /// Find the longest UTF-8 scalar-boundary prefix of `text` whose measured width
 /// fits in `max_width` (with the layout 0.01px tolerance). Returns `None` when
 /// not even the first scalar fits, including negative budgets.
@@ -476,8 +491,8 @@ fn fitting_prefix_metrics(
         return None;
     }
     let first_len = first_scalar_len(text);
-    let first_metrics = measurer.measure(&text[..first_len], style);
-    let first_width = first_metrics.width.max(0.0);
+    let first_metrics = clamped_text_metrics(measurer.measure(&text[..first_len], style));
+    let first_width = first_metrics.width;
     if !first_width.is_finite() || first_width > max_width + 0.01 {
         return None;
     }
@@ -505,8 +520,8 @@ fn fitting_prefix_metrics(
             return Some((boundaries[best_index], best_metrics));
         }
         let candidate_len = boundaries[candidate_index];
-        let metrics = measurer.measure(&text[..candidate_len], style);
-        let width = metrics.width.max(0.0);
+        let metrics = clamped_text_metrics(measurer.measure(&text[..candidate_len], style));
+        let width = metrics.width;
         if width.is_finite() && width <= max_width + 0.01 {
             best_index = candidate_index;
             best_metrics = metrics;
@@ -521,8 +536,8 @@ fn fitting_prefix_metrics(
         while low + 1 < high {
             let mid = low + (high - low) / 2;
             let len = boundaries[mid];
-            let metrics = measurer.measure(&text[..len], style);
-            let width = metrics.width.max(0.0);
+            let metrics = clamped_text_metrics(measurer.measure(&text[..len], style));
+            let width = metrics.width;
             if width.is_finite() && width <= max_width + 0.01 {
                 low = mid;
                 best_index = mid;
@@ -545,7 +560,7 @@ fn widest_scalar_width(text: &str, style: &TextStyle, measurer: &dyn TextMeasure
         }
         let mut buffer = [0u8; 4];
         let encoded = character.encode_utf8(&mut buffer);
-        width = width.max(measurer.measure(encoded, style).width.max(0.0));
+        width = width.max(clamped_measured_width(measurer.measure(encoded, style).width));
     }
     width
 }
@@ -568,7 +583,7 @@ fn place_breakable_word_from_empty(
             *line_width = 0.0;
             return;
         }
-        let rest_width = measurer.measure(rest, style).width.max(0.0);
+        let rest_width = clamped_measured_width(measurer.measure(rest, style).width);
         if rest_width <= width + 0.01 {
             *line_width = rest_width;
             return;
@@ -577,7 +592,8 @@ fn place_breakable_word_from_empty(
             Some((len, prefix_width)) if len > 0 && len < rest.len() => (len, prefix_width),
             _ => {
                 let first = first_scalar_len(rest);
-                let first_width = measurer.measure(&rest[..first], style).width.max(0.0);
+                let first_width =
+                    clamped_measured_width(measurer.measure(&rest[..first], style).width);
                 (first, first_width)
             }
         };
@@ -599,7 +615,7 @@ fn place_word_breakable(
     line_width: &mut f32,
     lines: &mut usize,
 ) {
-    let word_width = measurer.measure(word, style).width.max(0.0);
+    let word_width = clamped_measured_width(measurer.measure(word, style).width);
     let space = measure_space(measurer, style);
     if *line_width > 0.0 {
         if *line_width + space + word_width <= width + 0.01 {
@@ -859,7 +875,7 @@ fn expand_tabs<'a>(
         let span = &rest[..index];
         if !span.is_empty() {
             out.push_str(span);
-            column += measurer.measure(span, style).width.max(0.0);
+            column += clamped_measured_width(measurer.measure(span, style).width);
         }
         let remainder = column.rem_euclid(tab_width);
         let advance = if remainder <= 0.01 {
@@ -908,11 +924,7 @@ fn measure_expanded(
         let adjusted = metrics.width + original_spaces as f32 * spacing;
         metrics.width = if adjusted.is_finite() { adjusted } else { 0.0 };
     }
-    metrics.width = if metrics.width.is_finite() {
-        metrics.width.max(0.0)
-    } else {
-        0.0
-    };
+    metrics.width = clamped_measured_width(metrics.width);
     metrics
 }
 
@@ -928,14 +940,14 @@ fn collapsed_line_width(text: &str, style: &TextStyle, measurer: &dyn TextMeasur
         return 0.0;
     }
     let line = words.join(" ");
-    measurer.measure(&line, style).width.max(0.0)
+    clamped_measured_width(measurer.measure(&line, style).width)
 }
 
 fn longest_word_width(text: &str, style: &TextStyle, measurer: &dyn TextMeasurer) -> f32 {
     let (words, _, _) = tokenize_words(text);
     let mut width = 0.0f32;
     for word in words {
-        width = width.max(measurer.measure(&word, style).width.max(0.0));
+        width = width.max(clamped_measured_width(measurer.measure(&word, style).width));
     }
     width
 }
@@ -949,7 +961,7 @@ fn collapsed_soft_lines(text: &str, width: f32, style: &TextStyle, measurer: &dy
     let mut line_width = 0.0f32;
     let mut lines = 1usize;
     for word in words {
-        let word_width = measurer.measure(&word, style).width.max(0.0);
+        let word_width = clamped_measured_width(measurer.measure(&word, style).width);
         if line_width > 0.0 && line_width + space + word_width > width + 0.01 {
             lines += 1;
             line_width = word_width;
@@ -1009,7 +1021,7 @@ fn text_max_content_width(run: &TextRun, measurer: &dyn TextMeasurer) -> f32 {
                 return 0.0;
             }
             let text = words.join(" ");
-            measurer.measure(&text, style).width.max(0.0)
+            clamped_measured_width(measurer.measure(&text, style).width)
         }
         WhiteSpace::NoWrap => {
             let text = transform_text(&run.text, style.text_transform);
@@ -1045,7 +1057,7 @@ fn text_intrinsic_width(run: &TextRun, measurer: &dyn TextMeasurer) -> f32 {
             let (words, _, _) = tokenize_words(&run.text);
             let mut width = 0.0f32;
             for word in words {
-                width = width.max(measurer.measure(&word, style).width);
+                width = width.max(clamped_measured_width(measurer.measure(&word, style).width));
             }
             width
         }
@@ -1078,7 +1090,7 @@ fn text_intrinsic_height(run: &TextRun, width: f32, measurer: &dyn TextMeasurer)
             let mut line_width = 0.0f32;
             let mut lines: f32 = 1.0;
             for word in words {
-                let metrics = measurer.measure(&word, style);
+                let metrics = clamped_text_metrics(measurer.measure(&word, style));
                 if line_width > 0.0 && line_width + space + metrics.width > width {
                     lines += 1.0;
                     line_width = metrics.width;
@@ -1245,7 +1257,7 @@ impl<'a> Engine<'a> {
     }
 
     fn measure(&self, text: &str, style: &TextStyle) -> TextMetrics {
-        self.measurer.measure(text, style)
+        clamped_text_metrics(self.measurer.measure(text, style))
     }
 
     fn set_content(&mut self, id: BoxId, content: Rect) {
@@ -2985,8 +2997,8 @@ impl<'a> Engine<'a> {
     }
 
     fn apply_piece_text_metrics(piece: &mut Piece, metrics: TextMetrics, style: &TextStyle) {
-        piece.metrics = metrics;
-        piece.width = metrics.width.max(0.0);
+        piece.metrics = clamped_text_metrics(metrics);
+        piece.width = piece.metrics.width;
         piece.height = piece.height.max(metrics.height).max(style.line_height);
         piece.metrics_pending = false;
     }
@@ -3009,8 +3021,8 @@ impl<'a> Engine<'a> {
         suffix_skips.sort_unstable();
         let mut prefix = piece;
         prefix.text.truncate(cut);
-        prefix.metrics = prefix_metrics;
-        prefix.width = prefix_metrics.width.max(0.0)
+        prefix.metrics = clamped_text_metrics(prefix_metrics);
+        prefix.width = prefix.metrics.width
             + if prefix.space_before {
                 prefix.space_width
             } else {
