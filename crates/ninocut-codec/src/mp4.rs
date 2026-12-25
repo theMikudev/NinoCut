@@ -5,6 +5,7 @@ use crate::ogg_flac::{
     FrameSequenceState, OggFlacStreamInfo, parse_flac_frame, parse_native_flac_metadata,
     parse_streaminfo_payload, read_u24_be,
 };
+use crate::alac::{AlacAudio, AlacConfig, MAX_ALAC_CODED_BYTES};
 use crate::{AudioBuffer, CodecError, FlacAudio, Frame, MAX_NATIVE_DECODED_BYTES};
 
 const MOVIE_TIMESCALE: u32 = 1000;
@@ -183,6 +184,252 @@ pub fn encode_h264_mp4(
             )
         },
     )
+}
+
+/// Encode PCM16 mono/stereo audio (8000..=96000 Hz) as a deterministic
+/// ALAC-in-M4A ISO BMFF file.
+///
+/// The file uses the `M4A `/`isom`/`mp42` `ftyp` compatible brands, a single
+/// audio track (`soun`/`SoundHandler`), and an `alac` sample entry with
+/// `channelcount`, `samplesize`, 16.16 `samplerate`, and exactly one version-0
+/// `alac` FullBox carrying the 24-byte `ALACSpecificConfig` magic cookie. Each
+/// ALAC frame is one MP4 sample in `mdat` (one sample per chunk via
+/// `stsc`/`stco`, per-frame `stts` durations equal to the frame sample count,
+/// no `stss`). Output is deterministic, lossless, and bounded by the existing
+/// MP4 sample (1,000,000) and ALAC coded-byte/PCM-sample limits. No video
+/// track is written; empty input returns `InvalidFrame` and unsupported
+/// formats/limits return `Unsupported`.
+pub fn encode_alac_m4a(audio: &AudioBuffer) -> Result<Vec<u8>, CodecError> {
+    encode_alac_wrapper_mp4(audio, Mp4AudioBrand::M4a)
+}
+
+/// Encode PCM16 mono/stereo audio (8000..=96000 Hz) as a deterministic
+/// ALAC-in-MP4 ISO BMFF file.
+///
+/// Uses the same single audio track, `alac` sample entry, magic cookie, and
+/// one-ALAC-frame-per-sample layout as [`encode_alac_m4a`], with
+/// `isom`/`isom`/`mp41` `ftyp` brands. No video track is written.
+pub fn encode_alac_mp4(audio: &AudioBuffer) -> Result<Vec<u8>, CodecError> {
+    encode_alac_wrapper_mp4(audio, Mp4AudioBrand::Iso)
+}
+
+/// Encode extended 16/24-bit, 1-2 channel, 8000..=192000 Hz ALAC audio as a
+/// deterministic ALAC-in-M4A ISO BMFF file.
+///
+/// Same `alac` sample entry/magic-cookie layout and limits as
+/// [`encode_alac_m4a`]. The magic cookie always carries the native sample
+/// rate; for rates above 65535 Hz the 16.16 sample-entry rate field is zero
+/// and the cookie is authoritative.
+pub fn encode_alac_m4a_extended(audio: &AlacAudio) -> Result<Vec<u8>, CodecError> {
+    encode_alac_extended_mp4(audio, Mp4AudioBrand::M4a)
+}
+
+/// Encode extended 16/24-bit, 1-2 channel, 8000..=192000 Hz ALAC audio as a
+/// deterministic ALAC-in-MP4 ISO BMFF file (`isom` `ftyp` brands).
+pub fn encode_alac_mp4_extended(audio: &AlacAudio) -> Result<Vec<u8>, CodecError> {
+    encode_alac_extended_mp4(audio, Mp4AudioBrand::Iso)
+}
+
+fn encode_alac_wrapper_mp4(
+    audio: &AudioBuffer,
+    brand: Mp4AudioBrand,
+) -> Result<Vec<u8>, CodecError> {
+    if audio.samples().is_empty() {
+        return Err(CodecError::InvalidFrame(
+            "ALAC encoding requires at least one sample".to_string(),
+        ));
+    }
+    crate::alac::validate_wrapper_format(audio.sample_rate(), audio.channels())?;
+    let samples: Vec<i32> = audio.samples().iter().map(|&sample| i32::from(sample)).collect();
+    encode_alac_extended_mp4(
+        &AlacAudio {
+            sample_rate: audio.sample_rate(),
+            channels: audio.channels(),
+            bits_per_sample: 16,
+            samples_interleaved_i32: samples,
+        },
+        brand,
+    )
+}
+
+fn encode_alac_extended_mp4(
+    audio: &AlacAudio,
+    brand: Mp4AudioBrand,
+) -> Result<Vec<u8>, CodecError> {
+    let (config, frames) = crate::alac::encode_alac_frames(audio)?;
+    let channels_usize = usize::from(audio.channels).max(1);
+    let total_frames = audio.samples_interleaved_i32.len() / channels_usize;
+    let frame_length = config.frame_length as usize;
+    if frame_length == 0 {
+        return Err(CodecError::Encode(
+            "ALAC encoder produced a zero frame length".to_string(),
+        ));
+    }
+    let expected_frame_count = total_frames.div_ceil(frame_length);
+    if frames.len() != expected_frame_count {
+        return Err(CodecError::Encode(format!(
+            "ALAC encoder wrote {} frame(s), expected {expected_frame_count}",
+            frames.len()
+        )));
+    }
+    if frames.len() > MAX_MP4_SAMPLES {
+        return Err(CodecError::Unsupported(
+            "MP4 has more than 1000000 samples".to_string(),
+        ));
+    }
+    let mut block_sizes: Vec<u32> = Vec::with_capacity(frames.len());
+    let mut remaining = total_frames;
+    for _ in 0..frames.len() {
+        let block_size = remaining.min(frame_length);
+        block_sizes.push(u32::try_from(block_size).map_err(|_| {
+            CodecError::Unsupported("ALAC frame sample count exceeds 32 bits".to_string())
+        })?);
+        remaining -= block_size;
+    }
+    if remaining != 0 {
+        return Err(CodecError::Encode(
+            "ALAC encoder frame counts do not cover every sample".to_string(),
+        ));
+    }
+    let expected_frames = total_frames as u64;
+    let duration_ms = expected_frames
+        .checked_mul(u64::from(MOVIE_TIMESCALE))
+        .ok_or_else(|| CodecError::Encode("MP4 duration overflows".to_string()))?
+        / u64::from(audio.sample_rate);
+    let mut total_coded = 0usize;
+    let mut frame_refs: Vec<&[u8]> = Vec::with_capacity(frames.len());
+    for frame in &frames {
+        if frame.is_empty() {
+            return Err(CodecError::Encode(
+                "ALAC encoder produced an empty frame".to_string(),
+            ));
+        }
+        if config.max_frame_bytes != 0 && frame.len() > config.max_frame_bytes as usize {
+            return Err(CodecError::Encode(format!(
+                "ALAC frame {} byte(s) exceeds maxFrameBytes {}",
+                frame.len(),
+                config.max_frame_bytes
+            )));
+        }
+        total_coded = total_coded
+            .checked_add(frame.len())
+            .ok_or_else(|| CodecError::Unsupported("ALAC stream size overflows".to_string()))?;
+        if total_coded > MAX_ALAC_CODED_BYTES {
+            return Err(CodecError::Unsupported(format!(
+                "ALAC stream exceeds the {MAX_ALAC_CODED_BYTES}-byte limit"
+            )));
+        }
+        frame_refs.push(frame.as_slice());
+    }
+    let sample_entry = alac_sample_entry(&config)?;
+    let stsd = alac_stsd(&sample_entry);
+    assemble_m4a(&frame_refs, duration_ms, brand, |sizes, offsets, duration| {
+        build_alac_audio_trak(&config, &block_sizes, &stsd, sizes, offsets, duration)
+    })
+}
+
+fn alac_sample_entry(config: &AlacConfig) -> Result<Vec<u8>, CodecError> {
+    let cookie = config.to_atom()?;
+    let mut entry = Vec::new();
+    entry.extend_from_slice(&[0u8; 6]);
+    put_u16(&mut entry, 1);
+    entry.extend_from_slice(&[0u8; 8]);
+    put_u16(&mut entry, u16::from(config.channels));
+    put_u16(&mut entry, u16::from(config.bit_depth));
+    put_u16(&mut entry, 0);
+    put_u16(&mut entry, 0);
+    let entry_rate = if config.sample_rate <= 65_535 {
+        config.sample_rate as u16
+    } else {
+        0
+    };
+    put_u32(&mut entry, u32::from(entry_rate) << 16);
+    entry.extend_from_slice(&cookie);
+    Ok(mp4_box(b"alac", &entry))
+}
+
+fn alac_stsd(entry: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    put_u32(&mut payload, 1);
+    payload.extend_from_slice(entry);
+    full_box(b"stsd", 0, 0, &payload)
+}
+
+fn build_alac_audio_trak(
+    config: &AlacConfig,
+    block_sizes: &[u32],
+    stsd: &[u8],
+    sizes: &[u32],
+    offsets: &[u32],
+    duration_ms: u64,
+) -> Result<Vec<u8>, CodecError> {
+    if block_sizes.is_empty() || block_sizes.len() != sizes.len() || sizes.len() != offsets.len() {
+        return Err(CodecError::Encode(
+            "ALAC-in-MP4 track has inconsistent sample tables".to_string(),
+        ));
+    }
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for &block_size in block_sizes {
+        if block_size == 0 {
+            return Err(CodecError::Encode(
+                "ALAC frame has zero sample count".to_string(),
+            ));
+        }
+        if let Some(last) = runs.last_mut() {
+            if last.1 == block_size {
+                last.0 = last.0.checked_add(1).ok_or_else(|| {
+                    CodecError::Encode("ALAC sample timing count overflows".to_string())
+                })?;
+                continue;
+            }
+        }
+        runs.push((1, block_size));
+    }
+    let mut stts_payload = Vec::with_capacity(4 + runs.len() * 8);
+    put_u32(
+        &mut stts_payload,
+        u32::try_from(runs.len()).map_err(|_| {
+            CodecError::Unsupported("too many MP4 sample timing entries".to_string())
+        })?,
+    );
+    for (count, delta) in runs {
+        put_u32(&mut stts_payload, count);
+        put_u32(&mut stts_payload, delta);
+    }
+    let stts = full_box(b"stts", 0, 0, &stts_payload);
+    let stbl = build_stbl(stsd, &stts, sizes, offsets, None)?;
+    let mut minf_payload = Vec::new();
+    minf_payload.extend_from_slice(&smhd());
+    minf_payload.extend_from_slice(&dinf());
+    minf_payload.extend_from_slice(&stbl);
+    let minf = mp4_box(b"minf", &minf_payload);
+    let media_duration = block_sizes
+        .iter()
+        .try_fold(0u32, |total, &block_size| total.checked_add(block_size))
+        .ok_or_else(|| {
+            CodecError::Unsupported("MP4 ALAC media duration exceeds 32 bits".to_string())
+        })?;
+    let mdia = build_mdia(
+        config.sample_rate,
+        media_duration,
+        0x55C4,
+        b"soun",
+        b"SoundHandler",
+        &minf,
+    );
+    let tkhd = build_tkhd(
+        1,
+        3,
+        u32::try_from(duration_ms)
+            .map_err(|_| CodecError::Unsupported("MP4 duration exceeds 32 bits".to_string()))?,
+        0x0100,
+        0,
+        0,
+    );
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&tkhd);
+    payload.extend_from_slice(&mdia);
+    Ok(mp4_box(b"trak", &payload))
 }
 
 /// Encode RGBA frames as H.264 video with AAC-LC audio in a native MP4.
@@ -3207,6 +3454,148 @@ fn decode_flac_audio_track(
     Ok(decoded)
 }
 
+struct ParsedAlacMp4Entry {
+    config: AlacConfig,
+}
+
+fn parse_alac_cookie(bytes: &[u8], cookie: BoxRef) -> Result<AlacConfig, CodecError> {
+    let body_len = cookie
+        .body_end
+        .checked_sub(cookie.body_start)
+        .ok_or_else(|| CodecError::Decode("MP4 alac magic cookie range is invalid".to_string()))?;
+    if body_len < 4 {
+        return Err(CodecError::Decode(
+            "short MP4 alac magic cookie".to_string(),
+        ));
+    }
+    let version = bytes[cookie.body_start];
+    let flags = (u32::from(bytes[cookie.body_start + 1]) << 16)
+        | (u32::from(bytes[cookie.body_start + 2]) << 8)
+        | u32::from(bytes[cookie.body_start + 3]);
+    if version != 0 {
+        return Err(CodecError::Unsupported(format!(
+            "MP4 alac magic cookie version {version} is not supported"
+        )));
+    }
+    if flags != 0 {
+        return Err(CodecError::Decode(
+            "MP4 alac magic cookie flags must be zero".to_string(),
+        ));
+    }
+    if body_len != 28 {
+        return Err(CodecError::Decode(format!(
+            "MP4 alac magic cookie must carry 24 config bytes, got {}",
+            body_len - 4
+        )));
+    }
+    let config = AlacConfig::parse(&bytes[cookie.body_start + 4..cookie.body_end])?;
+    Ok(config)
+}
+
+fn parse_alac_sample_entry(
+    bytes: &[u8],
+    entry_start: usize,
+    entry_end: usize,
+) -> Result<ParsedAlacMp4Entry, CodecError> {
+    let children_start = entry_start
+        .checked_add(36)
+        .ok_or_else(|| CodecError::Decode("MP4 alac sample entry offset overflows".to_string()))?;
+    if children_start > entry_end {
+        return Err(CodecError::Decode(
+            "short MP4 alac sample entry".to_string(),
+        ));
+    }
+    let channels = probe_be_u16(bytes, entry_start + 24)?;
+    let samplesize = probe_be_u16(bytes, entry_start + 26)?;
+    let entry_rate = be_u32(bytes, entry_start + 32)? >> 16;
+    let mut cookie = None;
+    for child in child_boxes(bytes, children_start, entry_end)? {
+        if child.key == *b"sinf" || child.key == *b"schm" || child.key == *b"tenc" {
+            return Err(CodecError::Unsupported(
+                "MP4 encrypted ALAC sample entry is not supported".to_string(),
+            ));
+        }
+        if child.key == *b"alac" {
+            if cookie.is_some() {
+                return Err(CodecError::Decode(
+                    "MP4 alac sample entry has multiple alac magic cookies".to_string(),
+                ));
+            }
+            cookie = Some(child);
+        }
+    }
+    let cookie = cookie.ok_or_else(|| {
+        CodecError::Decode("MP4 alac sample entry is missing alac magic cookie".to_string())
+    })?;
+    let config = parse_alac_cookie(bytes, cookie)?;
+    if channels != u16::from(config.channels) {
+        return Err(CodecError::Decode(format!(
+            "MP4 alac channelcount {channels} disagrees with magic cookie channels {}",
+            config.channels
+        )));
+    }
+    if samplesize != u16::from(config.bit_depth) {
+        return Err(CodecError::Decode(format!(
+            "MP4 alac samplesize {samplesize} disagrees with magic cookie bit depth {}",
+            config.bit_depth
+        )));
+    }
+    if config.sample_rate <= 65_535 && entry_rate != config.sample_rate {
+        return Err(CodecError::Decode(format!(
+            "MP4 alac samplerate {entry_rate} disagrees with magic cookie sample rate {}",
+            config.sample_rate
+        )));
+    }
+    Ok(ParsedAlacMp4Entry { config })
+}
+
+fn decode_alac_audio_track(
+    bytes: &[u8],
+    entry_start: usize,
+    entry_end: usize,
+    ranges: &[(usize, usize)],
+) -> Result<AlacAudio, CodecError> {
+    let parsed = parse_alac_sample_entry(bytes, entry_start, entry_end)?;
+    if ranges.is_empty() {
+        return Err(CodecError::Decode(
+            "MP4 ALAC track has no samples".to_string(),
+        ));
+    }
+    if ranges.len() > MAX_MP4_SAMPLES {
+        return Err(CodecError::Unsupported(
+            "MP4 has more than 1000000 samples".to_string(),
+        ));
+    }
+    let config = &parsed.config;
+    let mut total_coded = 0usize;
+    let mut frame_refs: Vec<&[u8]> = Vec::with_capacity(ranges.len());
+    for &(offset, size) in ranges {
+        let sample = sample_slice(bytes, offset, size, "ALAC sample")?;
+        if sample.is_empty() {
+            return Err(CodecError::Decode(
+                "MP4 ALAC sample is empty".to_string(),
+            ));
+        }
+        if config.max_frame_bytes != 0 && sample.len() > config.max_frame_bytes as usize {
+            return Err(CodecError::Decode(format!(
+                "MP4 ALAC sample of {} byte(s) exceeds maxFrameBytes {}",
+                sample.len(),
+                config.max_frame_bytes
+            )));
+        }
+        total_coded = total_coded
+            .checked_add(sample.len())
+            .ok_or_else(|| CodecError::Unsupported("MP4 ALAC stream size overflows".to_string()))?;
+        if total_coded > MAX_ALAC_CODED_BYTES {
+            return Err(CodecError::Unsupported(format!(
+                "MP4 ALAC stream exceeds the {MAX_ALAC_CODED_BYTES}-byte limit"
+            )));
+        }
+        frame_refs.push(sample);
+    }
+    crate::alac::decode_alac_frames(config, &frame_refs)
+}
+
 /// Probe a native MP4 without decoding frames.
 pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
     if bytes.len() < 8 || &bytes[4..8] != b"ftyp" {
@@ -3382,9 +3771,21 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
                     sample_rate = parsed.streaminfo.sample_rate;
                     audio_bits_per_sample = Some(parsed.streaminfo.bits_per_sample);
                 }
+                b"alac" => {
+                    let parsed = parse_alac_sample_entry(bytes, entry_start, entry_end)?;
+                    let sample_count = probe_sample_count(bytes, stbl)?;
+                    if sample_count == 0 {
+                        return Err(CodecError::Decode(
+                            "MP4 ALAC track has no samples".to_string(),
+                        ));
+                    }
+                    channels = u16::from(parsed.config.channels);
+                    sample_rate = parsed.config.sample_rate;
+                    audio_bits_per_sample = Some(parsed.config.bit_depth);
+                }
                 _ => {
                     return Err(CodecError::Unsupported(format!(
-                        "MP4 audio sample entry '{}' is not supported; native decoding supports PCM16, FLAC, and AAC",
+                        "MP4 audio sample entry '{}' is not supported; native decoding supports PCM16, FLAC, ALAC, and AAC",
                         String::from_utf8_lossy(&entry_type)
                     )));
                 }
@@ -3427,6 +3828,7 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
                 let audio_label = match &entry_type[..] {
                     b"sowt" => "pcm",
                     b"fLaC" => "flac",
+                    b"alac" => "alac",
                     _ => "aac",
                 };
                 info.audio_codec = Some(audio_label.to_string());
@@ -3468,10 +3870,12 @@ pub fn decode_native_mp4(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffer
 }
 
 /// Decode the first supported audio track (`sowt` PCM16, `mp4a` AAC-LC/HE-AAC
-/// including explicit hierarchical SBR signaling, or `fLaC` FLAC wrapper
-/// profile PCM16 mono/stereo 8-96 kHz) from an ISO BMFF M4A or MP4 file into
-/// PCM16 without requiring a video track. Extended FLAC-in-MP4 profiles use
-/// [`decode_flac_m4a_extended`].
+/// including explicit hierarchical SBR signaling, `fLaC` FLAC wrapper
+/// profile PCM16 mono/stereo 8-96 kHz, or `alac` ALAC wrapper profile PCM16
+/// mono/stereo 8-96 kHz) from an ISO BMFF M4A or MP4 file into PCM16 without
+/// requiring a video track. Extended FLAC-in-MP4 profiles use
+/// [`decode_flac_m4a_extended`]; extended ALAC-in-MP4 profiles use
+/// [`decode_alac_m4a_extended`].
 pub fn decode_m4a(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
     if bytes.len() < 8 || &bytes[4..8] != b"ftyp" {
         return Err(CodecError::Decode("not an MP4 stream".to_string()));
@@ -3582,6 +3986,80 @@ fn decode_flac_mp4_inner(bytes: &[u8]) -> Result<FlacAudio, CodecError> {
     }
     Err(CodecError::Unsupported(
         "MP4 contains no FLAC audio track".to_string(),
+    ))
+}
+
+/// Decode the first `alac` audio track from an ISO BMFF MP4/M4A file into
+/// extended 16/24-bit, mono/stereo, 8000..=192000 Hz ALAC audio.
+///
+/// The `alac` sample entry must contain exactly one version-0 `alac` FullBox
+/// carrying the 24-byte `ALACSpecificConfig` magic cookie; `channelcount` and
+/// `samplesize` must match the cookie, and for cookie sample rates at or
+/// below 65535 Hz the 16.16 sample-entry rate must match too (above 65535 Hz
+/// the cookie is authoritative). Each MP4 sample must be exactly one ALAC
+/// frame; samples are decoded by the bounded ALAC decoder, and `stsz`/`stsc`/
+/// `stco` ranges must stay inside the file. Malformed input returns `Decode`,
+/// unsupported profiles/versions/encrypted entries/limits return
+/// `Unsupported`, and an MP4/M4A without an `alac` track returns
+/// `Unsupported`.
+pub fn decode_alac_m4a_extended(bytes: &[u8]) -> Result<AlacAudio, CodecError> {
+    decode_alac_mp4_inner(bytes)
+}
+
+/// Decode the first `alac` audio track from an ISO BMFF MP4 (or M4A) file into
+/// extended ALAC audio; identical mapping to [`decode_alac_m4a_extended`].
+pub fn decode_alac_mp4_extended(bytes: &[u8]) -> Result<AlacAudio, CodecError> {
+    decode_alac_mp4_inner(bytes)
+}
+
+/// Decode the first `alac` audio track from an ALAC-in-M4A/MP4 file into the
+/// legacy PCM16 mono/stereo 8-96 kHz wrapper buffer.
+pub fn decode_alac_m4a(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
+    crate::alac::wrapper_audio_from_extended(decode_alac_mp4_inner(bytes)?)
+}
+
+/// Decode the first `alac` audio track from an ALAC-in-MP4/M4A file into the
+/// legacy PCM16 mono/stereo 8-96 kHz wrapper buffer.
+pub fn decode_alac_mp4(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
+    crate::alac::wrapper_audio_from_extended(decode_alac_mp4_inner(bytes)?)
+}
+
+fn decode_alac_mp4_inner(bytes: &[u8]) -> Result<AlacAudio, CodecError> {
+    if bytes.len() < 8 || &bytes[4..8] != b"ftyp" {
+        return Err(CodecError::Decode("not an MP4 stream".to_string()));
+    }
+    let top = child_boxes(bytes, 0, bytes.len())?;
+    let moov = top
+        .iter()
+        .copied()
+        .find(|item| &item.key == b"moov")
+        .ok_or_else(|| CodecError::Decode("MP4 has no moov box".to_string()))?;
+    if child_box(bytes, moov, b"mvex")?.is_some() {
+        return Err(CodecError::Unsupported(
+            "fragmented MP4 (mvex) is not supported".to_string(),
+        ));
+    }
+    box_timescale(bytes, moov, b"mvhd", "moov")?;
+    for trak in child_boxes(bytes, moov.body_start, moov.body_end)? {
+        if &trak.key != b"trak" {
+            continue;
+        }
+        let mdia = required_child(bytes, trak, b"mdia", "trak")?;
+        let handler = probe_handler(bytes, mdia)?;
+        if &handler != b"soun" {
+            continue;
+        }
+        let minf = required_child(bytes, mdia, b"minf", "mdia")?;
+        let stbl = required_child(bytes, minf, b"stbl", "minf")?;
+        let (entry_start, entry_end, entry_type) = probe_sample_entry(bytes, stbl)?;
+        if &entry_type != b"alac" {
+            continue;
+        }
+        let ranges = sample_ranges(bytes, stbl)?;
+        return decode_alac_audio_track(bytes, entry_start, entry_end, &ranges);
+    }
+    Err(CodecError::Unsupported(
+        "MP4 contains no ALAC audio track".to_string(),
     ))
 }
 
@@ -4119,6 +4597,15 @@ fn decode_audio_track(
         }
         let extended = decode_flac_audio_track(bytes, entry_start, entry_end, ranges)?;
         return Ok(Some(crate::flac::wrapper_audio_from_extended(extended)?));
+    }
+    if entry_type == b"alac" {
+        if !allow_aac {
+            return Err(CodecError::Unsupported(
+                "MP4 ALAC audio requires the native MP4 decoder".to_string(),
+            ));
+        }
+        let extended = decode_alac_audio_track(bytes, entry_start, entry_end, ranges)?;
+        return Ok(Some(crate::alac::wrapper_audio_from_extended(extended)?));
     }
     if entry_type == b"sowt" {
         let audio_end = entry_start

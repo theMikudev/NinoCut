@@ -442,7 +442,7 @@ fn codec_ogg_flac_encode_probe_decode_convert_and_capabilities() {
     let convert_command = find("codec.convert");
     assert_eq!(
         flag(convert_command, "codec")["possible_values"],
-        json!(["opus", "vorbis", "flac"])
+        json!(["opus", "vorbis", "flac", "alac"])
     );
 }
 

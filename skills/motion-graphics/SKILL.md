@@ -345,17 +345,19 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   mono/stereo 8-192 kHz, Ogg FLAC mapping version 1.0 lossless 8/16/24/32-bit
   1-8ch 8-192 kHz (`--codec flac`, `.ogg`/`.oga`, deterministic), FLAC-in-MP4/M4A
   (`--codec flac` with `.m4a`/`.mp4`, audio-only fLaC/dfLa, probe adds
-  `audio_bits_per_sample`), Vorbis/FLAC
+  `audio_bits_per_sample`), ALAC 16/24-bit mono/stereo 8-192 kHz and
+  ALAC-in-MP4/M4A (`codec alac`/`--codec alac`, audio-only `alac` entry and
+  magic cookie, probe adds `audio_bits_per_sample`), Vorbis/FLAC
   decode 1-8ch (multiplexed CLI decode selects first logical stream; FLAC
   decode preserves PCM bit depth); HE-AAC v1 ADTS/M4A/MP4 (`codec heaac`, `--bitrate` 8..=192
   default 96; no gapless edit-list trim); MP3 CBR/VBR with gapless LAME trim; FLAC extended 8/16/24/32-bit
   1-8ch 8-192 kHz. Codec CLI: `codec capabilities` and `codec hardware`
   (global; hardware reports available:false, no fake acceleration),
   `codec jpeg`, `codec ogg`, `codec convert`, `codec gif`, `codec webp`,
-  `codec mp3`, `codec flac`, `codec heaac`, `codec vp8|av1|hevc|prores|theora`,
+  `codec mp3`, `codec flac`, `codec alac`, `codec heaac`, `codec vp8|av1|hevc|prores|theora`,
   `codec probe` (format + `info` labels), `codec frames`; `codec convert`
   defaults JPEG 85 / Ogg 80 / MP3 192 / HE-AAC 96, strict flag applicability
-  (`--quality` JPEG/Ogg, `--bitrate` MP3/AAC, `--codec` Ogg, `--bit-depth 8|16`
+  (`--quality` JPEG/Ogg, `--bitrate` MP3/AAC, `--codec` Ogg/FLAC-in-MP4/ALAC-in-MP4, `--bit-depth 8|16`
   for `.png` targets; 16-bit PNG preserve/upsample/HDR clamp+sRGB OETF),
   inapplicable flags typed errors; probe adds PNG `image_bits_per_channel`/
   `image_color_type`, KTX2 `image_vk_format`/`image_type_size`/`image_mip_levels`, and QOI/Netpbm/PSD/PCX/DPX/Cineon/XWD/Sun Raster/SGI RGB `image_channels` (plus QOI `image_colorspace`, Netpbm/PSD/PCX/SGI RGB `image_color_type`, PCX/SGI RGB `image_compression`, Sun Raster/SGI RGB/XWD `video_bits_per_pixel`, XWD rgb/indexed/grayscale/blackandwhite + channels 3/1 + raw compression, DPX bits 8/10/16 + grayscale/rgb/rgba + channels 1/3/4 + raw compression + `video_bits_per_pixel` bit_size*channels, Cineon bits 10 + rgb + channels 3 + raw compression + `video_bits_per_pixel` 30, SGI RGB bits 8 + channels 1/2/3/4 grayscale/grayscale_alpha/rgb/rgba + raw/rle + video_bits_per_pixel 8/16/24/32, and PSD `image_color_mode`/`image_compression`). See `docs/codecs.md`.

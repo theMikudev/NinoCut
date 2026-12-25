@@ -23,7 +23,7 @@ const MAX_METADATA_BYTES: u64 = 1024 * 1024;
 const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &[
     "png", "gif", "webp", "jpg", "jpeg", "bmp", "dds", "ktx2", "tga", "ico", "cur", "xbm", "xpm", "pcx", "dpx", "cin", "xwd", "ras", "sun", "sgi", "rgb", "bw", "rgba", "tif", "tiff", "exr", "hdr", "pic",
     "icns", "avif", "heic", "heif", "qoi", "pnm", "ppm", "pgm", "pbm", "pam", "psd", "glb", "gltf", "mp4", "mkv", "webm", "avi", "mov", "ogv", "ivf", "h264", "hevc", "h265", "ts", "flv",
-    "wav", "aiff", "aif", "aifc", "caf", "mp3", "flac", "ogg", "oga", "opus",
+    "wav", "aiff", "aif", "aifc", "caf", "mp3", "flac", "ogg", "oga", "opus", "m4a",
 ];
 
 pub(crate) fn color_hex(color: Color) -> String {
@@ -711,6 +711,7 @@ fn static_project_diagnostics_filtered(
                 | "ogg"
                 | "oga"
                 | "opus"
+                | "m4a"
         ) {
             // Media is resolved lazily during rendering; no static decode.
             continue;

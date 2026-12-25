@@ -5,7 +5,7 @@ Native, pure-Rust codec primitives for NinoCut (ADR 0010, extended by ADR
 lossless/lossy/animated WebP, JPEG stills (including CMYK/YCCK/L12/L16
 decode), MJPEG AVI/MP4, H.264/AAC-LC/PCM MP4, VP9/Opus WebM, VP8/AV1 IVF,
 HEVC Annex-B, ProRes MOV, Ogg Theora, PCM/float WAV, AIFF/AIFC, CAF lpcm, MP3 CBR/VBR with gapless LAME
-trimming, FLAC 8/16/24-bit 1-8 channels 8-192 kHz, DDS/KTX2/TGA/ICO stills, HE-AAC v1 ADTS, and Ogg
+trimming, FLAC 8/16/24-bit 1-8 channels 8-192 kHz, FLAC-in-MP4/M4A, deterministic ALAC 16/24-bit mono/stereo 8-192 kHz, ALAC-in-MP4/M4A, DDS/KTX2/TGA/ICO stills, HE-AAC v1 ADTS, and Ogg
 (Opus 1-8ch encode/decode, Vorbis mono/stereo encode + 1-8ch decode,
 multi-logical-stream API) plus native media probing without FFmpeg. Full
 format matrix, limits, CLI commands, render outputs, and asset support are
@@ -123,6 +123,21 @@ documented in `docs/codecs.md`.
   API (8/16/24-bit, 1-8 channels, 8000..=192000 Hz exact lossless,
   `encode_flac_extended`/`decode_flac_extended`; <=256 MiB coded, <=32M PCM
   samples).
+- ALAC (`AlacAudio`/`AlacConfig`, `encode_alac_frames`,
+  `decode_alac_frames`/`decode_alac_frame_channels`): pure-Rust standard ALAC
+  frame decoder (SCE mono/CPE stereo, per-channel adaptive LPC orders 0..=31
+  and prediction type 15, Rice/escape residuals with history and zero runs,
+  stereo decorrelation shifts, 16/24-bit extra bits, END tag) and
+  deterministic encoder (order-31 first-order predictor, compressed Rice or
+  verbatim frames, canonical magic cookie; mono/stereo 16/24-bit
+  8000..=192000 Hz, <=256 MiB coded, <=32M PCM samples).
+- ALAC-in-M4A/MP4 (`encode_alac_m4a`/`encode_alac_mp4`,
+  `encode_alac_m4a_extended`/`encode_alac_mp4_extended`, `decode_alac_m4a`,
+  `decode_alac_mp4`, `decode_alac_m4a_extended`/`decode_alac_mp4_extended`):
+  deterministic ISO BMFF `alac` sample entry + version-0 `alac` magic-cookie
+  FullBox, one ALAC frame per MP4 sample, `stts`/`stsc`/`stsz`/`stco` tables,
+  audio-only mux with <=1,000,000 samples, legacy PCM16 mono/stereo 8-96 kHz
+  wrappers plus extended 16/24-bit mono/stereo 8-192 kHz.
 - Deterministic Ogg page muxer/parser (CRC32, lacing, BOS/EOS, serial, granule
   positions, bounded pages/bytes): Ogg Opus encode 48 kHz 1-8 channels
   (mapping family 0 mono/stereo, family 1 multichannel, 20 ms CELT-only
@@ -165,7 +180,10 @@ documented in `docs/codecs.md`.
   (`sowt`/`lpcm` v2), compressed/encrypted audio entries, and multiple
   video/audio tracks.
 - Vorbis encoding beyond mono/stereo; HE-AAC beyond v1 ADTS mono/stereo;
-  MP3 beyond mono/stereo; FLAC beyond 8/16/24-bit 1-8ch 8-192 kHz.
+  MP3 beyond mono/stereo; FLAC beyond 8/16/24-bit 1-8ch 8-192 kHz; ALAC
+  beyond 16/24-bit mono/stereo 8-192 kHz, and ALAC-in-MP4 beyond audio-only
+  muxing (no video+ALAC, multi-track, cover art, edit lists, or fragmented
+  MP4).
 
 Unsupported native formats/features return `CodecError::Unsupported`, never
 fake success. Dependencies are bundleable pure-Rust crates (plus the pure-Rust

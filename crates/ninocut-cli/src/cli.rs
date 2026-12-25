@@ -1047,7 +1047,7 @@ pub enum CodecCommand {
         /// Source media file (image: PNG/JPEG/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb/.bw/.rgba)/XWD (.xwd)/DPX (.dpx)/Cineon (.cin)/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF/HEIC/HEIF/QOI/Netpbm (PBM/PGM/PPM/PAM/PNM)/PSD/WebP/GIF first frame; audio: WAV/RF64/AIFF/AIFC/CAF/MP3/FLAC/Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4/MPEG-TS/FLV/ProRes MOV audio track).
         input: PathBuf,
 
-        /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.pcx/.ras/.sun/.sgi/.rgb/.xwd/.dpx/.cin/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd; audio: .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 where .m4a/.mp4 FLAC-in-MP4 require --codec flac and plain .m4a stays HE-AAC v1).
+        /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.pcx/.ras/.sun/.sgi/.rgb/.xwd/.dpx/.cin/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd; audio: .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 where .m4a/.mp4 FLAC-in-MP4 require --codec flac, ALAC-in-MP4 requires --codec alac, and plain .m4a stays HE-AAC v1).
         output: PathBuf,
 
         /// Quality 1..=100 for JPEG (default 85), AVIF (default 80), HEIF/HEIC (default 80), or Ogg (default 80) targets only.
@@ -1058,11 +1058,11 @@ pub enum CodecCommand {
         #[arg(long, value_name = "KBPS")]
         bitrate: Option<u32>,
 
-        /// Codec for Ogg targets: opus (default), vorbis, or flac; or for FLAC-in-MP4 audio targets: --codec flac with .m4a or .mp4 output (plain .m4a remains HE-AAC v1).
+        /// Codec for Ogg targets: opus (default), vorbis, or flac; or for MP4 audio targets: --codec flac (FLAC-in-MP4) or --codec alac (ALAC-in-MP4) with .m4a or .mp4 output (plain .m4a remains HE-AAC v1).
         #[arg(
             long,
             value_name = "CODEC",
-            value_parser = clap::builder::PossibleValuesParser::new(["opus", "vorbis", "flac"])
+            value_parser = clap::builder::PossibleValuesParser::new(["opus", "vorbis", "flac", "alac"])
         )]
         codec: Option<String>,
 
@@ -1138,6 +1138,14 @@ pub enum CodecCommand {
         /// Destination FLAC (.flac), FLAC-in-MP4/M4A (.m4a/.mp4), or WAV file (must pair with the source format).
         output: PathBuf,
     },
+    /// Encode PCM WAV (16/24-bit, mono/stereo, 8-192 kHz) to lossless ALAC-in-MP4/M4A (.m4a/.mp4), or decode ALAC-in-MP4/M4A to WAV.
+    Alac {
+        /// Source WAV or ALAC-in-MP4/M4A (.m4a/.mp4) file.
+        input: PathBuf,
+
+        /// Destination ALAC-in-MP4/M4A (.m4a/.mp4) or WAV file (must pair with the source format).
+        output: PathBuf,
+    },
 }
 
 impl CodecCommand {
@@ -1166,6 +1174,7 @@ impl CodecCommand {
             Self::Webp { .. } => "codec.webp",
             Self::Mp3 { .. } => "codec.mp3",
             Self::Flac { .. } => "codec.flac",
+            Self::Alac { .. } => "codec.alac",
         }
     }
 }

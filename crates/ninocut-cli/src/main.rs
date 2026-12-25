@@ -854,6 +854,7 @@ fn capabilities() -> Vec<Capability> {
         "codec.webp",
         "codec.mp3",
         "codec.flac",
+        "codec.alac",
         "codec.jpeg",
         "codec.ogg",
         "codec.convert",
@@ -1312,6 +1313,24 @@ pub(crate) fn extended_audio_to_buffer(
     ninocut_codec::AudioBuffer::new(audio.sample_rate, audio.channels, samples)
 }
 
+fn alac_audio_to_extended(audio: &ninocut_codec::AlacAudio) -> ninocut_codec::FlacAudio {
+    ninocut_codec::FlacAudio {
+        sample_rate: audio.sample_rate,
+        channels: audio.channels,
+        bits_per_sample: audio.bits_per_sample,
+        samples_interleaved_i32: audio.samples_interleaved_i32.clone(),
+    }
+}
+
+fn extended_audio_to_alac(audio: &ninocut_codec::FlacAudio) -> ninocut_codec::AlacAudio {
+    ninocut_codec::AlacAudio {
+        sample_rate: audio.sample_rate,
+        channels: audio.channels,
+        bits_per_sample: audio.bits_per_sample,
+        samples_interleaved_i32: audio.samples_interleaved_i32.clone(),
+    }
+}
+
 pub(crate) fn extended_audio_sample_scale(
     bits_per_sample: u8,
 ) -> Result<f32, ninocut_codec::CodecError> {
@@ -1409,6 +1428,9 @@ pub(crate) fn decode_audio_supported(
             if info.audio_codec.as_deref() == Some("flac") {
                 let audio = ninocut_codec::decode_flac_m4a_extended(bytes).map_err(codec_error)?;
                 Ok((audio, "flac-mp4"))
+            } else if info.audio_codec.as_deref() == Some("alac") {
+                let audio = ninocut_codec::decode_alac_m4a_extended(bytes).map_err(codec_error)?;
+                Ok((alac_audio_to_extended(&audio), "alac-mp4"))
             } else {
                 let audio = ninocut_codec::decode_m4a(bytes).map_err(codec_error)?;
                 Ok(pcm(audio, "mp4"))
@@ -1508,18 +1530,25 @@ fn decode_native_audio(
                 .map_err(|error| error.to_string())
         }
         ninocut_codec::ContainerFormat::Mp4 => {
-            let is_flac = match probe {
-                Some(info) => info.audio_codec.as_deref() == Some("flac"),
+            let audio_codec = match probe {
+                Some(info) => info.audio_codec.clone(),
                 None => {
                     let info =
                         ninocut_codec::probe_media(bytes).map_err(|error| error.to_string())?;
-                    info.audio_codec.as_deref() == Some("flac")
+                    info.audio_codec
                 }
             };
-            if is_flac {
+            if audio_codec.as_deref() == Some("flac") {
                 let audio = ninocut_codec::decode_flac_m4a_extended(&bytes)
                     .map_err(|error| error.to_string())?;
                 extended_audio_to_buffer(&audio)
+                    .map(Some)
+                    .map_err(|error| error.to_string())
+            } else if audio_codec.as_deref() == Some("alac") {
+                let audio = ninocut_codec::decode_alac_m4a_extended(&bytes)
+                    .map_err(|error| error.to_string())?;
+                let extended = alac_audio_to_extended(&audio);
+                extended_audio_to_buffer(&extended)
                     .map(Some)
                     .map_err(|error| error.to_string())
             } else {
@@ -3006,6 +3035,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "decode": true,
                 "notes": "Deterministic pure-Rust FLAC-in-ISO-BMFF mapping 0.0.4 (fLaC sample entry + mandatory version-0 dfLa FullBox carrying STREAMINFO metadata block, first metadata block STREAMINFO 34 bytes, last-metadata-block flag set) for audio-only .m4a (M4A/isom/mp42 ftyp) and .mp4 (isom/isom/mp41 ftyp) files. One FLAC frame per MP4 sample in mdat with one sample per chunk (stsc/stco), stts durations equal to frame block sizes, no stss (all FLAC samples are sync samples), mdhd timescale = native sample rate, mvhd timescale 1000; sample entry channelcount/samplesize match STREAMINFO and samplerate is 16.16 (halved repeatedly to <=65535 Hz for high rates, 65535 Hz fallback, STREAMINFO authoritative). Reuses native FLAC profiles: 8/16/24/32-bit PCM, 1-8 channels, 8-192 kHz via extended APIs (encode_flac_m4a/decode_flac_m4a are the legacy PCM16 mono/stereo 8-96 kHz wrapper). Decode accepts standard dfLa metadata blocks in order after STREAMINFO (bounded and preserved, optional leading fLaC marker tolerated), validates STREAMINFO/entry consistency, exactly one complete FLAC frame per sample with sync/CRC-8/CRC-16/frame sequencing, STREAMINFO totals, and decodes via the existing bounded FLAC decoder; malformed/truncated files return typed Decode errors, unsupported dfLa versions/FLAC profiles/encrypted or other sample entries and limits return Unsupported. Audio-only muxing: no video track is written (external MP4 files with a FLAC audio track alongside supported video are decoded when the audio fits the PCM16 wrapper); no gapless edit lists or cover-art/application semantics beyond metadata bounds validation; bounded in-memory API only. CLI codec convert WAV -> .m4a/.mp4 with --codec flac (plain .m4a stays HE-AAC v1), codec flac WAV <-> .flac/.m4a/.mp4 (decode preserves PCM bit depth to WAV), codec probe reports container mp4, audio_codec flac, audio_bits_per_sample, audio analyze/master/effect and timeline/asset input accept FLAC-in-MP4/M4A (asset kind audio_m4a for .m4a).",
                 "limits": {"bit_depth": "8/16/24/32", "sample_rate": "8000..=192000", "channels": "1..=8", "legacy_bit_depth": 16, "legacy_sample_rate": "8000..=96000", "legacy_channels": "mono/stereo", "max_bytes": 268435456, "max_pcm_samples": 32000000, "max_samples": 1000000, "max_metadata_blocks": 4096}
+            },
+            {
+                "name": "alac-mp4",
+                "container_format": "mp4",
+                "kind": "audio",
+                "extensions": ["m4a", "mp4"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust ALAC (Apple Lossless) in ISO BMFF: standard alac sample entry carrying an alac magic-cookie child atom (36-byte FullBox wrapping the 24-byte ALACSpecificConfig) for audio-only .m4a (M4A/isom/mp42 ftyp) and .mp4 (isom/isom/mp41 ftyp) files. One ALAC frame per MP4 sample in mdat with one sample per chunk (stsc/stco), stts durations equal to frame block sizes, mdhd timescale = native sample rate, mvhd timescale 1000; sample entry channelcount/samplesize match the cookie and samplerate is 16.16 (0 above 65535 Hz, cookie authoritative). Encoder emits deterministic ALAC elements (SCE mono / CPE stereo, order-31 first-order predictor with Rice/escape residuals, per-frame compressed-or-verbatim choice, valid END tag) and validates all magic-cookie fields (compatibleVersion=0, 16/24-bit, mono/stereo, 8000..=192000 Hz, pb/mb/kb, maxRun, maxFrameBytes, avgBitRate). Decoder accepts standard ALAC frames including adaptive LPC predictors (order 0..=31 and prediction_type 15), Rice history/escape, zero runs, stereo decorrelation, 16/24-bit extra bits, and rejects malformed/truncated frames, unsupported cookies, encrypted or non-alac sample entries, and resource limits with typed errors. Audio-only muxing: no video track, no gapless edit lists, no cover art, no multi-track or fragmented MP4; bounded in-memory API only. Legacy encode_alac_m4a/decode_alac_m4a are the PCM16 mono/stereo 8-96000 Hz wrapper; extended APIs cover 16/24-bit mono/stereo 8-192000 Hz. CLI codec convert WAV -> .m4a/.mp4 with --codec alac (plain .m4a stays HE-AAC v1), codec alac WAV <-> .m4a/.mp4 (decode preserves PCM bit depth to WAV), codec probe reports container mp4, audio_codec alac, audio_bits_per_sample, audio analyze/master/effect and timeline/asset input accept ALAC-in-MP4/M4A (asset kind audio_m4a for .m4a).",
+                "limits": {"bit_depth": "16/24", "sample_rate": "8000..=192000", "channels": "mono/stereo", "legacy_bit_depth": 16, "legacy_sample_rate": "8000..=96000", "legacy_channels": "mono/stereo", "max_bytes": 268435456, "max_pcm_samples": 32000000, "max_samples": 1000000, "max_frame_length": 65536}
             },
             {
                 "name": "vp8-ivf",
@@ -6328,6 +6367,80 @@ fn dispatch_codec(
                 Ok(())
             }
         }
+        CodecCommand::Alac {
+            input,
+            output: output_path,
+        } => {
+            let input = session::ensure_within(&record.folder, &input)?;
+            let destination = session::ensure_within(&record.folder, &output_path)?;
+            let input_extension = path_extension_lower(&input);
+            let output_extension = path_extension_lower(&destination);
+            let (direction, audio, encoded, output_kind) =
+                match (input_extension.as_str(), output_extension.as_str()) {
+                    ("wav", "m4a" | "mp4") => {
+                        let raw = read_codec_input(&input, "WAV input")?;
+                        let extended = ninocut_codec::decode_wav_pcm_extended(&raw)
+                            .map_err(codec_error)?;
+                        let alac = extended_audio_to_alac(&extended);
+                        let encoded = match output_extension.as_str() {
+                            "m4a" => ninocut_codec::encode_alac_m4a_extended(&alac)
+                                .map_err(codec_error)?,
+                            _ => ninocut_codec::encode_alac_mp4_extended(&alac)
+                                .map_err(codec_error)?,
+                        };
+                        ("encode", extended, encoded, output_extension.as_str())
+                    }
+                    ("m4a" | "mp4", "wav") => {
+                        let raw = read_codec_input(&input, "ALAC input")?;
+                        let alac = ninocut_codec::decode_alac_m4a_extended(&raw)
+                            .map_err(codec_error)?;
+                        let audio = alac_audio_to_extended(&alac);
+                        let encoded = ninocut_codec::encode_wav_pcm_extended(&audio)
+                            .map_err(codec_error)?;
+                        ("decode", audio, encoded, "wav")
+                    }
+                    _ => {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            format!(
+                                "codec alac supports WAV input -> .m4a/.mp4 output or ALAC-in-MP4/M4A input -> .wav output, got {} -> {}",
+                                input.display(),
+                                destination.display()
+                            ),
+                        ));
+                    }
+                };
+            write_output_atomically(&destination, &encoded, output_kind)?;
+            let channels = usize::from(audio.channels).max(1);
+            let frames = audio.samples_interleaved_i32.len() / channels;
+            let mut payload = serde_json::json!({
+                "input": input.display().to_string(),
+                "output": destination.display().to_string(),
+                "direction": direction,
+                "sample_rate": audio.sample_rate,
+                "channels": audio.channels,
+                "bits_per_sample": audio.bits_per_sample,
+                "frames": frames,
+                "bytes": encoded.len(),
+            });
+            attach_session(&mut payload, Some(session_id_value));
+            if output.is_json() {
+                output.success("codec.alac", &payload)
+            } else {
+                println!(
+                    "{} ALAC {} -> {} ({} Hz, {} ch, {}-bit, {} frames, {} bytes)",
+                    direction,
+                    input.display(),
+                    destination.display(),
+                    audio.sample_rate,
+                    audio.channels,
+                    audio.bits_per_sample,
+                    frames,
+                    encoded.len()
+                );
+                Ok(())
+            }
+        }
     }
 }
 
@@ -6987,6 +7100,8 @@ enum ConvertTarget {
     AudioHeAacM4a,
     AudioM4aFlac,
     AudioMp4Flac,
+    AudioM4aAlac,
+    AudioMp4Alac,
 }
 
 impl ConvertTarget {
@@ -7028,7 +7143,9 @@ impl ConvertTarget {
             | Self::AudioHeAac
             | Self::AudioHeAacM4a
             | Self::AudioM4aFlac
-            | Self::AudioMp4Flac => "audio",
+            | Self::AudioMp4Flac
+            | Self::AudioM4aAlac
+            | Self::AudioMp4Alac => "audio",
         }
     }
 
@@ -7079,6 +7196,8 @@ impl ConvertTarget {
             Self::AudioHeAacM4a => "m4a",
             Self::AudioM4aFlac => "flac-m4a",
             Self::AudioMp4Flac => "flac-mp4",
+            Self::AudioM4aAlac => "alac-m4a",
+            Self::AudioMp4Alac => "alac-mp4",
         }
     }
 
@@ -7121,6 +7240,8 @@ impl ConvertTarget {
             Self::AudioHeAacM4a => "m4a",
             Self::AudioM4aFlac => "m4a",
             Self::AudioMp4Flac => "mp4",
+            Self::AudioM4aAlac => "m4a",
+            Self::AudioMp4Alac => "mp4",
         }
     }
 }
@@ -7297,29 +7418,31 @@ fn dispatch_codec_convert(
         "m4a" => match requested_codec.as_deref() {
             None => ConvertTarget::AudioHeAacM4a,
             Some("flac") => ConvertTarget::AudioM4aFlac,
+            Some("alac") => ConvertTarget::AudioM4aAlac,
             Some(other) => {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "--codec {other} is not valid for .m4a output; use --codec flac for FLAC-in-M4A or omit --codec for HE-AAC v1"
+                        "--codec {other} is not valid for .m4a output; use --codec flac for FLAC-in-M4A, --codec alac for ALAC-in-M4A, or omit --codec for HE-AAC v1"
                     ),
                 ));
             }
         },
         "mp4" => match requested_codec.as_deref() {
             Some("flac") => ConvertTarget::AudioMp4Flac,
+            Some("alac") => ConvertTarget::AudioMp4Alac,
             Some(other) => {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "--codec {other} is not valid for .mp4 output; FLAC-in-MP4 requires --codec flac"
+                        "--codec {other} is not valid for .mp4 output; FLAC-in-MP4 requires --codec flac, ALAC-in-MP4 requires --codec alac"
                     ),
                 ));
             }
             None => {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    "codec convert .mp4 output requires --codec flac (audio-only FLAC-in-MP4; video MP4 encoding uses codec h264, codec hevc, or codec av1)",
+                    "codec convert .mp4 output requires --codec flac or --codec alac (audio-only FLAC/ALAC-in-MP4; video MP4 encoding uses codec h264, codec hevc, or codec av1)",
                 ));
             }
         },
@@ -7336,7 +7459,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.pcx/.ras/.sun/.sgi/.rgb/.xwd/.dpx/.cin/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac)",
+                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.pcx/.ras/.sun/.sgi/.rgb/.xwd/.dpx/.cin/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac; ALAC-in-MP4 requires --codec alac)",
                     destination.display()
                 ),
             ));
@@ -7396,13 +7519,17 @@ fn dispatch_codec_convert(
     }
     let supports_codec_flag = matches!(
         target,
-        ConvertTarget::AudioOgg | ConvertTarget::AudioM4aFlac | ConvertTarget::AudioMp4Flac
+        ConvertTarget::AudioOgg
+            | ConvertTarget::AudioM4aFlac
+            | ConvertTarget::AudioMp4Flac
+            | ConvertTarget::AudioM4aAlac
+            | ConvertTarget::AudioMp4Alac
     );
     if requested_codec.is_some() && !supports_codec_flag {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "--codec applies only to Ogg (opus/vorbis/flac) and FLAC-in-MP4 (.m4a/.mp4 with flac) targets in codec convert, not {} output",
+                "--codec applies only to Ogg (opus/vorbis/flac) and FLAC/ALAC-in-MP4 (.m4a/.mp4 with flac or alac) targets in codec convert, not {} output",
                 target.output_format("opus")
             ),
         ));
@@ -7560,6 +7687,12 @@ fn dispatch_codec_convert(
                     ("audio", "flac-m4a")
                 } else {
                     ("audio", "flac-mp4")
+                }
+            } else if info.audio_codec.as_deref() == Some("alac") {
+                if path_extension_lower(&input) == "m4a" {
+                    ("audio", "alac-m4a")
+                } else {
+                    ("audio", "alac-mp4")
                 }
             } else {
                 ("audio", "mp4")
@@ -7968,6 +8101,21 @@ fn dispatch_codec_convert(
                 ninocut_codec::encode_flac_m4a_extended(&audio).map_err(codec_error)?
             } else {
                 ninocut_codec::encode_flac_mp4_extended(&audio).map_err(codec_error)?
+            }
+        }
+        ConvertTarget::AudioM4aAlac | ConvertTarget::AudioMp4Alac => {
+            let (audio, _) = decode_audio_supported(container, &input_bytes)?;
+            let frames = audio.samples_interleaved_i32.len() / usize::from(audio.channels).max(1);
+            payload["sample_rate"] = serde_json::json!(audio.sample_rate);
+            payload["channels"] = serde_json::json!(audio.channels);
+            payload["frames"] = serde_json::json!(frames);
+            payload["bits_per_sample"] = serde_json::json!(audio.bits_per_sample);
+            payload["codec"] = serde_json::json!("alac");
+            let alac = extended_audio_to_alac(&audio);
+            if target == ConvertTarget::AudioM4aAlac {
+                ninocut_codec::encode_alac_m4a_extended(&alac).map_err(codec_error)?
+            } else {
+                ninocut_codec::encode_alac_mp4_extended(&alac).map_err(codec_error)?
             }
         }
         ConvertTarget::AudioOgg => {

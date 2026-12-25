@@ -160,7 +160,7 @@ quickstart/template `sdk/README.md` and `sdk/template/`.
   import`/`animation channel set-keyframes`/`animation evaluate`), timeline,
   render, capture, inspect, checkpoint, all codec commands except global `codec
   capabilities` (`codec jpeg`, `codec ogg`, `codec convert`, `codec gif`,
-  `codec webp`, `codec mp3`, `codec flac`, `codec probe`, `codec frames`,
+  `codec webp`, `codec mp3`, `codec flac`, `codec alac`, `codec probe`, `codec frames`,
   `codec h264`, `codec webm` (`--video-codec vp9|av1`), `codec mp4`, `codec avi`, `codec apng`), audio
   synth/analyze/compose/master/effect, and AI output commands require an
   active `--session-id <ID>`.
@@ -483,7 +483,7 @@ falls back to byte-identical software), `codec vp8|av1|hevc|prores|theora`,
 `--codec flac` writes deterministic `.ogg`/`.oga` mapping version 1.0 and
 preserves PCM bit depth on decode; WAV decode `--stream INDEX` or `--serial U32`
 for multiplexed Ogg, mutually exclusive, payload `stream_count`), `codec mp3` (CBR/VBR+gapless), `codec flac` (extended
-8/16/24/32-bit), `codec webp` (lossy/animated), `codec convert`, `codec probe`
+8/16/24/32-bit), `codec alac` (16/24-bit mono/stereo 8-192k; `.m4a`/`.mp4` ALAC-in-MP4/M4A), `codec webp` (lossy/animated), `codec convert`, `codec probe`
 (format + `info` labels + Ogg `stream_count`), and `codec frames` (all new
 containers + animated GIF/WebP frames). Codec formats, limits, and asset
 support (`png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`, `glb`, `gltf`,

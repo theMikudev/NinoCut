@@ -93,6 +93,8 @@ ninocut codec mp3 .\sound.wav .\sound-vbr.mp3 --mode vbr --quality 4 --session-i
 ninocut codec flac .\sound.wav .\sound.flac --session-id <ID> --json
 ninocut codec flac .\sound.wav .\sound-flac.m4a --session-id <ID> --json
 ninocut codec convert .\sound.wav .\sound-flac.mp4 --codec flac --session-id <ID> --json
+ninocut codec alac .\sound.wav .\sound-alac.m4a --session-id <ID> --json
+ninocut codec convert .\sound.wav .\sound-alac.mp4 --codec alac --session-id <ID> --json
 ninocut codec heaac .\sound.wav .\sound.aac --bitrate 96 --session-id <ID> --json
 ninocut codec webp .\frame.png .\frame-lossy.webp --lossy --quality 80 --session-id <ID> --json
 ninocut codec webp .\frames .\anim.webp --fps 30 --lossy --session-id <ID> --json

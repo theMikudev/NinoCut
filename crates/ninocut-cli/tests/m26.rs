@@ -230,7 +230,7 @@ fn m26_capabilities_hardware_and_instruments_are_global_and_documented() {
     let convert = find("codec.convert");
     assert_eq!(
         flag(convert, "codec")["possible_values"],
-        json!(["opus", "vorbis", "flac"])
+        json!(["opus", "vorbis", "flac", "alac"])
     );
     let heaac = find("codec.heaac");
     assert_eq!(flag(heaac, "bitrate")["default"], "96");
