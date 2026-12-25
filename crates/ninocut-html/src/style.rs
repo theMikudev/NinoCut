@@ -681,30 +681,203 @@ pub enum BackgroundSize {
     },
 }
 
-/// Computed background-repeat (single-keyword subset).
+/// Box used to resolve a background origin or clip area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BackgroundBox {
+    /// Border box: includes border widths.
+    BorderBox,
+    /// Padding box: excludes border widths.
+    PaddingBox,
+    /// Content box: excludes padding and border widths.
+    ContentBox,
+}
+
+impl BackgroundBox {
+    /// Canonical CSS keyword.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BorderBox => "border-box",
+            Self::PaddingBox => "padding-box",
+            Self::ContentBox => "content-box",
+        }
+    }
+}
+
+/// Computed background-origin (initial padding-box).
+///
+/// Selects the box the background positioning area is derived from, so
+/// percentages and edge offsets resolve against it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum BackgroundRepeat {
-    /// Tile both axes.
+pub enum BackgroundOrigin {
+    /// Border box.
+    BorderBox,
+    /// Padding box.
+    #[default]
+    PaddingBox,
+    /// Content box.
+    ContentBox,
+}
+
+impl BackgroundOrigin {
+    /// Canonical CSS keyword.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BorderBox => "border-box",
+            Self::PaddingBox => "padding-box",
+            Self::ContentBox => "content-box",
+        }
+    }
+
+    /// Box the positioning area is derived from.
+    #[must_use]
+    pub const fn as_box(self) -> BackgroundBox {
+        match self {
+            Self::BorderBox => BackgroundBox::BorderBox,
+            Self::PaddingBox => BackgroundBox::PaddingBox,
+            Self::ContentBox => BackgroundBox::ContentBox,
+        }
+    }
+}
+
+/// Computed background-clip (initial border-box).
+///
+/// Selects the box gradient tiles are clipped to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BackgroundClip {
+    /// Border box (follows border-radius).
+    #[default]
+    BorderBox,
+    /// Padding box.
+    PaddingBox,
+    /// Content box.
+    ContentBox,
+}
+
+impl BackgroundClip {
+    /// Canonical CSS keyword.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BorderBox => "border-box",
+            Self::PaddingBox => "padding-box",
+            Self::ContentBox => "content-box",
+        }
+    }
+
+    /// Box gradient tiles are clipped to.
+    #[must_use]
+    pub const fn as_box(self) -> BackgroundBox {
+        match self {
+            Self::BorderBox => BackgroundBox::BorderBox,
+            Self::PaddingBox => BackgroundBox::PaddingBox,
+            Self::ContentBox => BackgroundBox::ContentBox,
+        }
+    }
+}
+
+/// One axis of computed background-repeat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BackgroundRepeatAxis {
+    /// Tile this axis.
     #[default]
     Repeat,
-    /// Tile horizontally only.
-    RepeatX,
-    /// Tile vertically only.
-    RepeatY,
-    /// Paint one image only.
+    /// Tile this axis with equal gaps, edge tiles flush.
+    Space,
+    /// Tile this axis with a rescaled tile so a whole number fits.
+    Round,
+    /// Paint one image only on this axis.
     NoRepeat,
 }
 
-impl BackgroundRepeat {
+impl BackgroundRepeatAxis {
     /// Canonical CSS keyword.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Repeat => "repeat",
-            Self::RepeatX => "repeat-x",
-            Self::RepeatY => "repeat-y",
+            Self::Space => "space",
+            Self::Round => "round",
             Self::NoRepeat => "no-repeat",
+        }
+    }
+}
+
+/// Computed background-repeat as a horizontal and vertical axis pair.
+///
+/// The initial value repeats both axes. The legacy single-keyword syntax is
+/// kept as constructors and in serialization: equal axes collapse to one
+/// keyword, and the `repeat-x`/`repeat-y` shorthands collapse to their
+/// canonical keyword.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BackgroundRepeat {
+    /// Horizontal axis.
+    pub x: BackgroundRepeatAxis,
+    /// Vertical axis.
+    pub y: BackgroundRepeatAxis,
+}
+
+impl BackgroundRepeat {
+    /// `repeat` on both axes (initial value).
+    #[must_use]
+    pub const fn repeat() -> Self {
+        Self {
+            x: BackgroundRepeatAxis::Repeat,
+            y: BackgroundRepeatAxis::Repeat,
+        }
+    }
+
+    /// `repeat-x` (horizontal repeat, vertical no-repeat).
+    #[must_use]
+    pub const fn repeat_x() -> Self {
+        Self {
+            x: BackgroundRepeatAxis::Repeat,
+            y: BackgroundRepeatAxis::NoRepeat,
+        }
+    }
+
+    /// `repeat-y` (vertical repeat, horizontal no-repeat).
+    #[must_use]
+    pub const fn repeat_y() -> Self {
+        Self {
+            x: BackgroundRepeatAxis::NoRepeat,
+            y: BackgroundRepeatAxis::Repeat,
+        }
+    }
+
+    /// `no-repeat` on both axes.
+    #[must_use]
+    pub const fn no_repeat() -> Self {
+        Self {
+            x: BackgroundRepeatAxis::NoRepeat,
+            y: BackgroundRepeatAxis::NoRepeat,
+        }
+    }
+
+    /// Canonical single CSS keyword when one exists, else `None`.
+    #[must_use]
+    pub const fn single_keyword(self) -> Option<&'static str> {
+        match (self.x, self.y) {
+            (BackgroundRepeatAxis::Repeat, BackgroundRepeatAxis::Repeat) => Some("repeat"),
+            (BackgroundRepeatAxis::Repeat, BackgroundRepeatAxis::NoRepeat) => Some("repeat-x"),
+            (BackgroundRepeatAxis::NoRepeat, BackgroundRepeatAxis::Repeat) => Some("repeat-y"),
+            (BackgroundRepeatAxis::NoRepeat, BackgroundRepeatAxis::NoRepeat) => Some("no-repeat"),
+            _ => None,
+        }
+    }
+
+    /// Canonical CSS value: a single keyword when one exists, else the
+    /// two-value `horizontal vertical` form.
+    #[must_use]
+    pub fn as_css(self) -> String {
+        match self.single_keyword() {
+            Some(keyword) => keyword.to_owned(),
+            None => format!("{} {}", self.x.as_str(), self.y.as_str()),
         }
     }
 }
@@ -1116,9 +1289,15 @@ pub struct ComputedStyle {
     /// Background image size (not inherited; initial auto).
     #[serde(default)]
     pub background_size: BackgroundSize,
-    /// Background image repeat (not inherited; initial repeat).
+    /// Background image repeat (not inherited; initial repeat on both axes).
     #[serde(default)]
     pub background_repeat: BackgroundRepeat,
+    /// Background positioning area (not inherited; initial padding-box).
+    #[serde(default)]
+    pub background_origin: BackgroundOrigin,
+    /// Background painting/clipping area (not inherited; initial border-box).
+    #[serde(default)]
+    pub background_clip: BackgroundClip,
     /// Font families.
     pub font_family: Vec<String>,
     /// Font size in pixels.
@@ -1237,6 +1416,8 @@ impl ComputedStyle {
             background_position: BackgroundPosition::default(),
             background_size: BackgroundSize::default(),
             background_repeat: BackgroundRepeat::default(),
+            background_origin: BackgroundOrigin::default(),
+            background_clip: BackgroundClip::default(),
             font_family: vec!["sans-serif".to_owned()],
             font_size: 16.0,
             font_weight: 400,

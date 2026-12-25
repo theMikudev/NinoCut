@@ -116,39 +116,58 @@ numbers `0..1` or percentages. Radial gradient `at x y` percentages resolve
 against the resolved gradient image box (default: background positioning area)
 and sizing is farthest-corner.
 
-**CSS background placement v1:** non-inherited longhands `background-position`
+**CSS background placement:** non-inherited longhands `background-position`
 (initial `0% 0%`; keywords `left`/`center`/`right`/`top`/`bottom`, lengths,
 percentages, `calc()`, 1/2-value syntax and 3/4-value edge-offset syntax such as
 `right 10px bottom 20px`), `background-size` (initial `auto auto`; `auto`,
 `cover`, `contain`, one/two non-negative lengths/percentages/`calc()` or
-`auto`), and `background-repeat` (initial `repeat`; `repeat`, `repeat-x`,
-`repeat-y`, `no-repeat`). The shorthand resets all placement longhands to their
-initial values unless specified, accepts `position [/ size] repeat` in any
-token order alongside the single gradient image and final color layer, and
-still rejects `url()` images, other image functions, and multiple image layers
-(`html_unsupported_value`). `background-repeat: space`/`round` and two-value
-repeat are `html_unsupported_value`; invalid positions, negative sizes, and
-malformed shorthands report `html_invalid_value`. The background positioning
-area is the padding box (`background-origin: padding-box`) and tiles are clipped
-to the border box (`background-clip: border-box`, following border-radius);
-`background-origin`/`background-clip` longhands themselves are unsupported.
-Gradients have no browser intrinsic dimensions: this subset models the
-positioning area as the gradient's intrinsic size, so `auto auto`, `cover`, and
-`contain` resolve to the positioning-area size and one explicit dimension with
-`auto` preserves the positioning-area aspect ratio. Position percentages use
-the CSS formula `(positioning_area - image_size) * percent + px`; edge offsets
-resolve percentages against the positioning area. Repeating is capped at 256
-tiles per element in deterministic row-major order from the tile covering the
-painting-area top-left; larger tile counts emit `html_background_repeat_capped`
-and paint only those first 256 tiles (use a larger `background-size`). Default
-placement on an element without padding or border keeps the single full-area
-gradient fast path pixel-identical to earlier releases. Placement applies to
-appended rendering, forced states, and HTML frame semantic export (emits
-`background-image`, `background-origin:padding-box`, `background-clip:border-box`,
-`background-position`, `background-size`, `background-repeat`, and approximate
+`auto`), `background-repeat` (initial `repeat`; one keyword
+`repeat`/`repeat-x`/`repeat-y`/`no-repeat`/`space`/`round`, or the two-value
+`horizontal vertical` form with `repeat`/`space`/`round`/`no-repeat` per axis;
+`repeat-x`/`repeat-y` are the legacy shorthands for `repeat no-repeat`/
+`no-repeat repeat`), `background-origin` (initial `padding-box`;
+`border-box`/`padding-box`/`content-box`), and `background-clip` (initial
+`border-box`; `border-box`/`padding-box`/`content-box`). The shorthand resets
+all placement longhands to their initial values unless specified, accepts
+`position [/ size]`, one or two repeat values, and one or two box keywords
+(first sets `background-origin`, second sets `background-clip`, a single keyword
+sets both) in any token order alongside the single gradient image and final
+color layer, and still rejects `url()` images, other image functions, and
+multiple image layers (`html_unsupported_value`). `background-clip: text` and
+`background-origin: text` are `html_unsupported_value`; invalid positions,
+negative sizes, invalid repeat/box keyword combinations, and malformed
+shorthands report `html_invalid_value`.
+The background positioning area is the `background-origin` box (default
+padding box) and tiles are clipped to the `background-clip` box (default border
+box, following border-radius with a uniform circular radius; padding/content
+clips are square). Gradients have no browser intrinsic dimensions: this subset
+models the positioning area as the gradient's intrinsic size, so `auto auto`,
+`cover`, and `contain` resolve to the positioning-area size and one explicit
+dimension with `auto` preserves the positioning-area aspect ratio. Position
+percentages use the CSS formula `(positioning_area - image_size) * percent + px`;
+edge offsets resolve percentages against the positioning area. Per-axis tile
+placement is exact and deterministic: `repeat` tiles from the image position
+across the clip box; `space` keeps the image size, fits `floor(area/image)`
+tiles, pins the first and last tile to the origin-box edges and spreads the
+leftover space evenly across the N-1 gaps (gaps remain fractional, so a gap can
+straddle a pixel edge); `round` rescales the tile to `area / N` with
+`N = round(area/image)` (nearest integer, ties away from zero, minimum one).
+An image larger than the area paints one `space` image or one full-area
+`round` tile. At most 256 tiles per element are painted in deterministic
+row-major order from the top-left of the clip box; larger tile counts emit
+`html_background_repeat_capped` and paint only those first 256 tiles (use a
+larger `background-size`). `round`/`space` counts are clamped so a sub-pixel
+tile cannot explode the grid. Default placement on an element without padding
+or border keeps the single full-area gradient fast path pixel-identical to
+earlier releases, and explicitly writing the default origin/clip/repeat is
+pixel-identical to omitting them. Placement applies to appended rendering,
+forced states, and HTML frame semantic export (emits `background-image`,
+`background-origin`, `background-clip`, `background-position`,
+`background-size`, `background-repeat` as one or two values, and approximate
 `html.background_placement` parity; browsers may resolve gradient intrinsic
-sizing or tiling differently, and NinoCut caps tiles). Materialized HTML still
-emits `html_materialized_background_image_unsupported` and paints neither the
+sizing, space gaps, or round rescaling differently, and NinoCut caps tiles).
+Materialized HTML still emits
+`html_materialized_background_image_unsupported` and paints neither the
 gradient nor placement properties.
 
 **Box sizing / padding:** `box-sizing` is supported and defaults to CSS
@@ -308,9 +327,9 @@ signs, 72 CSS component/block levels) with typed `html_malformed_css`/
 Unsupported/unpainted: `@media`, `@import`, `@font-face`, tables,
 floats, pseudo-elements, URL images, multiple background image layers (more
 than one gradient; the shorthand supports one gradient plus the final color
-layer only), `background-repeat: space`/`round`, two-value repeat,
-`background-origin`/`background-clip` longhands, `double`/`groove`/`ridge`/
-`inset`/`outset` border styles, full bidi and line-breaking rules. A background color outside the final shorthand layer is
+layer only), `background-clip: text`, `background-origin: text`,
+`double`/`groove`/`ridge`/`inset`/`outset` border styles, full bidi and
+line-breaking rules. A background color outside the final shorthand layer is
 invalid CSS and is diagnosed. Nested descendant transforms and inherited text
 shadows are approximations.
 Extracted CSS transitions and keyframes are not sampled by the renderer; HTML

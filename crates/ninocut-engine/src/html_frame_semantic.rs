@@ -219,8 +219,8 @@ fn emit_element(
             "HTML backgrounds use browser sRGB/antialiasing; NinoCut paints rounded rectangles in linear light",
         );
     }
-    let padding = layout_box.padding_box();
-    let background_area = Vec2::new(padding.width, padding.height);
+    let origin_box = html_bridge::background_box_rect(layout_box, style.background_origin.as_box());
+    let background_area = Vec2::new(origin_box.width, origin_box.height);
     let background_image_size =
         html_bridge::resolve_background_size(style.background_size, background_area)
             .unwrap_or(background_area);
@@ -249,8 +249,8 @@ fn emit_element(
         }
     }
     if !matches!(style.background_image, BackgroundImage::None) {
-        css.push("background-origin", "padding-box");
-        css.push("background-clip", "border-box");
+        css.push("background-origin", style.background_origin.as_str());
+        css.push("background-clip", style.background_clip.as_str());
         css.push(
             "background-position",
             &background_position_css(
@@ -260,12 +260,12 @@ fn emit_element(
             ),
         );
         css.push("background-size", &background_size_css(style.background_size));
-        css.push("background-repeat", style.background_repeat.as_str());
+        css.push("background-repeat", &style.background_repeat.as_css());
         add_feature(
             features,
             "html.background_placement",
             HtmlParity::Approximate,
-            "background-position, background-size, background-repeat, background-origin:padding-box, and background-clip:border-box are emitted from computed style; gradient background-size uses the positioning area as intrinsic size (cover/contain resolve to that area), and NinoCut caps repeating background tiles at 256 per element with html_background_repeat_capped",
+            "background-position, background-size, background-repeat (one or two values including space/round), background-origin, and background-clip are emitted from computed style; gradient background-size uses the background-origin box as intrinsic size (cover/contain resolve to that area), space/round gaps and rescaled tiles can round differently in a browser, and NinoCut caps repeating background tiles at 256 per element with html_background_repeat_capped",
         );
     }
 

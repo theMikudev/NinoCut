@@ -252,6 +252,12 @@ fn apply_value(
         (PropertyId::BackgroundRepeat, PropertyValue::BackgroundRepeat(value)) => {
             style.background_repeat = value
         }
+        (PropertyId::BackgroundOrigin, PropertyValue::BackgroundOrigin(value)) => {
+            style.background_origin = value
+        }
+        (PropertyId::BackgroundClip, PropertyValue::BackgroundClip(value)) => {
+            style.background_clip = value
+        }
         (PropertyId::FontFamily, PropertyValue::FontFamily(value)) => style.font_family = value,
         (PropertyId::FontSize, PropertyValue::FontSize(value)) => {
             style.font_size = value.max(0.1)
