@@ -363,6 +363,10 @@ fn capabilities_and_help_expose_project_context() {
 fn project_context_reports_sections_deterministically() {
     let harness = Harness::new("context-rich");
     let project = build_rich_project(&harness);
+    // Flush the watcher's pending periodic state save before capturing the
+    // read-only context twice; otherwise the live session `seq` can advance
+    // asynchronously between the two invocations (not a context mutation).
+    harness.ok(&sv(&["session", "update", "--label", "context-rich"]));
     let args = with_project(&["project", "context"], &project);
     let first = harness.raw(&args);
     assert!(
