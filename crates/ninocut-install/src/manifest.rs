@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::InstallError;
 use crate::layout::{
     APP_DIR, BIN_DIR, CACHE_DIR, CONFIG_DIR, CURRENT_POINTER_FILE, ENGINE_RELATIVE, InstallLayout,
-    LOGS_DIR, MANIFEST_FILE, UPDATER_RELATIVE,
+    LOGS_DIR, UPDATER_RELATIVE,
 };
 use crate::paths::{paths_equal, resolve_under, validate_relative_path};
 use crate::version::Version;

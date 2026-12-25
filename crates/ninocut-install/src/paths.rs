@@ -967,9 +967,6 @@ fn remove_directory_tree(directory: &Path) -> Result<(), InstallError> {
         }
         if metadata.is_dir() {
             remove_directory_tree(&path)?;
-            fs::remove_dir(&path).map_err(|error| {
-                InstallError::io(format!("failed to remove {}", path.display()), error)
-            })?;
         } else if metadata.is_file() {
             clear_readonly_and_remove_file(&path).map_err(|error| {
                 InstallError::io(format!("failed to remove {}", path.display()), error)
