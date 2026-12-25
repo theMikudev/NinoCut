@@ -655,12 +655,24 @@ bb</div>
     approx(pre_newline.lines[0].rect.width, 10.0);
     approx(pre_newline.lines[1].rect.width, 10.0);
 
-    let br = first_text_run(&compilation, "br");
-    assert_eq!(br.lines.len(), 2, "{:?}", br.lines);
-    assert_eq!(br.lines[0].text, "aa");
-    assert_eq!(br.lines[1].text, "bb");
-    approx(br.lines[0].rect.width, 10.0);
-    approx(br.lines[1].rect.width, 10.0);
+    let br_box = layout_box(&compilation, "br");
+    let br_runs: Vec<&ninocut_html::TextRun> = br_box
+        .children
+        .iter()
+        .filter_map(|child| compilation.layout.get(*child))
+        .filter_map(|layout_box| layout_box.text.as_ref())
+        .collect();
+    assert_eq!(br_runs.len(), 2, "{br_runs:?}");
+    assert_eq!(br_runs[0].lines.len(), 1, "{:?}", br_runs[0].lines);
+    assert_eq!(br_runs[1].lines.len(), 1, "{:?}", br_runs[1].lines);
+    assert_eq!(br_runs[0].lines[0].text, "aa");
+    assert_eq!(br_runs[1].lines[0].text, "bb");
+    approx(br_runs[0].lines[0].rect.width, 10.0);
+    approx(br_runs[1].lines[0].rect.width, 10.0);
+    approx(
+        br_runs[1].lines[0].rect.y - br_runs[0].lines[0].rect.y,
+        16.0,
+    );
 }
 
 #[test]
