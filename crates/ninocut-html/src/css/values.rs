@@ -13,7 +13,8 @@ use crate::style::{
     BorderStyle, BoxShadow, BoxSizing, Dimension, Display, Easing, FlexDirection,
     FlexWrap, FontStyle, GradientStop, GridAutoFlow, GridLine, GridPlacement, IterationCount,
     JustifyContent, LineHeight, LinearGradient, OutlineStyle, Overflow, OverflowWrap, Position,
-    RadialGradient, RadialShape, Radius, TextAlign, TextTransform, TextShadow, TrackSize,
+    RadialGradient, RadialShape, Radius, TextAlign, TextDecorationLine, TextDecorationStyle,
+    TextDecorationThickness, TextTransform, TextShadow, TextUnderlineOffset, TrackSize,
     TransformOp, WhiteSpace, WordBreak,
 };
 
@@ -77,6 +78,11 @@ pub enum PropertyId {
     FontStyle,
     LineHeight,
     TextAlign,
+    TextDecorationLine,
+    TextDecorationColor,
+    TextDecorationStyle,
+    TextDecorationThickness,
+    TextUnderlineOffset,
     TextTransform,
     WhiteSpace,
     OverflowWrap,
@@ -177,6 +183,11 @@ impl PropertyId {
             Self::FontStyle => "font-style",
             Self::LineHeight => "line-height",
             Self::TextAlign => "text-align",
+            Self::TextDecorationLine => "text-decoration-line",
+            Self::TextDecorationColor => "text-decoration-color",
+            Self::TextDecorationStyle => "text-decoration-style",
+            Self::TextDecorationThickness => "text-decoration-thickness",
+            Self::TextUnderlineOffset => "text-underline-offset",
             Self::TextTransform => "text-transform",
             Self::WhiteSpace => "white-space",
             Self::OverflowWrap => "overflow-wrap",
@@ -277,6 +288,11 @@ impl PropertyId {
             "font-style" => Self::FontStyle,
             "line-height" => Self::LineHeight,
             "text-align" => Self::TextAlign,
+            "text-decoration-line" => Self::TextDecorationLine,
+            "text-decoration-color" => Self::TextDecorationColor,
+            "text-decoration-style" => Self::TextDecorationStyle,
+            "text-decoration-thickness" => Self::TextDecorationThickness,
+            "text-underline-offset" => Self::TextUnderlineOffset,
             "text-transform" => Self::TextTransform,
             "white-space" => Self::WhiteSpace,
             "overflow-wrap" | "word-wrap" => Self::OverflowWrap,
@@ -339,6 +355,7 @@ pub(crate) enum Shorthand {
     BorderBottom,
     BorderLeft,
     Outline,
+    TextDecoration,
     BorderRadius,
     Background,
     Font,
@@ -366,6 +383,7 @@ pub(crate) fn shorthand(name: &str) -> Option<Shorthand> {
         "border-bottom" => Some(Shorthand::BorderBottom),
         "border-left" => Some(Shorthand::BorderLeft),
         "outline" => Some(Shorthand::Outline),
+        "text-decoration" => Some(Shorthand::TextDecoration),
         "border-radius" => Some(Shorthand::BorderRadius),
         "background" => Some(Shorthand::Background),
         "font" => Some(Shorthand::Font),
@@ -413,6 +431,10 @@ pub enum PropertyValue {
     FontStyle(FontStyle),
     LineHeight(LineHeight),
     TextAlign(TextAlign),
+    TextDecorationLine(TextDecorationLine),
+    TextDecorationStyle(TextDecorationStyle),
+    TextDecorationThickness(TextDecorationThickness),
+    TextUnderlineOffset(TextUnderlineOffset),
     TextTransform(TextTransform),
     WhiteSpace(WhiteSpace),
     OverflowWrap(OverflowWrap),
@@ -926,6 +948,364 @@ fn parse_outline_offset(
         return Err(ValueError::invalid(property, "outline offset must be finite"));
     }
     Ok(PropertyValue::OutlineOffset(offset))
+}
+
+fn font_relative_length(
+    component: &Component,
+    context: ResolveContext,
+    property: &str,
+) -> Result<f32, ValueError> {
+    let dimension = if let Some(dimension) = calc_dimension(component, context, property)? {
+        dimension
+    } else {
+        let token = length_token(component).ok_or_else(|| {
+            ValueError::unsupported(
+                property,
+                "expected a px, em, rem, percentage, or calc() length",
+            )
+        })?;
+        resolve_length(token, context)
+    };
+    let value = match dimension {
+        Dimension::Px(value) => f64::from(value),
+        Dimension::Percent(fraction) => f64::from(fraction) * f64::from(context.font_size),
+        Dimension::Calc { px, percent } => {
+            f64::from(px) + f64::from(percent) * f64::from(context.font_size)
+        }
+        Dimension::Auto | Dimension::None => {
+            return Err(ValueError::invalid(property, "expected a length"));
+        }
+    };
+    let value = value as f32;
+    if !value.is_finite() {
+        return Err(ValueError::invalid(property, "length must be finite"));
+    }
+    Ok(if value == 0.0 { 0.0 } else { value })
+}
+
+fn parse_text_decoration_line(
+    components: &[Component],
+    property: &str,
+) -> Result<PropertyValue, ValueError> {
+    let groups = split_whitespace(components);
+    if groups.is_empty() {
+        return Err(ValueError::invalid(property, "expected a text-decoration-line"));
+    }
+    let mut line = TextDecorationLine::NONE;
+    let mut seen_none = false;
+    for group in groups {
+        let component = single(&group)
+            .ok_or_else(|| ValueError::invalid(property, "unexpected text-decoration-line component"))?;
+        let Component::Ident(word) = component else {
+            return Err(ValueError::invalid(
+                property,
+                "expected none, underline, overline, or line-through",
+            ));
+        };
+        match word.to_ascii_lowercase().as_str() {
+            "none" => {
+                if seen_none || !line.is_none() {
+                    return Err(ValueError::invalid(
+                        property,
+                        "text-decoration-line none cannot be combined or duplicated",
+                    ));
+                }
+                seen_none = true;
+            }
+            "underline" => {
+                if seen_none || line.underline {
+                    return Err(ValueError::invalid(
+                        property,
+                        if seen_none {
+                            "text-decoration-line none cannot be combined with other lines"
+                        } else {
+                            "duplicate text-decoration-line keyword"
+                        },
+                    ));
+                }
+                line.underline = true;
+            }
+            "overline" => {
+                if seen_none || line.overline {
+                    return Err(ValueError::invalid(
+                        property,
+                        if seen_none {
+                            "text-decoration-line none cannot be combined with other lines"
+                        } else {
+                            "duplicate text-decoration-line keyword"
+                        },
+                    ));
+                }
+                line.overline = true;
+            }
+            "line-through" => {
+                if seen_none || line.line_through {
+                    return Err(ValueError::invalid(
+                        property,
+                        if seen_none {
+                            "text-decoration-line none cannot be combined with other lines"
+                        } else {
+                            "duplicate text-decoration-line keyword"
+                        },
+                    ));
+                }
+                line.line_through = true;
+            }
+            "blink" => {
+                return Err(ValueError::unsupported(
+                    property,
+                    "text-decoration-line blink is not supported",
+                ));
+            }
+            _ => {
+                return Err(ValueError::invalid(
+                    property,
+                    "expected none, underline, overline, or line-through",
+                ));
+            }
+        }
+    }
+    Ok(PropertyValue::TextDecorationLine(line))
+}
+
+fn parse_text_decoration_style(
+    components: &[Component],
+    property: &str,
+) -> Result<PropertyValue, ValueError> {
+    let Some(word) = keyword_value(components) else {
+        return Err(ValueError::invalid(property, "expected a text-decoration style"));
+    };
+    match word.to_ascii_lowercase().as_str() {
+        "solid" => Ok(PropertyValue::TextDecorationStyle(TextDecorationStyle::Solid)),
+        "dashed" | "dotted" | "double" | "wavy" => Err(ValueError::unsupported(
+            property,
+            format!(
+                "text-decoration style \"{}\" is not supported (supported: solid)",
+                word.to_ascii_lowercase()
+            ),
+        )),
+        _ => Err(ValueError::invalid(property, "expected a text-decoration style")),
+    }
+}
+
+fn parse_text_decoration_thickness(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<PropertyValue, ValueError> {
+    let component = single(components)
+        .ok_or_else(|| ValueError::invalid(property, "expected a text-decoration thickness"))?;
+    if let Some(word) = keyword_value(components) {
+        match word.to_ascii_lowercase().as_str() {
+            "auto" => return Ok(PropertyValue::TextDecorationThickness(TextDecorationThickness::Auto)),
+            "from-font" => {
+                return Err(ValueError::unsupported(
+                    property,
+                    "text-decoration-thickness from-font is not supported; use auto or a length",
+                ));
+            }
+            _ => {
+                return Err(ValueError::invalid(
+                    property,
+                    "expected auto, from-font, or a length",
+                ));
+            }
+        }
+    }
+    let value = font_relative_length(component, context, property)?;
+    if value < 0.0 {
+        return Err(ValueError::invalid(
+            property,
+            "text-decoration-thickness must not be negative",
+        ));
+    }
+    Ok(PropertyValue::TextDecorationThickness(TextDecorationThickness::Px(value)))
+}
+
+fn parse_text_underline_offset(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<PropertyValue, ValueError> {
+    let component = single(components)
+        .ok_or_else(|| ValueError::invalid(property, "expected an underline offset"))?;
+    if let Some(word) = keyword_value(components) {
+        if word.eq_ignore_ascii_case("auto") {
+            return Ok(PropertyValue::TextUnderlineOffset(TextUnderlineOffset::Auto));
+        }
+        return Err(ValueError::invalid(
+            property,
+            "expected auto or a length",
+        ));
+    }
+    let value = font_relative_length(component, context, property)?;
+    Ok(PropertyValue::TextUnderlineOffset(TextUnderlineOffset::Px(value)))
+}
+
+fn parse_text_decoration_shorthand(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<Vec<(PropertyId, PropertyValue)>, ValueError> {
+    let groups = split_whitespace(components);
+    if groups.is_empty() {
+        return Err(ValueError::invalid(property, "empty text-decoration value"));
+    }
+    let mut line = TextDecorationLine::NONE;
+    let mut style = TextDecorationStyle::Solid;
+    let mut color = context.current_color;
+    let mut thickness = TextDecorationThickness::Auto;
+    let mut seen_none = false;
+    let mut seen_style = false;
+    let mut seen_color = false;
+    let mut seen_thickness = false;
+    for group in groups {
+        let component = single(&group)
+            .ok_or_else(|| ValueError::invalid(property, "unexpected text-decoration component"))?;
+        if let Component::Ident(word) = component {
+            let lower = word.to_ascii_lowercase();
+            match lower.as_str() {
+                "none" => {
+                    if seen_none || !line.is_none() {
+                        return Err(ValueError::invalid(
+                            property,
+                            "text-decoration none cannot be combined or duplicated",
+                        ));
+                    }
+                    seen_none = true;
+                    continue;
+                }
+                "underline" | "overline" | "line-through" => {
+                    if seen_none {
+                        return Err(ValueError::invalid(
+                            property,
+                            "text-decoration none cannot be combined with other lines",
+                        ));
+                    }
+                    let duplicate = match lower.as_str() {
+                        "underline" => line.underline,
+                        "overline" => line.overline,
+                        _ => line.line_through,
+                    };
+                    if duplicate {
+                        return Err(ValueError::invalid(
+                            property,
+                            "duplicate text-decoration line keyword",
+                        ));
+                    }
+                    line = line.union(match lower.as_str() {
+                        "underline" => TextDecorationLine::UNDERLINE,
+                        "overline" => TextDecorationLine::OVERLINE,
+                        _ => TextDecorationLine::LINE_THROUGH,
+                    });
+                    continue;
+                }
+                "blink" => {
+                    return Err(ValueError::unsupported(
+                        property,
+                        "text-decoration blink is not supported",
+                    ));
+                }
+                "solid" | "dashed" | "dotted" | "double" | "wavy" => {
+                    if lower != "solid" {
+                        return Err(ValueError::unsupported(
+                            property,
+                            format!(
+                                "text-decoration style \"{lower}\" is not supported (supported: solid)"
+                            ),
+                        ));
+                    }
+                    if seen_style {
+                        return Err(ValueError::invalid(property, "duplicate text-decoration style"));
+                    }
+                    style = TextDecorationStyle::Solid;
+                    seen_style = true;
+                    continue;
+                }
+                "auto" => {
+                    if seen_thickness {
+                        return Err(ValueError::invalid(
+                            property,
+                            "duplicate text-decoration thickness",
+                        ));
+                    }
+                    thickness = TextDecorationThickness::Auto;
+                    seen_thickness = true;
+                    continue;
+                }
+                "from-font" => {
+                    return Err(ValueError::unsupported(
+                        property,
+                        "text-decoration-thickness from-font is not supported; use auto or a length",
+                    ));
+                }
+                _ => {}
+            }
+            if let Some(parsed) = color_from_components(&group, context) {
+                if seen_color {
+                    return Err(ValueError::invalid(property, "duplicate text-decoration color"));
+                }
+                color = parsed;
+                seen_color = true;
+                continue;
+            }
+            return Err(ValueError::invalid(
+                property,
+                "unexpected text-decoration component",
+            ));
+        }
+        if let Some(parsed) = color_from_components(&group, context) {
+            if seen_color {
+                return Err(ValueError::invalid(property, "duplicate text-decoration color"));
+            }
+            color = parsed;
+            seen_color = true;
+            continue;
+        }
+        if calc::is_calc(component) || length_token(component).is_some() {
+            if seen_thickness {
+                return Err(ValueError::invalid(property, "duplicate text-decoration thickness"));
+            }
+            let value = font_relative_length(component, context, property)?;
+            if value < 0.0 {
+                return Err(ValueError::invalid(
+                    property,
+                    "text-decoration-thickness must not be negative",
+                ));
+            }
+            thickness = TextDecorationThickness::Px(value);
+            seen_thickness = true;
+            continue;
+        }
+        match component {
+            Component::Function(name, _)
+                if matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "rgb" | "rgba" | "hsl" | "hsla"
+                ) =>
+            {
+                return Err(ValueError::unsupported(
+                    property,
+                    "color syntax is outside the supported subset",
+                ));
+            }
+            _ => {
+                return Err(ValueError::invalid(
+                    property,
+                    "unexpected text-decoration component",
+                ));
+            }
+        }
+    }
+    Ok(vec![
+        (PropertyId::TextDecorationLine, PropertyValue::TextDecorationLine(line)),
+        (PropertyId::TextDecorationStyle, PropertyValue::TextDecorationStyle(style)),
+        (PropertyId::TextDecorationColor, PropertyValue::Color(color)),
+        (
+            PropertyId::TextDecorationThickness,
+            PropertyValue::TextDecorationThickness(thickness),
+        ),
+    ])
 }
 
 fn parse_color(components: &[Component], context: ResolveContext, property: &str) -> Result<Color, ValueError> {
@@ -2985,6 +3365,17 @@ pub(crate) fn parse_property(
         PropertyId::FontStyle => parse_font_style(components, name),
         PropertyId::LineHeight => parse_line_height(components, context, name),
         PropertyId::TextAlign => parse_text_align(components, name),
+        PropertyId::TextDecorationLine => parse_text_decoration_line(components, name),
+        PropertyId::TextDecorationColor => {
+            Ok(PropertyValue::Color(parse_color(components, context, name)?))
+        }
+        PropertyId::TextDecorationStyle => parse_text_decoration_style(components, name),
+        PropertyId::TextDecorationThickness => {
+            parse_text_decoration_thickness(components, context, name)
+        }
+        PropertyId::TextUnderlineOffset => {
+            parse_text_underline_offset(components, context, name)
+        }
         PropertyId::TextTransform => parse_text_transform(components, name),
         PropertyId::WhiteSpace => parse_white_space(components, name),
         PropertyId::OverflowWrap => parse_overflow_wrap(components, name),
@@ -4307,6 +4698,9 @@ pub(crate) fn expand_shorthand(
             ))
         }
         Shorthand::Outline => parse_outline_shorthand(components, context, "outline"),
+        Shorthand::TextDecoration => {
+            parse_text_decoration_shorthand(components, context, "text-decoration")
+        }
         Shorthand::BorderRadius => parse_border_radius(components, context, "border-radius"),
         Shorthand::Background => parse_background_shorthand(components, context, "background"),
         Shorthand::Font => parse_font_shorthand(components, context, "font"),

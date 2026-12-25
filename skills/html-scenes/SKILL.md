@@ -85,9 +85,10 @@ ninocut node update html-card --markup-file scene.html --size 640,360 --session-
 Supported subset: HTML parsing; type/class/id/attribute selectors,
 combinators, basic pseudo-classes; cascade, specificity, inheritance,
 `!important`, variables; block/inline/flex/grid/absolute/relative layout; colors,
-backgrounds, typography, radius, borders, outline, opacity, overflow; linear/radial
-backgrounds, outer/inset box shadows, text shadows, and CSS transforms painted
-around the element center. Text is shaped and rasterized natively.
+backgrounds, typography, text decoration, radius, borders, outline, opacity,
+overflow; linear/radial backgrounds, outer/inset box shadows, text shadows, and
+CSS transforms painted around the element center. Text is shaped and rasterized
+natively.
 
 CSS fidelity details: transforms use CSS axes in y-down screen coordinates
 (`rotate()` is clockwise, `skewX()` shears x by y, `skewY()` shears y by x) and
@@ -288,6 +289,49 @@ solid outlines become a native stroke rect `html:<id>:outline`; zero-radius
 dashed/dotted outlines become `outline-<n>` fill rects; rounded dashed/dotted
 outlines are skipped with `html_materialized_outline_unsupported`).
 
+**CSS text-decoration v1:** non-inherited longhands
+`text-decoration-line` (`none`, or one or more of `underline`, `overline`,
+`line-through`; `none` cannot combine with other lines, duplicates are
+invalid, `blink` emits `html_unsupported_value`), `text-decoration-color`
+(initial `currentColor`, resolved against the element's final cascaded
+`color`; explicit `currentColor` resolves the same way), `text-decoration-style`
+(`solid` only; `dashed`/`dotted`/`double`/`wavy` emit
+`html_unsupported_value` and fall back), `text-decoration-thickness`
+(initial `auto` -> used thickness `max(1px, font-size / 16)`; non-negative
+`px`/`em`/`rem`/percentage (of font size)/`calc()`; `from-font` emits
+`html_unsupported_value`; negative values emit `html_invalid_value`), and
+`text-underline-offset` (initial `auto` -> used offset
+`max(1px, font-size / 16)`; signed `px`/`em`/`rem`/percentage (of font
+size)/`calc()`, negative allowed), plus the `text-decoration` shorthand
+(line/style/color/thickness tokens in any order; omitted longhands reset to
+line `none`, style `solid`, color `currentColor`, thickness `auto`;
+`text-underline-offset` is not part of the shorthand and keeps its value;
+duplicates/invalid syntax emit `html_invalid_value`, unsupported tokens such
+as `dashed`/`from-font`/`blink` emit `html_unsupported_value`, and a failed
+declaration leaves prior values intact). None of these longhands inherit
+computed values. Painting: an element's decoration propagates visually to
+in-flow block/inline descendant text (including inline descendants), while its
+own decoration applies to its own text; propagation stops at out-of-flow and
+`inline-block`/flex/grid descendants. Active decorations paint
+outermost-to-innermost, capped at 16 per text run (deeper decorations skipped
+with `html_layout_fallback`). Each laid-out text line of affected text
+content paints solid rectangles spanning the line's text width
+(`line.rect.x`/`width`) and `thickness` tall: underline top = baseline +
+underline-offset, overline top = line top (baseline - ascent), line-through
+centered vertically in the line box; font baseline/ascent come from text
+layout, color/alpha composite in linear light consistent with text, and
+decorations clip to the HTML node viewport inside the element opacity group.
+Decorations never affect layout, box sizing, or layout bounds; default
+rendering with no decoration is pixel-identical. Applies to appended rendering,
+forced states, HTML frame semantic export (emits `text-decoration-line`
+unioned, `text-decoration-style`, `text-decoration-color`,
+`text-decoration-thickness`, and `text-underline-offset` on each text line
+with approximate `html.text_decoration` parity; multiple propagated
+decorations flatten to the innermost style/color/thickness/offset), and
+materialization (paints decoration rects as
+`html:<id>:text-<line>-deco-<n>` native fill rects above the text node in the
+element group; CPU/GPU parity, no warning).
+
 **CSS inset box-shadow v1:** `box-shadow` accepts comma-separated shadow
 lists with offsets `offset-x`/`offset-y` (negative allowed), optional
 non-negative blur radius (negative blur emits `html_invalid_value` and falls
@@ -344,6 +388,8 @@ longhands and shorthand, `top`/`right`/`bottom`/`left`, `font-size`,
 `translate()`/`translateX()`/`translateY()` lengths, border-width
 longhands/shorthands (absolute units), `outline-width`/`outline-offset`
 (absolute lengths; negative offsets allowed, negative widths rejected),
+`text-decoration-thickness`/`text-underline-offset` (resolved against font
+size at cascade; negative offsets allowed, negative thickness rejected),
 `grid-template-columns`/`grid-template-rows` tracks,
 `background-position`/`background-size`, and `font` shorthand
 size/line-height. `var()`
@@ -395,9 +441,12 @@ is nonzero); a zero-radius dashed/dotted outline becomes
 `html:<id>:outline-<n>` fill rects in deterministic top, right, bottom, left
 order (same 256-segment cap); a rounded dashed/dotted outline is skipped with
 `html_materialized_outline_unsupported` (render the HTML node statically).
-Gradients (with any background-position/size/repeat placement), text shadows,
-and box shadows (outer and inset) are not painted by materialized scene nodes
-and emit `html_materialized_background_image_unsupported`,
+Text decorations materialize as `html:<id>:text-<line>-deco-<n>` fill rects
+above each text-line node in the element group (deterministic
+underline/overline/line-through order; no warning). Gradients (with any
+background-position/size/repeat placement), text shadows, and box shadows
+(outer and inset) are not painted by materialized scene nodes and emit
+`html_materialized_background_image_unsupported`,
 `html_materialized_text_shadow_unsupported`, or
 `html_materialized_box_shadow_unsupported` respectively; render the HTML node
 statically for those paints.

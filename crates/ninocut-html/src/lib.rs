@@ -421,6 +421,8 @@ pub use style::{
     Dimension, Display,
     Easing, Edges, FlexDirection, FlexWrap, FontStyle, GradientStop, GridAutoFlow, GridLine,
     GridPlacement, IterationCount, JustifyContent, LineHeight, LinearGradient, OutlineStyle,
-    Overflow, OverflowWrap, Position, RadialGradient, RadialShape, Radius, Size, TextAlign, TextShadow,
-    TextTransform, TextStyle, TrackSize, TransformOp, TransitionSpec, WhiteSpace, WordBreak,
+    Overflow, OverflowWrap, Position, RadialGradient, RadialShape, Radius, Size, TextAlign,
+    TextDecoration, TextDecorationLine, TextDecorationStyle, TextDecorationThickness, TextShadow,
+    TextTransform, TextStyle, TextUnderlineOffset, TrackSize, TransformOp, TransitionSpec,
+    WhiteSpace, WordBreak,
 };

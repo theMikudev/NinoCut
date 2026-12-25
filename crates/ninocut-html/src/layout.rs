@@ -10,8 +10,8 @@ use crate::diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use crate::dom::{Dom, NodeId, SceneId};
 use crate::style::{
     AlignItems, AlignSelf, BoxSizing, ComputedStyle, Dimension, Display, FlexWrap, GridAutoFlow,
-    GridPlacement, JustifyContent, OverflowWrap, Position, TextAlign, TextTransform, TextStyle,
-    TrackSize, WhiteSpace, WordBreak,
+    GridPlacement, JustifyContent, OverflowWrap, Position, TextAlign, TextDecoration,
+    TextTransform, TextStyle, TrackSize, WhiteSpace, WordBreak,
 };
 
 /// Index into [\`LayoutTree::boxes\`].
@@ -116,6 +116,9 @@ pub struct TextRun {
     pub lines: Vec<TextLine>,
     /// Style used for measurement and rendering.
     pub style: TextStyle,
+    /// Decorations propagated to this text run for painting, outermost first.
+    #[serde(default)]
+    pub decorations: Vec<TextDecoration>,
 }
 
 /// One node of the layout tree.
@@ -3628,6 +3631,41 @@ fn push_box(
     id
 }
 
+const MAX_EFFECTIVE_TEXT_DECORATIONS: usize = 16;
+
+fn own_text_decoration(style: &ComputedStyle) -> Option<TextDecoration> {
+    if style.text_decoration_line.is_none() {
+        None
+    } else {
+        Some(style.text_decoration())
+    }
+}
+
+fn child_text_decorations(
+    inherited: &[TextDecoration],
+    style: &ComputedStyle,
+) -> (Vec<TextDecoration>, bool) {
+    // Text decorations paint through in-flow block and inline boxes, but do
+    // not propagate into out-of-flow boxes or atomic/independent formatting
+    // contexts. Their own decoration still applies to their own text.
+    let mut decorations = if style.position.is_out_of_flow()
+        || matches!(style.display, Display::InlineBlock | Display::Flex | Display::Grid)
+    {
+        Vec::new()
+    } else {
+        inherited.to_vec()
+    };
+    let mut truncated = false;
+    if let Some(own) = own_text_decoration(style) {
+        if decorations.len() < MAX_EFFECTIVE_TEXT_DECORATIONS {
+            decorations.push(own);
+        } else {
+            truncated = true;
+        }
+    }
+    (decorations, truncated)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_children(
     dom: &Dom,
@@ -3635,6 +3673,7 @@ fn build_children(
     node: NodeId,
     parent_box: BoxId,
     parent_style: &ComputedStyle,
+    active_decorations: &[TextDecoration],
     boxes: &mut Vec<LayoutBox>,
     box_for_node: &mut [Option<BoxId>],
     diagnostics: &mut Diagnostics,
@@ -3685,12 +3724,28 @@ fn build_children(
                 if let Some(parent) = boxes.get_mut(parent_box.index()) {
                     parent.children.push(child_box);
                 }
+                let (child_decorations, truncated) =
+                    child_text_decorations(active_decorations, &style);
+                if truncated {
+                    let path = child_node.path.as_str().to_owned();
+                    diagnostics.push(
+                        Diagnostic::new(
+                            Severity::Warning,
+                            DiagnosticCode::LayoutFallback,
+                            format!(
+                                "text-decoration propagation exceeded {MAX_EFFECTIVE_TEXT_DECORATIONS} active decorations; deeper decorations were skipped"
+                            ),
+                        )
+                        .with_element(path),
+                    );
+                }
                 build_children(
                     dom,
                     styles,
                     child,
                     child_box,
                     &style,
+                    &child_decorations,
                     boxes,
                     box_for_node,
                     diagnostics,
@@ -3714,6 +3769,7 @@ fn build_children(
                         text: contents.clone(),
                         lines: Vec::new(),
                         style: parent_style.text_style(),
+                        decorations: active_decorations.to_vec(),
                     }),
                     fragments: Vec::new(),
                 };
@@ -3760,12 +3816,14 @@ fn build_box_tree(
         fragments: Vec::new(),
     };
     let root = push_box(&mut boxes, &mut box_for_node, layout_box);
+    let root_decorations = own_text_decoration(&root_style).into_iter().collect::<Vec<_>>();
     build_children(
         dom,
         styles,
         root_node,
         root,
         &root_style,
+        &root_decorations,
         &mut boxes,
         &mut box_for_node,
         diagnostics,

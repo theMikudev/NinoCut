@@ -13,8 +13,8 @@ use ninocut_html::style::{
     BackgroundEdge, BackgroundImage, BackgroundPosition, BackgroundPositionComponent,
     BackgroundSize, BorderStyle, Dimension, FontStyle as HtmlFontStyle,
     GradientStop as HtmlGradientStop, LinearGradient, OutlineStyle, OverflowWrap, RadialGradient,
-    RadialShape as HtmlRadialShape, TextAlign as HtmlTextAlign, TextStyle as HtmlTextStyle,
-    WordBreak,
+    RadialShape as HtmlRadialShape, TextAlign as HtmlTextAlign, TextDecoration,
+    TextDecorationLine, TextStyle as HtmlTextStyle, WordBreak,
 };
 use ninocut_html::Compilation;
 use ninocut_render::display::Affine;
@@ -104,6 +104,7 @@ fn walk_boxes(
                 layout_box,
                 line,
                 &text.style,
+                &text.decorations,
                 shadows,
                 world,
                 box_opacity,
@@ -467,6 +468,7 @@ fn emit_text_line(
     layout_box: &ninocut_html::layout::LayoutBox,
     line: &ninocut_html::layout::TextLine,
     style: &HtmlTextStyle,
+    decorations: &[TextDecoration],
     shadows: &[ninocut_html::style::TextShadow],
     world: Affine,
     opacity: f32,
@@ -514,6 +516,50 @@ fn emit_text_line(
     }
     if style.word_break != WordBreak::Normal {
         css.push("word-break", style.word_break.as_str());
+    }
+    if let Some(innermost) = decorations.last() {
+        let mut lines = TextDecorationLine::NONE;
+        for decoration in decorations {
+            lines = lines.union(decoration.line);
+        }
+        let mut keywords = Vec::new();
+        if lines.underline {
+            keywords.push("underline");
+        }
+        if lines.overline {
+            keywords.push("overline");
+        }
+        if lines.line_through {
+            keywords.push("line-through");
+        }
+        let line_keyword = if keywords.is_empty() {
+            "none".to_owned()
+        } else {
+            keywords.join(" ")
+        };
+        css.push("text-decoration-line", &line_keyword);
+        css.push("text-decoration-style", innermost.style.as_str());
+        css.push("text-decoration-color", &css_color(innermost.color));
+        css.push(
+            "text-decoration-thickness",
+            &match innermost.thickness {
+                ninocut_html::style::TextDecorationThickness::Auto => "auto".to_owned(),
+                ninocut_html::style::TextDecorationThickness::Px(value) => px(value),
+            },
+        );
+        css.push(
+            "text-underline-offset",
+            &match innermost.underline_offset {
+                ninocut_html::style::TextUnderlineOffset::Auto => "auto".to_owned(),
+                ninocut_html::style::TextUnderlineOffset::Px(value) => px(value),
+            },
+        );
+        add_feature(
+            features,
+            "html.text_decoration",
+            HtmlParity::Approximate,
+            "text decorations are emitted as CSS text-decoration properties on flattened text-line elements and NinoCut paints deterministic solid rectangles in linear light; browser underline placement, automatic thickness/offset metrics, and multiple propagated decorations with different colors, styles, or thicknesses differ (line keywords are unioned and style, color, thickness, and underline offset come from the innermost decoration)",
+        );
     }
 
     let mut shadow_css = Vec::new();
