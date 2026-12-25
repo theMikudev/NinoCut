@@ -12,9 +12,9 @@ use crate::style::{
     BackgroundPositionComponent, BackgroundRepeat, BackgroundRepeatAxis, BackgroundSize,
     BorderStyle, BoxShadow, BoxSizing, Dimension, Display, Easing, FlexDirection,
     FlexWrap, FontStyle, GradientStop, GridAutoFlow, GridLine, GridPlacement, IterationCount,
-    JustifyContent, LineHeight, LinearGradient, Overflow, OverflowWrap, Position, RadialGradient,
-    RadialShape, Radius, TextAlign, TextTransform, TextShadow, TrackSize, TransformOp, WhiteSpace,
-    WordBreak,
+    JustifyContent, LineHeight, LinearGradient, OutlineStyle, Overflow, OverflowWrap, Position,
+    RadialGradient, RadialShape, Radius, TextAlign, TextTransform, TextShadow, TrackSize,
+    TransformOp, WhiteSpace, WordBreak,
 };
 
 use super::calc::{self, CalcValue};
@@ -55,6 +55,10 @@ pub enum PropertyId {
     BorderRightColor,
     BorderBottomColor,
     BorderLeftColor,
+    OutlineColor,
+    OutlineStyle,
+    OutlineWidth,
+    OutlineOffset,
     BorderTopLeftRadius,
     BorderTopRightRadius,
     BorderBottomRightRadius,
@@ -151,6 +155,10 @@ impl PropertyId {
             Self::BorderRightColor => "border-right-color",
             Self::BorderBottomColor => "border-bottom-color",
             Self::BorderLeftColor => "border-left-color",
+            Self::OutlineColor => "outline-color",
+            Self::OutlineStyle => "outline-style",
+            Self::OutlineWidth => "outline-width",
+            Self::OutlineOffset => "outline-offset",
             Self::BorderTopLeftRadius => "border-top-left-radius",
             Self::BorderTopRightRadius => "border-top-right-radius",
             Self::BorderBottomRightRadius => "border-bottom-right-radius",
@@ -247,6 +255,10 @@ impl PropertyId {
             "border-right-color" => Self::BorderRightColor,
             "border-bottom-color" => Self::BorderBottomColor,
             "border-left-color" => Self::BorderLeftColor,
+            "outline-color" => Self::OutlineColor,
+            "outline-style" => Self::OutlineStyle,
+            "outline-width" => Self::OutlineWidth,
+            "outline-offset" => Self::OutlineOffset,
             "border-top-left-radius" => Self::BorderTopLeftRadius,
             "border-top-right-radius" => Self::BorderTopRightRadius,
             "border-bottom-right-radius" => Self::BorderBottomRightRadius,
@@ -326,6 +338,7 @@ pub(crate) enum Shorthand {
     BorderRight,
     BorderBottom,
     BorderLeft,
+    Outline,
     BorderRadius,
     Background,
     Font,
@@ -352,6 +365,7 @@ pub(crate) fn shorthand(name: &str) -> Option<Shorthand> {
         "border-right" => Some(Shorthand::BorderRight),
         "border-bottom" => Some(Shorthand::BorderBottom),
         "border-left" => Some(Shorthand::BorderLeft),
+        "outline" => Some(Shorthand::Outline),
         "border-radius" => Some(Shorthand::BorderRadius),
         "background" => Some(Shorthand::Background),
         "font" => Some(Shorthand::Font),
@@ -383,6 +397,9 @@ pub enum PropertyValue {
     Radius(Radius),
     BorderWidth(f32),
     BorderStyle(BorderStyle),
+    OutlineWidth(f32),
+    OutlineStyle(OutlineStyle),
+    OutlineOffset(f32),
     Color(Color),
     BackgroundImage(BackgroundImage),
     BackgroundPosition(BackgroundPosition),
@@ -808,6 +825,107 @@ fn parse_border_style(components: &[Component], property: &str) -> Result<Proper
         None => return Err(ValueError::invalid(property, "expected a border style")),
     };
     Ok(PropertyValue::BorderStyle(style))
+}
+
+fn parse_outline_width(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<PropertyValue, ValueError> {
+    if let Some(word) = keyword_value(components) {
+        let width = match word.to_ascii_lowercase().as_str() {
+            "thin" => 1.0,
+            "medium" => 3.0,
+            "thick" => 5.0,
+            _ => return Err(ValueError::invalid(property, "expected an outline width")),
+        };
+        return Ok(PropertyValue::OutlineWidth(width));
+    }
+    let component = single(components)
+        .ok_or_else(|| ValueError::invalid(property, "expected an outline width"))?;
+    let width = if let Some(width) = calc_absolute(component, context, property)? {
+        if width < 0.0 {
+            return Err(calc_invalid_value(
+                property,
+                "outline width must not be negative",
+            ));
+        }
+        width
+    } else {
+        let token = length_token(component).ok_or_else(|| {
+            ValueError::unsupported(property, "expected a pixel, em, or rem width")
+        })?;
+        let width = resolve_absolute(token, context, property)?;
+        if width < 0.0 {
+            return Err(ValueError::invalid(
+                property,
+                "outline width must not be negative",
+            ));
+        }
+        width
+    };
+    if !width.is_finite() {
+        return Err(ValueError::invalid(property, "outline width must be finite"));
+    }
+    Ok(PropertyValue::OutlineWidth(width))
+}
+
+fn parse_outline_style(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let style = match keyword_value(components).map(str::to_ascii_lowercase) {
+        Some(value) => match value.as_str() {
+            "none" | "hidden" => OutlineStyle::None,
+            "solid" => OutlineStyle::Solid,
+            "dashed" => OutlineStyle::Dashed,
+            "dotted" => OutlineStyle::Dotted,
+            other => {
+                return Err(ValueError::unsupported(
+                    property,
+                    format!(
+                        "outline style \"{other}\" is not supported (supported: none, solid, dashed, dotted)"
+                    ),
+                ))
+            }
+        },
+        None => return Err(ValueError::invalid(property, "expected an outline style")),
+    };
+    Ok(PropertyValue::OutlineStyle(style))
+}
+
+fn parse_outline_color(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<Color, ValueError> {
+    if let Some(word) = keyword_value(components) {
+        if word.eq_ignore_ascii_case("invert") {
+            return Err(ValueError::unsupported(
+                property,
+                "outline color \"invert\" is not supported; use currentColor or a color",
+            ));
+        }
+    }
+    parse_color(components, context, property)
+}
+
+fn parse_outline_offset(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<PropertyValue, ValueError> {
+    let component = single(components)
+        .ok_or_else(|| ValueError::invalid(property, "expected an outline offset length"))?;
+    let offset = if let Some(offset) = calc_absolute(component, context, property)? {
+        offset
+    } else {
+        let token = length_token(component).ok_or_else(|| {
+            ValueError::unsupported(property, "expected a pixel, em, rem, or calc() length")
+        })?;
+        resolve_absolute(token, context, property)?
+    };
+    if !offset.is_finite() {
+        return Err(ValueError::invalid(property, "outline offset must be finite"));
+    }
+    Ok(PropertyValue::OutlineOffset(offset))
 }
 
 fn parse_color(components: &[Component], context: ResolveContext, property: &str) -> Result<Color, ValueError> {
@@ -2843,6 +2961,12 @@ pub(crate) fn parse_property(
         | PropertyId::BorderRightStyle
         | PropertyId::BorderBottomStyle
         | PropertyId::BorderLeftStyle => parse_border_style(components, name),
+        PropertyId::OutlineColor => Ok(PropertyValue::Color(parse_outline_color(
+            components, context, name,
+        )?)),
+        PropertyId::OutlineStyle => parse_outline_style(components, name),
+        PropertyId::OutlineWidth => parse_outline_width(components, context, name),
+        PropertyId::OutlineOffset => parse_outline_offset(components, context, name),
         PropertyId::BorderTopColor
         | PropertyId::BorderRightColor
         | PropertyId::BorderBottomColor
@@ -3065,6 +3189,142 @@ fn parse_border_parts(
         return Err(ValueError::invalid(property, "empty border value"));
     }
     Ok(parts)
+}
+
+fn parse_outline_shorthand(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<Vec<(PropertyId, PropertyValue)>, ValueError> {
+    let groups = split_whitespace(components);
+    if groups.is_empty() {
+        return Err(ValueError::invalid(property, "empty outline value"));
+    }
+    let mut width = 3.0;
+    let mut style = OutlineStyle::None;
+    let mut color = context.current_color;
+    let mut seen_width = false;
+    let mut seen_style = false;
+    let mut seen_color = false;
+    for group in groups {
+        let component = single(&group)
+            .ok_or_else(|| ValueError::invalid(property, "unexpected outline component"))?;
+        if let Some(word) = keyword_value(&group) {
+            let lower = word.to_ascii_lowercase();
+            match lower.as_str() {
+                "none" | "hidden" => {
+                    if seen_style {
+                        return Err(ValueError::invalid(property, "duplicate outline style"));
+                    }
+                    style = OutlineStyle::None;
+                    seen_style = true;
+                    continue;
+                }
+                "solid" => {
+                    if seen_style {
+                        return Err(ValueError::invalid(property, "duplicate outline style"));
+                    }
+                    style = OutlineStyle::Solid;
+                    seen_style = true;
+                    continue;
+                }
+                "dashed" => {
+                    if seen_style {
+                        return Err(ValueError::invalid(property, "duplicate outline style"));
+                    }
+                    style = OutlineStyle::Dashed;
+                    seen_style = true;
+                    continue;
+                }
+                "dotted" => {
+                    if seen_style {
+                        return Err(ValueError::invalid(property, "duplicate outline style"));
+                    }
+                    style = OutlineStyle::Dotted;
+                    seen_style = true;
+                    continue;
+                }
+                "auto" | "double" | "groove" | "ridge" | "inset" | "outset" => {
+                    return Err(ValueError::unsupported(
+                        property,
+                        format!(
+                            "outline style \"{lower}\" is not supported (supported: none, solid, dashed, dotted)"
+                        ),
+                    ));
+                }
+                "thin" | "medium" | "thick" => {
+                    if seen_width {
+                        return Err(ValueError::invalid(property, "duplicate outline width"));
+                    }
+                    width = match lower.as_str() {
+                        "thin" => 1.0,
+                        "medium" => 3.0,
+                        _ => 5.0,
+                    };
+                    seen_width = true;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if let Some(parsed) = color_from_components(&group, context) {
+            if seen_color {
+                return Err(ValueError::invalid(property, "duplicate outline color"));
+            }
+            color = parsed;
+            seen_color = true;
+            continue;
+        }
+        if let Some(word) = keyword_value(&group) {
+            if word.eq_ignore_ascii_case("invert") {
+                return Err(ValueError::unsupported(
+                    property,
+                    "outline color \"invert\" is not supported; use currentColor or a color",
+                ));
+            }
+        }
+        if let Some(parsed) = calc_absolute(component, context, property)? {
+            if seen_width {
+                return Err(ValueError::invalid(property, "duplicate outline width"));
+            }
+            if parsed < 0.0 {
+                return Err(calc_invalid_value(
+                    property,
+                    "outline width must not be negative",
+                ));
+            }
+            if !parsed.is_finite() {
+                return Err(ValueError::invalid(property, "outline width must be finite"));
+            }
+            width = parsed;
+            seen_width = true;
+            continue;
+        }
+        if let Some(token) = length_token(component) {
+            if seen_width {
+                return Err(ValueError::invalid(property, "duplicate outline width"));
+            }
+            let parsed = resolve_absolute(token, context, property)?;
+            if parsed < 0.0 {
+                return Err(ValueError::invalid(
+                    property,
+                    "outline width must not be negative",
+                ));
+            }
+            if !parsed.is_finite() {
+                return Err(ValueError::invalid(property, "outline width must be finite"));
+            }
+            width = parsed;
+            seen_width = true;
+            continue;
+        }
+        return Err(ValueError::unsupported(property, "unsupported outline component"));
+    }
+    Ok(vec![
+        (PropertyId::OutlineWidth, PropertyValue::OutlineWidth(width)),
+        (PropertyId::OutlineStyle, PropertyValue::OutlineStyle(style)),
+        (PropertyId::OutlineColor, PropertyValue::Color(color)),
+    ])
 }
 
 fn border_side_declarations(
@@ -4046,6 +4306,7 @@ pub(crate) fn expand_shorthand(
                 parts,
             ))
         }
+        Shorthand::Outline => parse_outline_shorthand(components, context, "outline"),
         Shorthand::BorderRadius => parse_border_radius(components, context, "border-radius"),
         Shorthand::Background => parse_background_shorthand(components, context, "background"),
         Shorthand::Font => parse_font_shorthand(components, context, "font"),

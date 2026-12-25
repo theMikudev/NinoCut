@@ -12,7 +12,7 @@ use ninocut_html::layout::{BoxId, BoxKind};
 use ninocut_html::style::{
     BackgroundEdge, BackgroundImage, BackgroundPosition, BackgroundPositionComponent,
     BackgroundSize, BorderStyle, Dimension, FontStyle as HtmlFontStyle,
-    GradientStop as HtmlGradientStop, LinearGradient, OverflowWrap, RadialGradient,
+    GradientStop as HtmlGradientStop, LinearGradient, OutlineStyle, OverflowWrap, RadialGradient,
     RadialShape as HtmlRadialShape, TextAlign as HtmlTextAlign, TextStyle as HtmlTextStyle,
     WordBreak,
 };
@@ -402,6 +402,45 @@ fn emit_element(
     }
     if !shadows.is_empty() {
         css.push("box-shadow", &shadows.join(", "));
+    }
+
+    if let Some(outline) = html_bridge::outline_geometry(style, border) {
+        let keyword = match outline.style {
+            OutlineStyle::None => "none",
+            OutlineStyle::Solid => "solid",
+            OutlineStyle::Dashed => "dashed",
+            OutlineStyle::Dotted => "dotted",
+        };
+        css.push("outline-color", &css_color(outline.color));
+        css.push("outline-style", keyword);
+        css.push("outline-width", &px(outline.width));
+        css.push("outline-offset", &px(outline.offset));
+        let has_outline_pattern = matches!(outline.style, OutlineStyle::Dashed | OutlineStyle::Dotted);
+        let outline_detail = if outline.radius > 0.0 {
+            if has_outline_pattern {
+                "outlines are emitted as CSS outline-* properties; NinoCut approximates the ring with a uniform circular outer radius max(top-left border-radius + offset, 0) + outline-width (clamped to half the outer box), paints dashed/dotted patterns deterministically and clips them to the rounded outer rect, and paints the outline above element content and descendants; browser outline curves, antialiasing, and dash/dot lengths may differ"
+            } else {
+                "rounded outlines are emitted as CSS outline-* properties; NinoCut approximates the ring with a uniform circular outer radius max(top-left border-radius + offset, 0) + outline-width (clamped to half the outer box, square when border-radius is 0) and paints it above element content and descendants; browser outline corner curves and antialiasing may differ"
+            }
+        } else if has_outline_pattern {
+            "outlines are emitted as CSS outline-* properties; NinoCut paints dashed/dotted patterns deterministically (dashed dash=3w/gap=w, dotted square dots=w/gap=w) above element content and descendants; browser antialiasing and dash/dot lengths may differ"
+        } else {
+            "outlines are emitted as CSS outline-* properties; NinoCut paints the outline above element content and descendants outside layout; browser outline antialiasing and paint order over siblings may differ"
+        };
+        add_feature(features, "html.outline", HtmlParity::Approximate, outline_detail);
+        if has_outline_pattern {
+            let pattern_detail = if outline.radius > 0.0 {
+                "browser dash/dot segment lengths differ from NinoCut's deterministic pattern (dashed dash=3w/gap=w, dotted square dots=w/gap=w), and NinoCut clips straight side patterns to the rounded outer rect instead of following the corner curve"
+            } else {
+                "browser dash/dot segment lengths differ from NinoCut's deterministic pattern (dashed dash=3w/gap=w, dotted square dots=w/gap=w)"
+            };
+            add_feature(
+                features,
+                "html.outline_pattern",
+                HtmlParity::Approximate,
+                pattern_detail,
+            );
+        }
     }
 
     let _ = write!(

@@ -2387,6 +2387,281 @@ fn unsupported_and_invalid_border_values_emit_typed_diagnostics() {
 
 
 #[test]
+fn outline_parses_longhands_shorthand_defaults_non_inheritance_current_color_and_calc() {
+    use ninocut_html::style::OutlineStyle;
+
+    let html = r#"
+        <div id="long"></div>
+        <div id="shorthand"></div>
+        <div id="order"></div>
+        <div id="reset"></div>
+        <div id="offset-kept"></div>
+        <div id="default-solid"></div>
+        <div id="none"></div>
+        <div id="current"></div>
+        <div id="calc"></div>
+        <div id="em"></div>
+        <div id="negative-offset"></div>
+        <div id="parent"><div id="child"></div></div>
+    "#;
+    let css = r#"
+        html, body { margin: 0; }
+        #long {
+            outline-color: rgb(255, 0, 0);
+            outline-style: dashed;
+            outline-width: 5px;
+            outline-offset: 4px;
+        }
+        #shorthand { outline: 4px dotted rgb(0, 255, 0); outline-offset: -3px; }
+        #order { outline: #0000ff solid 2px; }
+        #reset {
+            color: rgb(12, 34, 56);
+            outline-color: red;
+            outline-style: solid;
+            outline-width: 7px;
+            outline-offset: 5px;
+            outline: 2px dashed;
+        }
+        #offset-kept { outline-offset: 6px; outline: 2px solid red; }
+        #default-solid { outline-style: solid; color: rgb(10, 20, 30); }
+        #none { outline: 6px solid red; outline: none; }
+        #current { color: rgb(9, 8, 7); outline: 2px solid currentColor; }
+        #calc {
+            outline-style: solid;
+            outline-width: calc(1px + 2px);
+            outline-offset: calc(10px - 4px);
+        }
+        #em { font-size: 10px; outline-style: dotted; outline-width: 0.5em; outline-offset: -1em; }
+        #negative-offset { outline: 2px solid #ff0000; outline-offset: -4px; }
+        #parent { outline: 4px solid #ff0000; color: rgb(5, 6, 7); }
+        #child { width: 10px; height: 10px; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    assert!(
+        compilation.diagnostics.is_empty(),
+        "valid outline declarations must not diagnose: {:?}",
+        compilation.diagnostics
+    );
+
+    let long = compilation.style(element(&compilation, "long")).expect("style");
+    assert_eq!(long.outline_width, 5.0);
+    assert_eq!(long.outline_style, OutlineStyle::Dashed);
+    assert_eq!(long.outline_color.to_srgba8(), [255, 0, 0, 255]);
+    assert_eq!(long.outline_offset, 4.0);
+
+    let shorthand = compilation.style(element(&compilation, "shorthand")).expect("style");
+    assert_eq!(shorthand.outline_width, 4.0);
+    assert_eq!(shorthand.outline_style, OutlineStyle::Dotted);
+    assert_eq!(shorthand.outline_color.to_srgba8(), [0, 255, 0, 255]);
+    assert_eq!(shorthand.outline_offset, -3.0);
+
+    let order = compilation.style(element(&compilation, "order")).expect("style");
+    assert_eq!(order.outline_width, 2.0);
+    assert_eq!(order.outline_style, OutlineStyle::Solid);
+    assert_eq!(order.outline_color.to_srgba8(), [0, 0, 255, 255]);
+    assert_eq!(order.outline_offset, 0.0);
+
+    let reset = compilation.style(element(&compilation, "reset")).expect("style");
+    assert_eq!(reset.outline_width, 2.0);
+    assert_eq!(reset.outline_style, OutlineStyle::Dashed);
+    assert_eq!(reset.outline_color.to_srgba8(), [12, 34, 56, 255]);
+    assert_eq!(reset.outline_offset, 5.0);
+
+    let offset_kept = compilation
+        .style(element(&compilation, "offset-kept"))
+        .expect("style");
+    assert_eq!(offset_kept.outline_width, 2.0);
+    assert_eq!(offset_kept.outline_style, OutlineStyle::Solid);
+    assert_eq!(offset_kept.outline_color.to_srgba8(), [255, 0, 0, 255]);
+    assert_eq!(offset_kept.outline_offset, 6.0);
+
+    let default_solid = compilation
+        .style(element(&compilation, "default-solid"))
+        .expect("style");
+    assert_eq!(default_solid.outline_width, 3.0);
+    assert_eq!(default_solid.outline_style, OutlineStyle::Solid);
+    assert_eq!(default_solid.outline_color.to_srgba8(), [10, 20, 30, 255]);
+    assert_eq!(default_solid.outline_offset, 0.0);
+
+    let none = compilation.style(element(&compilation, "none")).expect("style");
+    assert_eq!(none.outline_width, 3.0);
+    assert_eq!(none.outline_style, OutlineStyle::None);
+    assert_eq!(none.outline_color.to_srgba8(), [0, 0, 0, 255]);
+    assert_eq!(none.outline_offset, 0.0);
+
+    let current = compilation.style(element(&compilation, "current")).expect("style");
+    assert_eq!(current.outline_width, 2.0);
+    assert_eq!(current.outline_style, OutlineStyle::Solid);
+    assert_eq!(current.outline_color.to_srgba8(), [9, 8, 7, 255]);
+
+    let calc = compilation.style(element(&compilation, "calc")).expect("style");
+    assert_eq!(calc.outline_width, 3.0);
+    assert_eq!(calc.outline_offset, 6.0);
+
+    let em = compilation.style(element(&compilation, "em")).expect("style");
+    assert_eq!(em.outline_width, 5.0);
+    assert_eq!(em.outline_style, OutlineStyle::Dotted);
+    assert_eq!(em.outline_offset, -10.0);
+
+    let negative_offset = compilation
+        .style(element(&compilation, "negative-offset"))
+        .expect("style");
+    assert_eq!(negative_offset.outline_offset, -4.0);
+    assert_eq!(negative_offset.outline_style, OutlineStyle::Solid);
+
+    let child = compilation.style(element(&compilation, "child")).expect("style");
+    assert_eq!(child.outline_style, OutlineStyle::None);
+    assert_eq!(child.outline_width, 3.0);
+    assert_eq!(child.outline_color.to_srgba8(), [5, 6, 7, 255]);
+    assert_eq!(child.outline_offset, 0.0);
+}
+
+#[test]
+fn outline_does_not_affect_layout_or_box_bounds() {
+    let html = r#"<div id="plain"></div><div id="outlined"></div>"#;
+    let css = r#"
+        html, body { margin: 0; }
+        #plain, #outlined {
+            position: absolute;
+            left: 10px;
+            top: 10px;
+            width: 40px;
+            height: 20px;
+            padding: 5px;
+            border: 2px solid #ffffff;
+            box-sizing: content-box;
+        }
+        #outlined { outline: 8px solid #ff0000; outline-offset: 12px; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    let plain = layout_box(&compilation, "plain");
+    let outlined = layout_box(&compilation, "outlined");
+    approx(outlined.border_box().x, plain.border_box().x);
+    approx(outlined.border_box().y, plain.border_box().y);
+    approx(outlined.border_box().width, 54.0);
+    approx(outlined.border_box().height, 34.0);
+    approx(outlined.content.x, plain.content.x);
+    approx(outlined.content.y, plain.content.y);
+    approx(outlined.content.width, 40.0);
+    approx(outlined.content.height, 20.0);
+    assert_eq!(outlined.children.len(), plain.children.len());
+}
+
+#[test]
+fn unsupported_and_invalid_outline_values_emit_typed_diagnostics() {
+    use ninocut_html::style::OutlineStyle;
+
+    let html = r#"
+        <div id="auto"></div>
+        <div id="double"></div>
+        <div id="groove"></div>
+        <div id="ridge"></div>
+        <div id="inset"></div>
+        <div id="outset"></div>
+        <div id="wavy"></div>
+        <div id="invert"></div>
+        <div id="badunit"></div>
+        <div id="offsetpercent"></div>
+        <div id="calcpercent"></div>
+        <div id="negwidth"></div>
+        <div id="negshorthand"></div>
+        <div id="duplicate"></div>
+        <div id="fallback"></div>
+    "#;
+    let css = r#"
+        #auto { outline-style: auto; }
+        #double { outline-style: double; }
+        #groove { outline: 4px groove red; }
+        #ridge { outline-style: ridge; }
+        #inset { outline-style: inset; }
+        #outset { outline-style: outset; }
+        #wavy { outline-style: wavy; }
+        #invert { color: rgb(1, 2, 3); outline-color: invert; }
+        #badunit { outline-width: 2pt; }
+        #offsetpercent { outline-offset: 10%; }
+        #calcpercent { outline-width: calc(2px + 10%); }
+        #negwidth { outline-width: -2px; }
+        #negshorthand { outline: -1px solid red; }
+        #duplicate { outline: 2px 3px red; }
+        #fallback {
+            outline: 2px solid #ff0000;
+            outline-width: -3px;
+            outline-style: auto;
+            outline-color: invert;
+        }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    for selector in [
+        "#auto",
+        "#double",
+        "#groove",
+        "#ridge",
+        "#inset",
+        "#outset",
+        "#wavy",
+        "#invert",
+        "#badunit",
+        "#fallback",
+    ] {
+        assert!(
+            compilation.diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == DiagnosticCode::UnsupportedValue
+                    && diagnostic.selector.as_deref() == Some(selector)
+            }),
+            "missing unsupported_value diagnostic for {selector}: {:?}",
+            compilation.diagnostics
+        );
+    }
+    for selector in [
+        "#offsetpercent",
+        "#calcpercent",
+        "#negwidth",
+        "#negshorthand",
+        "#duplicate",
+        "#fallback",
+    ] {
+        assert!(
+            compilation.diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == DiagnosticCode::InvalidValue
+                    && diagnostic.selector.as_deref() == Some(selector)
+            }),
+            "missing invalid_value diagnostic for {selector}: {:?}",
+            compilation.diagnostics
+        );
+    }
+    assert!(
+        !compilation
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::UnsupportedProperty),
+        "supported outline properties must not emit unsupported_property: {:?}",
+        compilation.diagnostics
+    );
+    let auto = compilation.style(element(&compilation, "auto")).expect("style");
+    assert_eq!(auto.outline_style, OutlineStyle::None);
+    assert_eq!(auto.outline_width, 3.0);
+    let double = compilation.style(element(&compilation, "double")).expect("style");
+    assert_eq!(double.outline_style, OutlineStyle::None);
+    let invert = compilation.style(element(&compilation, "invert")).expect("style");
+    assert_eq!(invert.outline_color.to_srgba8(), [1, 2, 3, 255]);
+    assert_eq!(invert.outline_style, OutlineStyle::None);
+    let negwidth = compilation.style(element(&compilation, "negwidth")).expect("style");
+    assert_eq!(negwidth.outline_width, 3.0);
+    let negshorthand = compilation
+        .style(element(&compilation, "negshorthand"))
+        .expect("style");
+    assert_eq!(negshorthand.outline_width, 3.0);
+    assert_eq!(negshorthand.outline_style, OutlineStyle::None);
+    let duplicate = compilation.style(element(&compilation, "duplicate")).expect("style");
+    assert_eq!(duplicate.outline_width, 3.0);
+    assert_eq!(duplicate.outline_style, OutlineStyle::None);
+    let fallback = compilation.style(element(&compilation, "fallback")).expect("style");
+    assert_eq!(fallback.outline_width, 2.0);
+    assert_eq!(fallback.outline_style, OutlineStyle::Solid);
+    assert_eq!(fallback.outline_color.to_srgba8(), [255, 0, 0, 255]);
+}
+
+#[test]
 fn box_shadow_parses_inset_lists_current_color_variables_and_invalid_values() {
     let html = r#"
         <div id="mixed"></div>

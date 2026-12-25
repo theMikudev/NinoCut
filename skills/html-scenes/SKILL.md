@@ -85,7 +85,7 @@ ninocut node update html-card --markup-file scene.html --size 640,360 --session-
 Supported subset: HTML parsing; type/class/id/attribute selectors,
 combinators, basic pseudo-classes; cascade, specificity, inheritance,
 `!important`, variables; block/inline/flex/grid/absolute/relative layout; colors,
-backgrounds, typography, radius, borders, opacity, overflow; linear/radial
+backgrounds, typography, radius, borders, outline, opacity, overflow; linear/radial
 backgrounds, outer/inset box shadows, text shadows, and CSS transforms painted
 around the element center. Text is shaped and rasterized natively.
 
@@ -253,6 +253,41 @@ apply to appended rendering, forced states, materialization, and HTML frame
 semantic export (per-side `border-*` CSS with approximate `html.border` and
 `html.border_pattern` parity).
 
+**CSS outline v1:** non-inherited longhands `outline-color`,
+`outline-style`, `outline-width`, `outline-offset` and the `outline`
+shorthand (color/style/width in any order; omitted longhands reset to initial:
+width `medium` = 3px, style `none`, color `currentColor` resolved against
+the element's final cascaded `color`; `outline-offset` is not part of the
+shorthand and keeps its value). `outline-style` supports `none`, `solid`,
+`dashed`, `dotted`, and `hidden` (behaves as `none`); `auto` and
+`double`/`groove`/`ridge`/`inset`/`outset` emit
+`html_unsupported_value`; `outline-color: invert` emits
+`html_unsupported_value` and falls back (initial is `currentColor`);
+widths accept `thin` = 1px, `medium` = 3px, `thick` = 5px and
+non-negative `px`/`em`/`rem`/absolute `calc()` lengths; offsets accept
+negative `px`/`em`/`rem`/absolute `calc()` lengths (no percentages).
+Negative widths, percentages, duplicates, and malformed values emit
+`html_invalid_value` and fall back. Outlines never affect layout,
+box-sizing, or layout bounds. They paint last above the element's borders,
+backgrounds, inset shadows, text, and descendants (inside the element's
+opacity group), clipped to the HTML node viewport. Geometry: the band lies
+outside the border box expanded by `outline-offset` and is `outline-width`
+thick (`outer = border box expanded by offset + width`, `inner = border box
+expanded by offset`); negative offsets inset the band, and non-positive outer
+dimensions paint nothing. Solid outlines use an exact inside stroke (square
+when border-radius is 0; otherwise a uniform circular outer radius
+`clamp(max(top-left border-radius + offset, 0) + width, 0, half the outer min
+side)`); dashed/dotted outlines reuse the border patterns (dash = 3w/gap = w,
+square dots w x w/gap = w, same 256-segment cap/period scaling) with
+`html_outline` for the cap and for clipping patterns to the rounded outer
+rect when border-radius > 0 (patterns do not follow the corner arc). Outlines
+apply to appended rendering, forced states, semantic export (`outline-color`,
+`outline-style`, `outline-width`, `outline-offset` with approximate
+`html.outline`/`html.outline_pattern` parity), and materialization (uniform
+solid outlines become a native stroke rect `html:<id>:outline`; zero-radius
+dashed/dotted outlines become `outline-<n>` fill rects; rounded dashed/dotted
+outlines are skipped with `html_materialized_outline_unsupported`).
+
 **CSS inset box-shadow v1:** `box-shadow` accepts comma-separated shadow
 lists with offsets `offset-x`/`offset-y` (negative allowed), optional
 non-negative blur radius (negative blur emits `html_invalid_value` and falls
@@ -307,9 +342,11 @@ longhands and shorthand, `top`/`right`/`bottom`/`left`, `font-size`,
 `line-height` (length/number), border-radius longhands/shorthand,
 `gap`/`row-gap`/`column-gap`, `flex-basis` and the basis part of `flex`,
 `translate()`/`translateX()`/`translateY()` lengths, border-width
-longhands/shorthands (absolute units), `grid-template-columns`/
-`grid-template-rows` tracks, `background-position`/`background-size`, and
-`font` shorthand size/line-height. `var()`
+longhands/shorthands (absolute units), `outline-width`/`outline-offset`
+(absolute lengths; negative offsets allowed, negative widths rejected),
+`grid-template-columns`/`grid-template-rows` tracks,
+`background-position`/`background-size`, and `font` shorthand
+size/line-height. `var()`
 substitution happens before parsing, so cascade variables/fallbacks work inside
 `calc()`. Values apply across layout/intrinsic flex/grid/inline-block sizing,
 rendering, forced states, materialization, and HTML frame semantic export;
@@ -330,7 +367,8 @@ Unsupported/unpainted: `@media`, `@import`, `@font-face`, tables,
 floats, pseudo-elements, URL images, multiple background image layers (more
 than one gradient; the shorthand supports one gradient plus the final color
 layer only), `background-clip: text`, `background-origin: text`,
-`double`/`groove`/`ridge`/`inset`/`outset` border styles, full bidi and
+`double`/`groove`/`ridge`/`inset`/`outset` border styles,
+`auto`/double-style outline styles and `outline-color: invert`, full bidi and
 line-breaking rules. A background color outside the final shorthand layer is
 invalid CSS and is diagnosed. Nested descendant transforms and inherited text
 shadows are approximations.
@@ -343,13 +381,20 @@ change compiled state.
 ## Materialize and force interaction states
 
 Turn every HTML box into an addressable native scene node (group + background
-rect + border node(s) + text nodes with `html:<id>` IDs). Uniform solid
-borders materialize as one `html:<id>:border` rect with a native inside stroke
-(including uniform border-radius); per-side/dashed/dotted borders with zero
-radius materialize as `html:<id>:border-<n>` fill rects in deterministic top,
-right, bottom, left order (same 256-segment cap). Rounded per-side or
-dashed/dotted materialized borders are skipped with
+rect + border node(s) + outline node(s) + text nodes with `html:<id>` IDs).
+Uniform solid borders materialize as one `html:<id>:border` rect with a native
+inside stroke (including uniform border-radius); per-side/dashed/dotted
+borders with zero radius materialize as `html:<id>:border-<n>` fill rects in
+deterministic top, right, bottom, left order (same 256-segment cap). Rounded
+per-side or dashed/dotted materialized borders are skipped with
 `html_materialized_border_unsupported` (render the HTML node statically).
+Outlines materialize after the element's children so they stay on top: a
+uniform solid outline becomes one `html:<id>:outline` rect with a native
+inside stroke (including the rounded outer outline radius when border-radius
+is nonzero); a zero-radius dashed/dotted outline becomes
+`html:<id>:outline-<n>` fill rects in deterministic top, right, bottom, left
+order (same 256-segment cap); a rounded dashed/dotted outline is skipped with
+`html_materialized_outline_unsupported` (render the HTML node statically).
 Gradients (with any background-position/size/repeat placement), text shadows,
 and box shadows (outer and inset) are not painted by materialized scene nodes
 and emit `html_materialized_background_image_unsupported`,

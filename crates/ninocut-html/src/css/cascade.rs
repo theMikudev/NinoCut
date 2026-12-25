@@ -224,6 +224,12 @@ fn apply_value(
             style.border_color.bottom = value
         }
         (PropertyId::BorderLeftColor, PropertyValue::Color(value)) => style.border_color.left = value,
+        (PropertyId::OutlineColor, PropertyValue::Color(value)) => style.outline_color = value,
+        (PropertyId::OutlineStyle, PropertyValue::OutlineStyle(value)) => style.outline_style = value,
+        (PropertyId::OutlineWidth, PropertyValue::OutlineWidth(value)) => style.outline_width = value,
+        (PropertyId::OutlineOffset, PropertyValue::OutlineOffset(value)) => {
+            style.outline_offset = value
+        }
         (PropertyId::BorderTopLeftRadius, PropertyValue::Radius(value)) => {
             style.border_radius.top_left = value
         }
@@ -713,6 +719,9 @@ fn compute_with_root(
         // border shorthand declaration overrides it, borders use the
         // element's final cascaded color.
         style.border_color = crate::style::Edges::all(final_color);
+        // CSS outline-color initial is currentColor; resolve it against the
+        // element's final cascaded color like border-color.
+        style.outline_color = final_color;
         let mut pending = PendingAnimation::default();
         for item in &matched {
             let declaration = item.declaration;
