@@ -3405,7 +3405,11 @@ fn parse_background_shorthand(
             chosen_size = Some(layer_size.unwrap_or_default());
             chosen_repeat = Some(layer_repeat.unwrap_or_default());
             chosen_origin = Some(layer_origin.unwrap_or_default());
-            chosen_clip = Some(layer_clip.unwrap_or(layer_origin.unwrap_or_default()));
+            chosen_clip = Some(
+                layer_clip
+                    .or(layer_origin.map(BackgroundOrigin::as_clip))
+                    .unwrap_or_default(),
+            );
         } else {
             if let Some(position) = layer_position {
                 if fallback_position.is_none() {
@@ -3427,7 +3431,7 @@ fn parse_background_shorthand(
                     fallback_origin = Some(origin);
                 }
                 if layer_clip.is_none() && fallback_clip.is_none() {
-                    fallback_clip = Some(origin);
+                    fallback_clip = Some(origin.as_clip());
                 }
             }
             if let Some(clip) = layer_clip {

@@ -265,7 +265,7 @@ fn emit_element(
             features,
             "html.background_placement",
             HtmlParity::Approximate,
-            "background-position, background-size, background-repeat (one or two values including space/round), background-origin, and background-clip are emitted from computed style; gradient background-size uses the background-origin box as intrinsic size (cover/contain resolve to that area), space/round gaps and rescaled tiles can round differently in a browser, and NinoCut caps repeating background tiles at 256 per element with html_background_repeat_capped",
+            "background-position, background-size, background-repeat (one or two values including space/round), background-origin, and background-clip are emitted from computed style; emitted elements carry no padding or border of their own, so a browser resolves origin/clip boxes against the element border box while NinoCut uses the compiled padding/content box, gradient background-size uses the background-origin box as intrinsic size (cover/contain resolve to that area), space/round gaps and rescaled tiles can round differently in a browser, and NinoCut caps repeating background tiles at 256 per element with html_background_repeat_capped",
         );
     }
 

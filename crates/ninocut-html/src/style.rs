@@ -741,6 +741,17 @@ impl BackgroundOrigin {
             Self::ContentBox => BackgroundBox::ContentBox,
         }
     }
+
+    /// The matching `background-clip` box, used when the `background`
+    /// shorthand sets one box keyword for both longhands.
+    #[must_use]
+    pub const fn as_clip(self) -> BackgroundClip {
+        match self {
+            Self::BorderBox => BackgroundClip::BorderBox,
+            Self::PaddingBox => BackgroundClip::PaddingBox,
+            Self::ContentBox => BackgroundClip::ContentBox,
+        }
+    }
 }
 
 /// Computed background-clip (initial border-box).
