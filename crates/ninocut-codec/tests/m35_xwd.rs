@@ -4,8 +4,8 @@
 
 use ninocut_codec::{
     CodecError, ContainerFormat, Frame, MAX_XWD_COLORS, MAX_XWD_DIMENSION,
-    MAX_XWD_INPUT_BYTES, MAX_XWD_OUTPUT_BYTES, MAX_XWD_PIXELS, MAX_XWD_WORKING_BYTES,
-    decode_xwd, encode_xwd, probe_media, probe_media_path, probe_path,
+    MAX_XWD_INPUT_BYTES, MAX_XWD_OUTPUT_BYTES, MAX_XWD_PIXELS, MAX_XWD_TRUECOLOR_COLORS,
+    MAX_XWD_WORKING_BYTES, decode_xwd, encode_xwd, probe_media, probe_media_path, probe_path,
 };
 
 const HEADER_BYTES: usize = 100;
@@ -13,6 +13,8 @@ const WINDOW_NAME: &[u8] = b"NinoCut\0";
 
 #[derive(Clone)]
 struct Spec {
+    /// Selects byte_order 0 (LSBFirst pixel words) or 1 (MSBFirst pixel
+    /// words); the XWDFileHeader itself is always big-endian.
     little: bool,
     header_size: Option<u32>,
     version: u32,
@@ -107,11 +109,7 @@ impl Spec {
         ];
         let mut bytes = Vec::with_capacity(HEADER_BYTES + self.window_name.len());
         for value in fields {
-            if self.little {
-                bytes.extend_from_slice(&value.to_le_bytes());
-            } else {
-                bytes.extend_from_slice(&value.to_be_bytes());
-            }
+            bytes.extend_from_slice(&value.to_be_bytes());
         }
         bytes.extend_from_slice(&self.window_name);
         bytes
@@ -124,14 +122,13 @@ impl Spec {
     }
 }
 
-fn color_entry(pixel: u32, red: u16, green: u16, blue: u16, little: bool) -> [u8; 12] {
+fn color_entry(pixel: u32, red: u16, green: u16, blue: u16) -> [u8; 12] {
     let mut entry = Vec::with_capacity(12);
-    let u32_bytes = |value: u32| if little { value.to_le_bytes() } else { value.to_be_bytes() };
-    let u16_bytes = |value: u16| if little { value.to_le_bytes() } else { value.to_be_bytes() };
-    entry.extend_from_slice(&u32_bytes(pixel));
-    entry.extend_from_slice(&u16_bytes(red));
-    entry.extend_from_slice(&u16_bytes(green));
-    entry.extend_from_slice(&u16_bytes(blue));
+    // XWDColor entries are always big-endian regardless of byte_order.
+    entry.extend_from_slice(&pixel.to_be_bytes());
+    entry.extend_from_slice(&red.to_be_bytes());
+    entry.extend_from_slice(&green.to_be_bytes());
+    entry.extend_from_slice(&blue.to_be_bytes());
     entry.push(0x07);
     entry.push(0);
     entry.try_into().expect("12-byte XWDColor")
@@ -191,6 +188,60 @@ fn xy_planes(width: u32, height: u32, depth: u32, bit_order_msb: bool, values: &
     data
 }
 
+#[allow(clippy::too_many_arguments)]
+fn xy_data(
+    width: usize,
+    height: usize,
+    depth: usize,
+    xoffset: usize,
+    bitmap_unit: u32,
+    byte_order_lsb: bool,
+    bit_order_msb: bool,
+    bitmap_pad: u32,
+    values: &[u32],
+) -> (Vec<u8>, usize) {
+    assert_eq!(values.len(), width * height);
+    let pad = u64::from(bitmap_pad);
+    let row_bits = (width + xoffset) as u64;
+    let row_bytes = (((row_bits + pad - 1) / pad) * (pad / 8)) as usize;
+    let unit_bits = bitmap_unit as usize;
+    let unit_bytes = unit_bits / 8;
+    let plane_bytes = row_bytes * height;
+    let mut data = vec![0u8; plane_bytes * depth];
+    for plane in 0..depth {
+        let value_bit = depth - 1 - plane;
+        for y in 0..height {
+            let row_start = plane * plane_bytes + y * row_bytes;
+            for x in 0..width {
+                if (values[y * width + x] >> value_bit) & 1 == 0 {
+                    continue;
+                }
+                let pos = x + xoffset;
+                data[row_start + pos / 8] |= 1 << (pos % 8);
+            }
+        }
+    }
+    let byte_order_msb = !byte_order_lsb;
+    let swap_bytes = byte_order_msb != bit_order_msb;
+    for plane in 0..depth {
+        for y in 0..height {
+            let row_start = plane * plane_bytes + y * row_bytes;
+            for unit_start in (0..row_bytes).step_by(unit_bytes) {
+                let unit = &mut data[row_start + unit_start..row_start + unit_start + unit_bytes];
+                if bit_order_msb {
+                    for byte in unit.iter_mut() {
+                        *byte = byte.reverse_bits();
+                    }
+                }
+                if swap_bytes {
+                    unit.reverse();
+                }
+            }
+        }
+    }
+    (data, row_bytes)
+}
+
 #[test]
 fn xwd_encode_decode_roundtrip_determinism_probe_and_limits() {
     assert_eq!(MAX_XWD_DIMENSION, 16_384);
@@ -199,6 +250,7 @@ fn xwd_encode_decode_roundtrip_determinism_probe_and_limits() {
     assert_eq!(MAX_XWD_OUTPUT_BYTES, 256 * 1024 * 1024);
     assert_eq!(MAX_XWD_WORKING_BYTES, 256 * 1024 * 1024);
     assert_eq!(MAX_XWD_COLORS, 256);
+    assert_eq!(MAX_XWD_TRUECOLOR_COLORS, 65_536);
 
     for (width, height) in [(1, 1), (3, 2), (7, 5), (16, 2), (17, 3)] {
         let source = rgba_pattern(width, height, true);
@@ -208,8 +260,11 @@ fn xwd_encode_decode_roundtrip_determinism_probe_and_limits() {
         assert_eq!(first, second, "XWD encoding must be deterministic");
         assert_eq!(&first[100..108], WINDOW_NAME);
         let field = |index: usize| -> u32 {
-            u32::from_le_bytes(first[index * 4..index * 4 + 4].try_into().unwrap())
+            u32::from_be_bytes(first[index * 4..index * 4 + 4].try_into().unwrap())
         };
+        assert_eq!(&first[0..4], &108u32.to_be_bytes());
+        assert_eq!(&first[4..8], &7u32.to_be_bytes());
+        assert_eq!(&first[28..32], &[0, 0, 0, 0], "byte_order LSBFirst is big-endian field 0");
         assert_eq!(field(0), 108, "header_size includes NinoCut window name");
         assert_eq!(field(1), 7, "XWD_FILE_VERSION");
         assert_eq!(field(2), 2, "ZPixmap");
@@ -217,7 +272,7 @@ fn xwd_encode_decode_roundtrip_determinism_probe_and_limits() {
         assert_eq!(field(4), width);
         assert_eq!(field(5), height);
         assert_eq!(field(6), 0, "xoffset");
-        assert_eq!(field(7), 0, "LSBFirst little-endian");
+        assert_eq!(field(7), 0, "byte_order LSBFirst pixel words");
         assert_eq!(field(8), 32, "bitmap_unit");
         assert_eq!(field(9), 0, "LSBFirst bit order");
         assert_eq!(field(10), 32, "bitmap_pad");
@@ -466,8 +521,8 @@ fn xwd_indexed_palettes_and_xy_formats_decode() {
     spec.colormap_entries = 256;
     spec.ncolors = 2;
     let mut tail = Vec::new();
-    tail.extend_from_slice(&color_entry(0, 0xFFFF, 0x1234, 0x00FF, true));
-    tail.extend_from_slice(&color_entry(5, 0x0000, 0x8000, 0xABCD, true));
+    tail.extend_from_slice(&color_entry(0, 0xFFFF, 0x1234, 0x00FF));
+    tail.extend_from_slice(&color_entry(5, 0x0000, 0x8000, 0xABCD));
     tail.extend_from_slice(&[0, 5, 0, 5]);
     let bytes = spec.stream(&tail);
     let frame = decode_xwd(&bytes).expect("decode 8-bit indexed");
@@ -485,8 +540,8 @@ fn xwd_indexed_palettes_and_xy_formats_decode() {
     let mut spec_be = spec.clone();
     spec_be.little = false;
     let mut tail_be = Vec::new();
-    tail_be.extend_from_slice(&color_entry(0, 0xFFFF, 0x1234, 0x00FF, false));
-    tail_be.extend_from_slice(&color_entry(5, 0x0000, 0x8000, 0xABCD, false));
+    tail_be.extend_from_slice(&color_entry(0, 0xFFFF, 0x1234, 0x00FF));
+    tail_be.extend_from_slice(&color_entry(5, 0x0000, 0x8000, 0xABCD));
     tail_be.extend_from_slice(&[0, 5, 0, 5]);
     let frame = decode_xwd(&spec_be.stream(&tail_be)).expect("decode big-endian indexed");
     assert_pixel(&frame, 0, 0, [255, 0x12, 0x00, 255]);
@@ -499,8 +554,8 @@ fn xwd_indexed_palettes_and_xy_formats_decode() {
     spec1.bytes_per_line = 1;
     spec1.colormap_entries = 2;
     let mut tail1 = Vec::new();
-    tail1.extend_from_slice(&color_entry(0, 0x1111, 0x2222, 0x3333, true));
-    tail1.extend_from_slice(&color_entry(1, 0xAAAA, 0xBBBB, 0xCCCC, true));
+    tail1.extend_from_slice(&color_entry(0, 0x1111, 0x2222, 0x3333));
+    tail1.extend_from_slice(&color_entry(1, 0xAAAA, 0xBBBB, 0xCCCC));
     tail1.extend_from_slice(&[0b0000_1010]); // pixels 0,1,0,1 LSBFirst
     let bytes1 = spec1.stream(&tail1);
     let frame = decode_xwd(&bytes1).expect("decode 1-bit indexed");
@@ -521,8 +576,8 @@ fn xwd_indexed_palettes_and_xy_formats_decode() {
     spec_gray_pal.bytes_per_line = 2;
     spec_gray_pal.ncolors = 2;
     let mut tail_gray_pal = Vec::new();
-    tail_gray_pal.extend_from_slice(&color_entry(0, 0, 0, 0, true));
-    tail_gray_pal.extend_from_slice(&color_entry(1, 0xFFFF, 0xFFFF, 0xFFFF, true));
+    tail_gray_pal.extend_from_slice(&color_entry(0, 0, 0, 0));
+    tail_gray_pal.extend_from_slice(&color_entry(1, 0xFFFF, 0xFFFF, 0xFFFF));
     tail_gray_pal.extend_from_slice(&[0, 1]);
     let frame = decode_xwd(&spec_gray_pal.stream(&tail_gray_pal)).expect("decode gray palette");
     assert_pixel(&frame, 0, 0, [0, 0, 0, 255]);
@@ -562,8 +617,8 @@ fn xwd_indexed_palettes_and_xy_formats_decode() {
     xy_lsb.bit_order = 0;
     xy_lsb.ncolors = 2;
     let mut xy_pal = Vec::new();
-    xy_pal.extend_from_slice(&color_entry(0, 0x0100, 0x0200, 0x0300, true));
-    xy_pal.extend_from_slice(&color_entry(1, 0xAA00, 0xBB00, 0xCC00, true));
+    xy_pal.extend_from_slice(&color_entry(0, 0x0100, 0x0200, 0x0300));
+    xy_pal.extend_from_slice(&color_entry(1, 0xAA00, 0xBB00, 0xCC00));
     xy_pal.extend_from_slice(&[0b1111_1101, 0b0000_0010]); // row0 bits 1,0,1; row1 0,1,0
     let frame = decode_xwd(&xy_lsb.stream(&xy_pal)).expect("decode XYBitmap LSBFirst palette");
     assert_pixel(&frame, 0, 0, [0xAA, 0xBB, 0xCC, 255]);
@@ -590,10 +645,10 @@ fn xwd_indexed_palettes_and_xy_formats_decode() {
     xyp.ncolors = 4;
     let pixel_values = [0b101u32, 0b010, 0b111, 0b000];
     let mut xyp_tail = Vec::new();
-    xyp_tail.extend_from_slice(&color_entry(5, 0xFF00, 0x0000, 0x0000, true));
-    xyp_tail.extend_from_slice(&color_entry(2, 0x00FF, 0xFF00, 0x0000, true));
-    xyp_tail.extend_from_slice(&color_entry(7, 0x0000, 0x00FF, 0xFF00, true));
-    xyp_tail.extend_from_slice(&color_entry(0, 0x1000, 0x2000, 0x3000, true));
+    xyp_tail.extend_from_slice(&color_entry(5, 0xFF00, 0x0000, 0x0000));
+    xyp_tail.extend_from_slice(&color_entry(2, 0x00FF, 0xFF00, 0x0000));
+    xyp_tail.extend_from_slice(&color_entry(7, 0x0000, 0x00FF, 0xFF00));
+    xyp_tail.extend_from_slice(&color_entry(0, 0x1000, 0x2000, 0x3000));
     xyp_tail.extend_from_slice(&xy_planes(4, 1, 3, true, &pixel_values));
     let bytes_xyp = xyp.stream(&xyp_tail);
     let frame = decode_xwd(&bytes_xyp).expect("decode XYPixmap indexed");
@@ -627,6 +682,376 @@ fn xwd_indexed_palettes_and_xy_formats_decode() {
     let info = probe_media(&bytes_tc).unwrap();
     assert_eq!(info.video_bits_per_pixel, Some(24));
     assert_eq!(info.image_color_type.as_deref(), Some("rgb"));
+}
+
+#[test]
+fn xwd_header_always_big_endian_and_pixel_words_follow_byte_order() {
+    let fields: [u32; 25] = [
+        100, 7, 2, 24, 2, 1, 0, 0, 32, 0, 32, 32, 8, 4, 0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 8,
+        0, 0, 2, 1, 0, 0, 0,
+    ];
+    let mut header = Vec::new();
+    for value in fields {
+        header.extend_from_slice(&value.to_be_bytes());
+    }
+    assert_eq!(header.len(), HEADER_BYTES);
+    assert_eq!(&header[28..32], &[0, 0, 0, 0]);
+
+    // Standard big-endian header with byte_order 0 (LSBFirst pixel words).
+    let mut lsb = header.clone();
+    lsb.extend_from_slice(&[0x56, 0x34, 0x12, 0x00, 0xEF, 0xCD, 0xAB, 0x00]);
+    let frame = decode_xwd(&lsb).expect("standard big-endian header with byte_order 0");
+    assert_pixel(&frame, 0, 0, [0x12, 0x34, 0x56, 255]);
+    assert_pixel(&frame, 1, 0, [0xAB, 0xCD, 0xEF, 255]);
+
+    // byte_order 1 selects MSBFirst pixel words without changing header parsing.
+    let mut msb = header.clone();
+    msb[28..32].copy_from_slice(&1u32.to_be_bytes());
+    msb.extend_from_slice(&[0x00, 0x12, 0x34, 0x56, 0x00, 0xAB, 0xCD, 0xEF]);
+    let frame = decode_xwd(&msb).expect("byte_order 1 MSBFirst pixel words");
+    assert_pixel(&frame, 0, 0, [0x12, 0x34, 0x56, 255]);
+    assert_pixel(&frame, 1, 0, [0xAB, 0xCD, 0xEF, 255]);
+
+    // With byte_order 0, the same bytes are byte-swapped pixel words.
+    let mut swapped = header.clone();
+    swapped.extend_from_slice(&[0x00, 0x12, 0x34, 0x56]);
+    let frame = decode_xwd(&swapped).expect("byte_order 0 swaps multi-byte pixel words");
+    assert_pixel(&frame, 0, 0, [0x34, 0x12, 0x00, 255]);
+
+    // A legacy little-endian header is not a valid v7 header.
+    let mut le_header = Vec::new();
+    for value in fields {
+        le_header.extend_from_slice(&value.to_le_bytes());
+    }
+    le_header.extend_from_slice(&[0u8; 8]);
+    assert!(matches!(
+        decode_xwd(&le_header),
+        Err(CodecError::Unsupported(_) | CodecError::Decode(_))
+    ));
+
+    // Encoder writes a big-endian header with byte_order 0 and LSBFirst pixels.
+    let source = rgba_pattern(3, 2, true);
+    let encoded = encode_xwd(&source).unwrap();
+    assert_eq!(&encoded[0..4], &108u32.to_be_bytes());
+    assert_eq!(&encoded[4..8], &7u32.to_be_bytes());
+    assert_eq!(&encoded[28..32], &0u32.to_be_bytes());
+    assert_eq!(decode_xwd(&encoded).unwrap(), opaque_copy(&source));
+}
+
+#[test]
+fn xwd_truecolor_color_table_accepts_and_validates_bounded_entries() {
+    let build = |ncolors: u32, colormap_entries: u32, pixel_tail: &[u8]| -> Vec<u8> {
+        let mut spec = Spec::truecolor_le(2, 1);
+        spec.ncolors = ncolors;
+        spec.colormap_entries = colormap_entries;
+        let mut tail = Vec::new();
+        for index in 0..ncolors {
+            tail.extend_from_slice(&color_entry(index, 0x1111, 0x2222, 0x3333));
+        }
+        tail.extend_from_slice(pixel_tail);
+        spec.stream(&tail)
+    };
+
+    // Xorg-style 256-entry TrueColor table is accepted and ignored for pixels.
+    let pixels = [0x56u8, 0x34, 0x12, 0, 0xEF, 0xCD, 0xAB, 0];
+    let bytes = build(256, 256, &pixels);
+    let frame = decode_xwd(&bytes).expect("TrueColor 256-entry color table");
+    assert_pixel(&frame, 0, 0, [0x12, 0x34, 0x56, 255]);
+    assert_pixel(&frame, 1, 0, [0xAB, 0xCD, 0xEF, 255]);
+    assert_eq!(probe_media(&bytes).unwrap().width, Some(2));
+
+    // 65,536 entries (documented cap) are accepted and ignored.
+    let one_pixel = [0x56u8, 0x34, 0x12, 0];
+    let large = build(
+        MAX_XWD_TRUECOLOR_COLORS as u32,
+        MAX_XWD_TRUECOLOR_COLORS as u32,
+        &one_pixel,
+    );
+    let frame = decode_xwd(&large).expect("TrueColor 65,536-entry color table");
+    assert_pixel(&frame, 0, 0, [0x12, 0x34, 0x56, 255]);
+
+    // Truncated table (entries missing before image data).
+    let mut spec = Spec::truecolor_le(2, 1);
+    spec.ncolors = 256;
+    spec.colormap_entries = 256;
+    let mut truncated = Vec::new();
+    for index in 0..255 {
+        truncated.extend_from_slice(&color_entry(index, 0, 0, 0));
+    }
+    truncated.extend_from_slice(&pixels);
+    assert!(matches!(
+        decode_xwd(&spec.stream(&truncated)),
+        Err(CodecError::Decode(_))
+    ));
+    let mut truncated_tail = Vec::new();
+    for index in 0..256 {
+        truncated_tail.extend_from_slice(&color_entry(index, 0, 0, 0));
+    }
+    truncated_tail.pop();
+    assert!(matches!(
+        decode_xwd(&spec.stream(&truncated_tail)),
+        Err(CodecError::Decode(_))
+    ));
+
+    // Malformed table entries (flags/pad) are rejected.
+    let mut table = Vec::new();
+    for index in 0..256 {
+        table.extend_from_slice(&color_entry(index, 0, 0, 0));
+    }
+    table.extend_from_slice(&pixels);
+    let palette_offset = HEADER_BYTES + WINDOW_NAME.len();
+    let mut bad_flags = spec.stream(&table);
+    bad_flags[palette_offset + 10] = 0x06;
+    assert!(matches!(decode_xwd(&bad_flags), Err(CodecError::Decode(_))));
+    let mut bad_pad = spec.stream(&table);
+    bad_pad[palette_offset + 11] = 1;
+    assert!(matches!(decode_xwd(&bad_pad), Err(CodecError::Decode(_))));
+
+    // Oversized TrueColor tables are rejected before allocation/overflow.
+    for ncolors in [MAX_XWD_TRUECOLOR_COLORS as u32 + 1, u32::MAX] {
+        let mut spec = Spec::truecolor_le(2, 1);
+        spec.ncolors = ncolors;
+        spec.colormap_entries = ncolors.min(65_536);
+        let bytes = spec.stream(&pixels);
+        assert!(matches!(decode_xwd(&bytes), Err(CodecError::Unsupported(_))));
+        assert!(matches!(probe_media(&bytes), Err(CodecError::Unsupported(_))));
+    }
+
+    // Indexed PseudoColor table count limit stays strict at 256 entries.
+    let mut indexed = Spec::truecolor_le(2, 1);
+    indexed.depth = 8;
+    indexed.bpp = 8;
+    indexed.bytes_per_line = 2;
+    indexed.bitmap_unit = 8;
+    indexed.bitmap_pad = 8;
+    indexed.visual = 3;
+    indexed.red = 0;
+    indexed.green = 0;
+    indexed.blue = 0;
+    indexed.colormap_entries = 256;
+    indexed.ncolors = 257;
+    let mut tail = Vec::new();
+    for index in 0..256 {
+        tail.extend_from_slice(&color_entry(index, 0, 0, 0));
+    }
+    tail.extend_from_slice(&[0, 1]);
+    assert!(matches!(
+        decode_xwd(&indexed.stream(&tail)),
+        Err(CodecError::Unsupported(_))
+    ));
+}
+
+#[test]
+fn xwd_xy_xoffset_bitmap_unit_orders_stride_and_zpixmap_stride() {
+    let width = 13usize;
+    let height = 2usize;
+    let xoffset = 5usize;
+    let bits: Vec<u32> = (0..width * height)
+        .map(|index| u32::from((index * 7 + 3) % 5 < 2))
+        .collect();
+    for unit in [8u32, 16, 32] {
+        for byte_order_lsb in [true, false] {
+            for bit_order_msb in [false, true] {
+                let pad = 32u32;
+                let (data, bpl) = xy_data(
+                    width,
+                    height,
+                    1,
+                    xoffset,
+                    unit,
+                    byte_order_lsb,
+                    bit_order_msb,
+                    pad,
+                    &bits,
+                );
+                assert_eq!(bpl, 4);
+                let mut spec = Spec::truecolor_le(width as u32, height as u32);
+                spec.format = 0;
+                spec.depth = 1;
+                spec.bpp = 1;
+                spec.xoffset = xoffset as u32;
+                spec.window_width = (width + xoffset) as u32;
+                spec.bytes_per_line = bpl as u32;
+                spec.bitmap_unit = unit;
+                spec.bitmap_pad = pad;
+                spec.bit_order = u32::from(bit_order_msb);
+                spec.little = byte_order_lsb;
+                spec.visual = 0;
+                spec.red = 0;
+                spec.green = 0;
+                spec.blue = 0;
+                spec.colormap_entries = 2;
+                let bytes = spec.stream(&data);
+                let frame = decode_xwd(&bytes).unwrap_or_else(|error| {
+                    panic!(
+                        "XYBitmap unit {unit} byte_order_lsb {byte_order_lsb} bit_order_msb {bit_order_msb}: {error}"
+                    )
+                });
+                for y in 0..height {
+                    for x in 0..width {
+                        let expected = if bits[y * width + x] != 0 {
+                            [255, 255, 255, 255]
+                        } else {
+                            [0, 0, 0, 255]
+                        };
+                        assert_pixel(&frame, x as u32, y as u32, expected);
+                    }
+                }
+                let info = probe_media(&bytes).unwrap();
+                assert_eq!(info.image_bits_per_channel, Some(1));
+                assert_eq!(info.image_color_type.as_deref(), Some("blackandwhite"));
+                assert_eq!(info.video_bits_per_pixel, Some(1));
+
+                // Undersized stride is rejected even when the data length matches it.
+                let mut bad = spec.clone();
+                bad.bytes_per_line = (bpl - 1) as u32;
+                let bad_data = vec![0u8; (bpl - 1) * height];
+                assert!(matches!(
+                    decode_xwd(&bad.stream(&bad_data)),
+                    Err(CodecError::Decode(_))
+                ));
+            }
+        }
+    }
+
+    // XYPixmap with xoffset, unit/order combinations, and 3-bit grayscale values.
+    let width = 11usize;
+    let height = 2usize;
+    let xoffset = 7usize;
+    let depth = 3usize;
+    let values: Vec<u32> = (0..width * height)
+        .map(|index| ((index * 3 + 1) % 8) as u32)
+        .collect();
+    for unit in [8u32, 16, 32] {
+        for byte_order_lsb in [true, false] {
+            for bit_order_msb in [false, true] {
+                let pad = 32u32;
+                let (data, bpl) = xy_data(
+                    width,
+                    height,
+                    depth,
+                    xoffset,
+                    unit,
+                    byte_order_lsb,
+                    bit_order_msb,
+                    pad,
+                    &values,
+                );
+                assert_eq!(bpl, 4);
+                let mut spec = Spec::truecolor_le(width as u32, height as u32);
+                spec.format = 1;
+                spec.depth = depth as u32;
+                spec.bpp = 1;
+                spec.xoffset = xoffset as u32;
+                spec.window_width = (width + xoffset) as u32;
+                spec.bytes_per_line = bpl as u32;
+                spec.bitmap_unit = unit;
+                spec.bitmap_pad = pad;
+                spec.bit_order = u32::from(bit_order_msb);
+                spec.little = byte_order_lsb;
+                spec.visual = 0;
+                spec.red = 0;
+                spec.green = 0;
+                spec.blue = 0;
+                spec.colormap_entries = 8;
+                let bytes = spec.stream(&data);
+                let frame = decode_xwd(&bytes).unwrap_or_else(|error| {
+                    panic!(
+                        "XYPixmap unit {unit} byte_order_lsb {byte_order_lsb} bit_order_msb {bit_order_msb}: {error}"
+                    )
+                });
+                for y in 0..height {
+                    for x in 0..width {
+                        let value = values[y * width + x];
+                        let gray = ((value * 255 + 3) / 7) as u8;
+                        assert_pixel(&frame, x as u32, y as u32, [gray, gray, gray, 255]);
+                    }
+                }
+                let info = probe_media(&bytes).unwrap();
+                assert_eq!(info.image_bits_per_channel, Some(3));
+                assert_eq!(info.image_color_type.as_deref(), Some("grayscale"));
+                assert_eq!(info.video_bits_per_pixel, Some(3));
+
+                let mut bad = spec.clone();
+                bad.bytes_per_line = (bpl - 1) as u32;
+                let bad_data = vec![0u8; (bpl - 1) * height * depth];
+                assert!(matches!(
+                    decode_xwd(&bad.stream(&bad_data)),
+                    Err(CodecError::Decode(_))
+                ));
+            }
+        }
+    }
+
+    // bitmap_pad 8/16/32 stride rounding and bitmap_unit > bitmap_pad rejection.
+    let (data, bpl) = xy_data(9, 1, 1, 0, 8, true, false, 8, &[1, 0, 1, 0, 1, 0, 1, 0, 1]);
+    assert_eq!(bpl, 2);
+    let mut spec = Spec::truecolor_le(9, 1);
+    spec.format = 0;
+    spec.depth = 1;
+    spec.bpp = 1;
+    spec.bytes_per_line = 1;
+    spec.bitmap_unit = 8;
+    spec.bitmap_pad = 8;
+    spec.bit_order = 0;
+    spec.little = true;
+    spec.visual = 0;
+    spec.red = 0;
+    spec.green = 0;
+    spec.blue = 0;
+    spec.colormap_entries = 2;
+    assert!(matches!(
+        decode_xwd(&spec.stream(&data[..1])),
+        Err(CodecError::Decode(_))
+    ));
+    spec.bytes_per_line = 2;
+    let frame = decode_xwd(&spec.stream(&data)).expect("padded XYBitmap row");
+    assert_pixel(&frame, 0, 0, [255, 255, 255, 255]);
+    assert_pixel(&frame, 1, 0, [0, 0, 0, 255]);
+
+    let (data16, bpl16) = xy_data(7, 1, 1, 3, 16, true, true, 16, &[1, 1, 0, 1, 0, 0, 1]);
+    assert_eq!(bpl16, 2);
+    spec.xoffset = 3;
+    spec.window_width = 10;
+    spec.bytes_per_line = 1;
+    spec.bitmap_unit = 16;
+    spec.bitmap_pad = 16;
+    spec.bit_order = 1;
+    assert!(matches!(
+        decode_xwd(&spec.stream(&data16[..1])),
+        Err(CodecError::Decode(_))
+    ));
+    spec.bytes_per_line = 2;
+    let frame = decode_xwd(&spec.stream(&data16)).expect("16-bit unit XYBitmap with xoffset");
+    assert_pixel(&frame, 0, 0, [255, 255, 255, 255]);
+    assert_pixel(&frame, 1, 0, [255, 255, 255, 255]);
+    assert_pixel(&frame, 2, 0, [0, 0, 0, 255]);
+    assert_pixel(&frame, 6, 0, [255, 255, 255, 255]);
+
+    let mut bad_unit = spec.clone();
+    bad_unit.bitmap_unit = 32;
+    bad_unit.bitmap_pad = 8;
+    bad_unit.bytes_per_line = 8;
+    let bad_data = vec![0u8; 8];
+    assert!(matches!(
+        decode_xwd(&bad_unit.stream(&bad_data)),
+        Err(CodecError::Decode(_))
+    ));
+
+    // ZPixmap stride follows XCreateImage bitmap_pad rounding.
+    let mut zpix = Spec::truecolor_le(1, 1);
+    zpix.depth = 24;
+    zpix.bpp = 24;
+    zpix.bytes_per_line = 3;
+    zpix.bitmap_unit = 8;
+    zpix.bitmap_pad = 32;
+    assert!(matches!(
+        decode_xwd(&zpix.stream(&[0, 0, 0])),
+        Err(CodecError::Decode(_))
+    ));
+    zpix.bytes_per_line = 4;
+    let frame = decode_xwd(&zpix.stream(&[3, 2, 1, 0])).expect("ZPixmap bitmap_pad-padded row");
+    assert_pixel(&frame, 0, 0, [1, 2, 3, 255]);
 }
 
 #[test]
@@ -775,7 +1200,10 @@ fn xwd_rejects_malformed_unsupported_and_probes_paths() {
     spec.colormap_entries = 65_537;
     assert!(matches!(decode_xwd(&spec.stream(&vec![0u8; 4])), Err(CodecError::Unsupported(_))));
     let mut spec = Spec::truecolor_le(1, 1);
-    spec.ncolors = 257;
+    spec.ncolors = MAX_XWD_TRUECOLOR_COLORS as u32 + 1;
+    assert!(matches!(decode_xwd(&spec.stream(&vec![0u8; 4])), Err(CodecError::Unsupported(_))));
+    let mut spec = Spec::truecolor_le(1, 1);
+    spec.ncolors = u32::MAX;
     assert!(matches!(decode_xwd(&spec.stream(&vec![0u8; 4])), Err(CodecError::Unsupported(_))));
 
     // TrueColor mask validation and color table rejection.
@@ -797,13 +1225,21 @@ fn xwd_rejects_malformed_unsupported_and_probes_paths() {
     let mut spec = Spec::truecolor_le(1, 1);
     spec.bits_per_rgb = 4;
     assert!(matches!(decode_xwd(&spec.stream(&vec![0u8; 4])), Err(CodecError::Decode(_))));
+    // TrueColor color tables are accepted and ignored for pixel extraction,
+    // but entry structure (flags 0x07, pad 0) is still validated.
     let mut spec = Spec::truecolor_le(1, 1);
     spec.ncolors = 1;
     let mut tail = vec![0u8; 12 + 4];
     tail[10] = 0x07;
     let bytes = spec.stream(&tail);
-    assert!(matches!(decode_xwd(&bytes), Err(CodecError::Unsupported(_))));
-    assert!(matches!(probe_media(&bytes), Err(CodecError::Unsupported(_))));
+    assert_eq!(decode_xwd(&bytes).unwrap().width(), 1);
+    assert_eq!(probe_media(&bytes).unwrap().width, Some(1));
+    let mut bad_flags = tail.clone();
+    bad_flags[10] = 0x06;
+    assert!(matches!(decode_xwd(&spec.stream(&bad_flags)), Err(CodecError::Decode(_))));
+    let mut bad_pad = tail.clone();
+    bad_pad[11] = 1;
+    assert!(matches!(decode_xwd(&spec.stream(&bad_pad)), Err(CodecError::Decode(_))));
 
     // Indexed table validation: missing table, bounds, truncation, duplicate,
     // flags/pad, colormap_entries and index lookup.
@@ -829,8 +1265,8 @@ fn xwd_rejects_malformed_unsupported_and_probes_paths() {
     let mut spec = indexed_spec();
     spec.colormap_entries = 1;
     let mut tail = Vec::new();
-    tail.extend_from_slice(&color_entry(0, 0, 0, 0, true));
-    tail.extend_from_slice(&color_entry(1, 255, 255, 255, true));
+    tail.extend_from_slice(&color_entry(0, 0, 0, 0));
+    tail.extend_from_slice(&color_entry(1, 255, 255, 255));
     tail.extend_from_slice(&[0, 1]);
     let bytes = spec.stream(&tail);
     assert!(matches!(decode_xwd(&bytes), Err(CodecError::Decode(_))));
@@ -844,28 +1280,28 @@ fn xwd_rejects_malformed_unsupported_and_probes_paths() {
     assert!(matches!(decode_xwd(&bytes), Err(CodecError::Decode(_))));
 
     let mut tail = Vec::new();
-    tail.extend_from_slice(&color_entry(0, 0, 0, 0, true));
+    tail.extend_from_slice(&color_entry(0, 0, 0, 0));
     tail.extend_from_slice(&[0, 1]); // missing second entry (truncated table)
     let bytes = indexed_spec().stream(&tail);
     assert!(matches!(decode_xwd(&bytes), Err(CodecError::Decode(_))));
 
     let mut tail = Vec::new();
-    tail.extend_from_slice(&color_entry(0, 0, 0, 0, true));
-    tail.extend_from_slice(&color_entry(0, 255, 255, 255, true));
+    tail.extend_from_slice(&color_entry(0, 0, 0, 0));
+    tail.extend_from_slice(&color_entry(0, 255, 255, 255));
     tail.extend_from_slice(&[0, 0]);
     let bytes = indexed_spec().stream(&tail);
     assert!(matches!(decode_xwd(&bytes), Err(CodecError::Decode(_))));
 
     let mut tail = Vec::new();
-    tail.extend_from_slice(&color_entry(0, 0, 0, 0, true));
-    tail.extend_from_slice(&color_entry(300, 255, 255, 255, true));
+    tail.extend_from_slice(&color_entry(0, 0, 0, 0));
+    tail.extend_from_slice(&color_entry(300, 255, 255, 255));
     tail.extend_from_slice(&[0, 1]);
     let bytes = indexed_spec().stream(&tail);
     assert!(matches!(decode_xwd(&bytes), Err(CodecError::Decode(_))));
 
     let mut tail = Vec::new();
-    tail.extend_from_slice(&color_entry(0, 0, 0, 0, true));
-    tail.extend_from_slice(&color_entry(1, 255, 255, 255, true));
+    tail.extend_from_slice(&color_entry(0, 0, 0, 0));
+    tail.extend_from_slice(&color_entry(1, 255, 255, 255));
     tail.extend_from_slice(&[0, 1]);
     let palette_offset = HEADER_BYTES + WINDOW_NAME.len();
     let mut bad_flags = indexed_spec().stream(&tail.clone());
@@ -877,8 +1313,8 @@ fn xwd_rejects_malformed_unsupported_and_probes_paths() {
 
     // Used index missing from palette.
     let mut tail_missing = Vec::new();
-    tail_missing.extend_from_slice(&color_entry(0, 0, 0, 0, true));
-    tail_missing.extend_from_slice(&color_entry(1, 255, 255, 255, true));
+    tail_missing.extend_from_slice(&color_entry(0, 0, 0, 0));
+    tail_missing.extend_from_slice(&color_entry(1, 255, 255, 255));
     tail_missing.extend_from_slice(&[0, 7]);
     let bytes = indexed_spec().stream(&tail_missing);
     assert!(matches!(decode_xwd(&bytes), Err(CodecError::Decode(_))));
@@ -891,8 +1327,8 @@ fn xwd_rejects_malformed_unsupported_and_probes_paths() {
     spec1.ncolors = 2;
     spec1.colormap_entries = 2;
     let mut tail1 = Vec::new();
-    tail1.extend_from_slice(&color_entry(0, 0, 0, 0, true));
-    tail1.extend_from_slice(&color_entry(2, 255, 255, 255, true));
+    tail1.extend_from_slice(&color_entry(0, 0, 0, 0));
+    tail1.extend_from_slice(&color_entry(2, 255, 255, 255));
     tail1.push(0);
     let bytes1 = spec1.stream(&tail1);
     assert!(matches!(decode_xwd(&bytes1), Err(CodecError::Decode(_))));
@@ -911,7 +1347,7 @@ fn xwd_rejects_malformed_unsupported_and_probes_paths() {
     spec.ncolors = 1;
     spec.colormap_entries = 1;
     let mut tail = Vec::new();
-    tail.extend_from_slice(&color_entry(0, 0, 0, 0, true));
+    tail.extend_from_slice(&color_entry(0, 0, 0, 0));
     tail.extend_from_slice(&[0, 0]);
     assert!(matches!(
         decode_xwd(&spec.stream(&tail)),
@@ -961,7 +1397,7 @@ fn xwd_rejects_malformed_unsupported_and_probes_paths() {
     spec.ncolors = 1;
     spec.colormap_entries = 256;
     let mut tail = Vec::new();
-    tail.extend_from_slice(&color_entry(0, 0, 0, 0, true));
+    tail.extend_from_slice(&color_entry(0, 0, 0, 0));
     tail.extend_from_slice(&vec![0u8; 9]);
     assert!(matches!(
         decode_xwd(&spec.stream(&tail)),

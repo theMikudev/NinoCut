@@ -128,10 +128,12 @@ fn assert_render_center(rendered_png: &Path, expected: [u8; 3], tolerance: u8) {
     assert_eq!(pixel[3], 255);
 }
 
-fn xwd_header_le(fields: [u32; 25]) -> Vec<u8> {
+fn xwd_header_be(fields: [u32; 25]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(100);
     for value in fields {
-        bytes.extend_from_slice(&value.to_le_bytes());
+        // XWDFileHeader fields are always big-endian; byte_order only selects
+        // pixel data word/bit order.
+        bytes.extend_from_slice(&value.to_be_bytes());
     }
     bytes
 }
@@ -160,12 +162,13 @@ fn indexed_xwd() -> Vec<u8> {
         1,   // window_height
         0, 0, 0,
     ];
-    let mut bytes = xwd_header_le(fields);
+    let mut bytes = xwd_header_be(fields);
     let mut push_entry = |pixel: u32, red: u16, green: u16, blue: u16| {
-        bytes.extend_from_slice(&pixel.to_le_bytes());
-        bytes.extend_from_slice(&red.to_le_bytes());
-        bytes.extend_from_slice(&green.to_le_bytes());
-        bytes.extend_from_slice(&blue.to_le_bytes());
+        // XWDColor entries are always big-endian.
+        bytes.extend_from_slice(&pixel.to_be_bytes());
+        bytes.extend_from_slice(&red.to_be_bytes());
+        bytes.extend_from_slice(&green.to_be_bytes());
+        bytes.extend_from_slice(&blue.to_be_bytes());
         bytes.push(0x07);
         bytes.push(0);
     };
@@ -180,7 +183,7 @@ fn directcolor_xwd() -> Vec<u8> {
         100, 7, 2, 24, 2, 1, 0, 0, 32, 0, 32, 32, 8, 5, // DirectColor
         0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 8, 0, 0, 2, 1, 0, 0, 0,
     ];
-    let mut bytes = xwd_header_le(fields);
+    let mut bytes = xwd_header_be(fields);
     bytes.extend_from_slice(&[0u8; 8]);
     bytes
 }
@@ -210,7 +213,7 @@ fn codec_xwd_convert_probe_frames_errors_assets_and_capabilities() {
     assert!(converted["bytes"].as_u64().unwrap() > 108);
     let xwd_bytes = std::fs::read(&xwd).unwrap();
     let field = |index: usize| -> u32 {
-        u32::from_le_bytes(xwd_bytes[index * 4..index * 4 + 4].try_into().unwrap())
+        u32::from_be_bytes(xwd_bytes[index * 4..index * 4 + 4].try_into().unwrap())
     };
     assert_eq!(field(0), 108);
     assert_eq!(field(1), 7);
