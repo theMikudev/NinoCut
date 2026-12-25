@@ -2331,6 +2331,24 @@ Progress:
   typed; cover/contain resolve to positioning area; one explicit dim + auto
   preserves positioning-area aspect; repeats >256 tiles paint first 256 + warn;
   materialized HTML cannot paint gradients/placement. Tests/docs/skills updated.
+- **CSS background origin/clip/repeat v2 (implemented, branch CI
+  51701907470):** non-inherited background-origin (default padding-box;
+  border/padding/content box positioning area) and background-clip (default
+  border-box; rounded mask for border-box, square padding/content clips),
+  longhands + shorthand (1 box keyword sets both, 2 set origin then clip, resets
+  omitted); full two-value background-repeat: horizontal vertical with
+  repeat/no-repeat/space/round plus legacy repeat-x/repeat-y/single; shorthand
+  accepts repeat pairs and origin/clip tokens in valid || ordering alongside
+  gradient/position/size/slash/color with typed invalid/unsupported
+diagnostics. space keeps image size, floor(area/image) tiles pinned to origin-
+  box edges with equal fractional gaps across N-1 gaps (single image if larger
+  than area); round uses N=round(area/image) nearest ties away from zero min 1,
+  tile size area/N, gradient rescaled to tile; min tile extent 1e-4 px treated
+  empty, counts clamp 1e9, 256-tile cap row-major + html_background_repeat_capped.
+  Default fast path and explicit default origin/clip/repeat pixel-identical;
+  inset shadow/border ordering/forced states preserved; semantic export emits
+  background-origin/clip/repeat + updated html.background_placement parity;
+  materialized warning unchanged. Tests/docs/skills/warning tables updated.
 
 ### Cross-milestone audit hardening (implemented 2026-12-24)
 

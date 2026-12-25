@@ -9,6 +9,16 @@ may contain breaking changes.
 
 ### Added
 
+- **CSS background origin/clip/repeat v2 (M40, branch CI 51701907470):**
+  HTML/CSS now supports non-inherited `background-origin`/`background-clip`
+  (border/padding/content boxes, rounded border-box clips, shorthand box
+  keywords/reset rules) and full two-value `background-repeat` with
+  `repeat`/`no-repeat`/`space`/`round` (deterministic equal-gap space layout,
+  nearest-away-from-zero round tile resizing with min-extent guard and
+  256-tile cap warning) plus legacy repeat-x/y; semantic export emits all three
+  properties with updated approximate parity, defaults stay pixel-identical,
+  docs/skills/tests updated.
+
 - **CSS background placement v1 (M40, branch CI 51685701033):** HTML/CSS now
   supports non-inherited `background-position` (keywords/lengths/%/calc,
   1/2/3/4-value edge syntax), `background-size` (auto/cover/contain/lengths),
