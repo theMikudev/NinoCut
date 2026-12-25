@@ -5,9 +5,16 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ninocut_3d::Scene3D;
-use ninocut_core::{AssetId, Time};
+use ninocut_core::{AssetId, Time, Vec2, Vec3};
+use ninocut_3d::{
+    Aabb, AlphaMode, Animation, AnimationChannel, AnimationInterpolation, AnimationOutput,
+    AnimationProperty, AnimationSampler, AssetInfo, BufferInfo, Camera, CameraProjection,
+    Diagnostic, DiagnosticSeverity, Image, ImageFormat, ImageSource, ImportContext, Light,
+    LightKind, LocalTransform, MagFilter, Material, Mat4, Mesh, MinFilter, Node, Primitive,
+    PrimitiveMode, Quat, Sampler, Scene, Scene3D, Skin, Texture, TextureRef, Trs, WrappingMode,
+};
 use ninocut_render::Frame;
+use ninocut_scene::ContentHash;
 
 use crate::{EngineError, EngineResult};
 
@@ -308,6 +315,9 @@ pub struct AssetMap {
     video_frames: BTreeMap<AssetId, Arc<Frame>>,
     models: BTreeMap<AssetId, Arc<Scene3D>>,
     model_paths: BTreeMap<AssetId, PathBuf>,
+    /// Canonical content digests for models inserted via [`AssetMap::insert_model`].
+    /// Path-loaded models keep the legacy `id@path;` key and do not need this.
+    model_content_hashes: BTreeMap<AssetId, String>,
 }
 
 impl AssetMap {
@@ -353,6 +363,13 @@ impl AssetMap {
         if let Some(model) = self.models.get(source).cloned() {
             if let Some(path) = self.model_paths.get(source).cloned() {
                 self.model_paths.insert(target.clone(), path);
+            } else {
+                self.model_paths.remove(&target);
+            }
+            if let Some(hash) = self.model_content_hashes.get(source).cloned() {
+                self.model_content_hashes.insert(target.clone(), hash);
+            } else {
+                self.model_content_hashes.remove(&target);
             }
             self.models.insert(target, model);
             return true;
@@ -1253,11 +1270,23 @@ impl AssetMap {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.images.is_empty() && self.animated_images.is_empty() && self.video_frames.is_empty()
+        self.images.is_empty()
+            && self.animated_images.is_empty()
+            && self.video_frames.is_empty()
+            && self.models.is_empty()
+            && self.model_paths.is_empty()
+            && self.model_content_hashes.is_empty()
     }
 
+    /// Remove every cached asset stored under `id` (still/animated image,
+    /// video frame, model, and model source path/content digest). Returns the
+    /// removed still image for compatibility with the previous behavior.
     pub fn remove(&mut self, id: &AssetId) -> Option<Arc<Frame>> {
         self.animated_images.remove(id);
+        self.video_frames.remove(id);
+        self.models.remove(id);
+        self.model_paths.remove(id);
+        self.model_content_hashes.remove(id);
         self.images.remove(id)
     }
 
@@ -1267,12 +1296,15 @@ impl AssetMap {
                 .map_err(|error| crate::EngineError::invalid(format!("3D import: {error}")))?,
         );
         self.model_paths.insert(id.clone(), path.to_path_buf());
+        self.model_content_hashes.remove(&id);
         self.models.insert(id, Arc::clone(&model));
         Ok(model)
     }
 
     pub fn insert_model(&mut self, id: AssetId, model: Scene3D) -> Option<Arc<Scene3D>> {
         self.model_paths.remove(&id);
+        let digest = model_content_hash_hex(&model);
+        self.model_content_hashes.insert(id.clone(), digest);
         self.models.insert(id, Arc::new(model))
     }
 
@@ -1288,8 +1320,14 @@ impl AssetMap {
 
 
     /// Deterministic content fingerprint over all resolved images, animated
-    /// image timing and frames, video frames, and model paths. Used as part of
-    /// the render-cache key so swapped or re-decoded assets invalidate frames.
+    /// image timing and frames, video frames, model paths, and inserted model
+    /// content. Used as part of the render-cache key so swapped or re-decoded
+    /// assets invalidate frames.
+    ///
+    /// Path-loaded models keep the legacy `{id}@{path};` entry unchanged.
+    /// Models inserted directly via [`AssetMap::insert_model`] have no source
+    /// path and contribute `model:{id}:{digest};`, where `digest` is a
+    /// stable BLAKE3 fingerprint of the canonical binary `Scene3D` data.
     #[must_use]
     pub fn content_hash_hex(&self) -> String {
         use std::fmt::Write;
@@ -1331,14 +1369,573 @@ impl AssetMap {
         for (id, path) in &self.model_paths {
             let _ = write!(output, "{}@{};", id.as_str(), path.display());
         }
+        for (id, model) in &self.models {
+            if self.model_paths.contains_key(id) {
+                continue;
+            }
+            if let Some(digest) = self.model_content_hashes.get(id) {
+                let _ = write!(output, "model:{}:{digest};", id.as_str());
+            } else {
+                let digest = model_content_hash_hex(model);
+                let _ = write!(output, "model:{}:{digest};", id.as_str());
+            }
+        }
         output
     }
+}
+
+#[derive(Default)]
+struct CanonicalModelWriter {
+    bytes: Vec<u8>,
+}
+
+impl CanonicalModelWriter {
+    fn tag(&mut self, value: u8) {
+        self.bytes.push(value);
+    }
+
+    fn boolean(&mut self, value: bool) {
+        self.tag(u8::from(value));
+    }
+
+    fn u16(&mut self, value: u16) {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn u32(&mut self, value: u32) {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn u64(&mut self, value: u64) {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn usize(&mut self, value: usize) {
+        self.u64(u64::try_from(value).unwrap_or(u64::MAX));
+    }
+
+    fn f32(&mut self, value: f32) {
+        self.u32(value.to_bits());
+    }
+
+    fn f64(&mut self, value: f64) {
+        self.u64(value.to_bits());
+    }
+
+    fn raw(&mut self, bytes: &[u8]) {
+        self.bytes.extend_from_slice(bytes);
+    }
+
+    fn str(&mut self, value: &str) {
+        self.usize(value.len());
+        self.raw(value.as_bytes());
+    }
+
+    fn opt_str(&mut self, value: Option<&str>) {
+        match value {
+            Some(value) => {
+                self.tag(1);
+                self.str(value);
+            }
+            None => self.tag(0),
+        }
+    }
+
+    fn opt_usize(&mut self, value: Option<usize>) {
+        match value {
+            Some(value) => {
+                self.tag(1);
+                self.usize(value);
+            }
+            None => self.tag(0),
+        }
+    }
+
+    fn opt_f32(&mut self, value: Option<f32>) {
+        match value {
+            Some(value) => {
+                self.tag(1);
+                self.f32(value);
+            }
+            None => self.tag(0),
+        }
+    }
+
+    fn opt<T>(&mut self, value: Option<&T>, mut encode: impl FnMut(&mut Self, &T)) {
+        match value {
+            Some(value) => {
+                self.tag(1);
+                encode(self, value);
+            }
+            None => self.tag(0),
+        }
+    }
+
+    fn slice<T>(&mut self, values: &[T], mut encode: impl FnMut(&mut Self, &T)) {
+        self.usize(values.len());
+        for value in values {
+            encode(self, value);
+        }
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.usize(bytes.len());
+        self.raw(bytes);
+    }
+}
+
+fn encode_vec2(writer: &mut CanonicalModelWriter, value: &Vec2) {
+    writer.f32(value.x);
+    writer.f32(value.y);
+}
+
+fn encode_vec3(writer: &mut CanonicalModelWriter, value: &Vec3) {
+    writer.f32(value.x);
+    writer.f32(value.y);
+    writer.f32(value.z);
+}
+
+fn encode_quat(writer: &mut CanonicalModelWriter, value: &Quat) {
+    writer.f32(value.x);
+    writer.f32(value.y);
+    writer.f32(value.z);
+    writer.f32(value.w);
+}
+
+fn encode_matrix(writer: &mut CanonicalModelWriter, value: &Mat4) {
+    for column in &value.cols {
+        for component in column {
+            writer.f32(*component);
+        }
+    }
+}
+
+fn encode_local_transform(writer: &mut CanonicalModelWriter, value: &LocalTransform) {
+    match value {
+        LocalTransform::Matrix { cols } => {
+            writer.tag(0);
+            for column in cols {
+                for component in column {
+                    writer.f32(*component);
+                }
+            }
+        }
+        LocalTransform::Trs(Trs {
+            translation,
+            rotation,
+            scale,
+        }) => {
+            writer.tag(1);
+            encode_vec3(writer, translation);
+            encode_quat(writer, rotation);
+            encode_vec3(writer, scale);
+        }
+    }
+}
+
+fn encode_aabb(writer: &mut CanonicalModelWriter, value: &Aabb) {
+    encode_vec3(writer, &value.min);
+    encode_vec3(writer, &value.max);
+}
+
+fn encode_import_context(writer: &mut CanonicalModelWriter, value: &ImportContext) {
+    writer.opt_usize(value.node);
+    writer.opt_usize(value.scene);
+    writer.opt_usize(value.mesh);
+    writer.opt_usize(value.primitive);
+    writer.opt_usize(value.accessor);
+    writer.opt_usize(value.buffer);
+    writer.opt_usize(value.buffer_view);
+    writer.opt_usize(value.image);
+    writer.opt_usize(value.texture);
+    writer.opt_usize(value.material);
+    writer.opt_usize(value.camera);
+    writer.opt_usize(value.skin);
+    writer.opt_usize(value.animation);
+    writer.opt_usize(value.channel);
+    writer.opt_usize(value.sampler);
+}
+
+fn encode_primitive_mode(writer: &mut CanonicalModelWriter, value: PrimitiveMode) {
+    let tag = match value {
+        PrimitiveMode::Points => 0,
+        PrimitiveMode::Lines => 1,
+        PrimitiveMode::LineLoop => 2,
+        PrimitiveMode::LineStrip => 3,
+        PrimitiveMode::Triangles => 4,
+        PrimitiveMode::TriangleStrip => 5,
+        PrimitiveMode::TriangleFan => 6,
+    };
+    writer.tag(tag);
+}
+
+fn encode_alpha_mode(writer: &mut CanonicalModelWriter, value: AlphaMode) {
+    let tag = match value {
+        AlphaMode::Opaque => 0,
+        AlphaMode::Mask => 1,
+        AlphaMode::Blend => 2,
+    };
+    writer.tag(tag);
+}
+
+fn encode_image_format(writer: &mut CanonicalModelWriter, value: ImageFormat) {
+    let tag = match value {
+        ImageFormat::Png => 0,
+        ImageFormat::Jpeg => 1,
+        ImageFormat::WebP => 2,
+        ImageFormat::Ktx2 => 3,
+        ImageFormat::Unknown => 4,
+    };
+    writer.tag(tag);
+}
+
+fn encode_image_source(writer: &mut CanonicalModelWriter, value: &ImageSource) {
+    match value {
+        ImageSource::BufferView { buffer_view } => {
+            writer.tag(0);
+            writer.usize(*buffer_view);
+        }
+        ImageSource::Uri(uri) => {
+            writer.tag(1);
+            writer.str(uri);
+        }
+    }
+}
+
+fn encode_mag_filter(writer: &mut CanonicalModelWriter, value: MagFilter) {
+    let tag = match value {
+        MagFilter::Nearest => 0,
+        MagFilter::Linear => 1,
+    };
+    writer.tag(tag);
+}
+
+fn encode_min_filter(writer: &mut CanonicalModelWriter, value: MinFilter) {
+    let tag = match value {
+        MinFilter::Nearest => 0,
+        MinFilter::Linear => 1,
+        MinFilter::NearestMipmapNearest => 2,
+        MinFilter::LinearMipmapNearest => 3,
+        MinFilter::NearestMipmapLinear => 4,
+        MinFilter::LinearMipmapLinear => 5,
+    };
+    writer.tag(tag);
+}
+
+fn encode_wrapping_mode(writer: &mut CanonicalModelWriter, value: WrappingMode) {
+    let tag = match value {
+        WrappingMode::ClampToEdge => 0,
+        WrappingMode::MirroredRepeat => 1,
+        WrappingMode::Repeat => 2,
+    };
+    writer.tag(tag);
+}
+
+fn encode_camera_projection(writer: &mut CanonicalModelWriter, value: &CameraProjection) {
+    match value {
+        CameraProjection::Perspective {
+            aspect_ratio,
+            yfov,
+            zfar,
+            znear,
+        } => {
+            writer.tag(0);
+            writer.opt_f32(*aspect_ratio);
+            writer.f32(*yfov);
+            writer.opt_f32(*zfar);
+            writer.f32(*znear);
+        }
+        CameraProjection::Orthographic {
+            xmag,
+            ymag,
+            zfar,
+            znear,
+        } => {
+            writer.tag(1);
+            writer.f32(*xmag);
+            writer.f32(*ymag);
+            writer.f32(*zfar);
+            writer.f32(*znear);
+        }
+    }
+}
+
+fn encode_light_kind(writer: &mut CanonicalModelWriter, value: &LightKind) {
+    match value {
+        LightKind::Directional => writer.tag(0),
+        LightKind::Point => writer.tag(1),
+        LightKind::Spot {
+            inner_cone_angle,
+            outer_cone_angle,
+        } => {
+            writer.tag(2);
+            writer.f32(*inner_cone_angle);
+            writer.f32(*outer_cone_angle);
+        }
+    }
+}
+
+fn encode_animation_property(writer: &mut CanonicalModelWriter, value: AnimationProperty) {
+    let tag = match value {
+        AnimationProperty::Translation => 0,
+        AnimationProperty::Rotation => 1,
+        AnimationProperty::Scale => 2,
+        AnimationProperty::Weights => 3,
+    };
+    writer.tag(tag);
+}
+
+fn encode_animation_interpolation(
+    writer: &mut CanonicalModelWriter,
+    value: AnimationInterpolation,
+) {
+    let tag = match value {
+        AnimationInterpolation::Linear => 0,
+        AnimationInterpolation::Step => 1,
+        AnimationInterpolation::CubicSpline => 2,
+    };
+    writer.tag(tag);
+}
+
+fn encode_animation_output(writer: &mut CanonicalModelWriter, value: &AnimationOutput) {
+    match value {
+        AnimationOutput::Translations { values } => {
+            writer.tag(0);
+            writer.slice(values, |writer, value| encode_vec3(writer, value));
+        }
+        AnimationOutput::Rotations { values } => {
+            writer.tag(1);
+            writer.slice(values, |writer, value| encode_quat(writer, value));
+        }
+        AnimationOutput::Scales { values } => {
+            writer.tag(2);
+            writer.slice(values, |writer, value| encode_vec3(writer, value));
+        }
+        AnimationOutput::Weights {
+            values,
+            values_per_keyframe,
+        } => {
+            writer.tag(3);
+            writer.slice(values, |writer, value| writer.f32(*value));
+            writer.usize(*values_per_keyframe);
+        }
+    }
+}
+
+fn encode_primitive(writer: &mut CanonicalModelWriter, value: &Primitive) {
+    writer.slice(&value.positions, |writer, value| {
+        encode_vec3(writer, value);
+    });
+    writer.slice(&value.normals, |writer, value| {
+        encode_vec3(writer, value);
+    });
+    writer.slice(&value.tex_coords, |writer, tex_coords| {
+        writer.slice(tex_coords, |writer, value| encode_vec2(writer, value));
+    });
+    writer.opt(value.joints_0.as_ref(), |writer, joints| {
+        writer.slice(joints, |writer, joint| {
+            for value in joint {
+                writer.u16(*value);
+            }
+        });
+    });
+    writer.opt(value.weights_0.as_ref(), |writer, weights| {
+        writer.slice(weights, |writer, weight| {
+            for value in weight {
+                writer.f32(*value);
+            }
+        });
+    });
+    writer.slice(&value.indices, |writer, value| writer.u32(*value));
+    writer.boolean(value.indexed);
+    encode_primitive_mode(writer, value.mode);
+    writer.opt_usize(value.material);
+    encode_aabb(writer, &value.bounds);
+    writer.usize(value.morph_target_count);
+}
+
+fn encode_scene(writer: &mut CanonicalModelWriter, value: &Scene) {
+    writer.opt_str(value.name.as_deref());
+    writer.slice(&value.nodes, |writer, value| writer.usize(*value));
+}
+
+fn encode_node(writer: &mut CanonicalModelWriter, value: &Node) {
+    writer.opt_str(value.name.as_deref());
+    writer.opt_usize(value.parent);
+    writer.slice(&value.children, |writer, value| writer.usize(*value));
+    encode_local_transform(writer, &value.local_transform);
+    writer.opt_usize(value.mesh);
+    writer.opt_usize(value.skin);
+    writer.opt_usize(value.camera);
+    writer.opt_usize(value.light);
+    writer.opt(value.weights.as_ref(), |writer, weights| {
+        writer.slice(weights, |writer, value| writer.f32(*value));
+    });
+}
+
+fn encode_mesh(writer: &mut CanonicalModelWriter, value: &Mesh) {
+    writer.opt_str(value.name.as_deref());
+    writer.slice(&value.primitives, encode_primitive);
+    writer.opt(value.weights.as_ref(), |writer, weights| {
+        writer.slice(weights, |writer, value| writer.f32(*value));
+    });
+}
+
+fn encode_texture_ref(writer: &mut CanonicalModelWriter, value: &TextureRef) {
+    writer.usize(value.texture);
+    writer.u32(value.tex_coord);
+    writer.opt_f32(value.scale);
+    writer.opt_f32(value.strength);
+}
+
+fn encode_material(writer: &mut CanonicalModelWriter, value: &Material) {
+    writer.opt_str(value.name.as_deref());
+    for component in value.base_color_factor {
+        writer.f32(component);
+    }
+    writer.f32(value.metallic_factor);
+    writer.f32(value.roughness_factor);
+    encode_vec3(writer, &value.emissive_factor);
+    encode_alpha_mode(writer, value.alpha_mode);
+    writer.opt_f32(value.alpha_cutoff);
+    writer.boolean(value.double_sided);
+    writer.opt(value.base_color_texture.as_ref(), encode_texture_ref);
+    writer.opt(
+        value.metallic_roughness_texture.as_ref(),
+        encode_texture_ref,
+    );
+    writer.opt(value.normal_texture.as_ref(), encode_texture_ref);
+    writer.opt(value.occlusion_texture.as_ref(), encode_texture_ref);
+    writer.opt(value.emissive_texture.as_ref(), encode_texture_ref);
+}
+
+fn encode_image(writer: &mut CanonicalModelWriter, value: &Image) {
+    writer.opt_str(value.name.as_deref());
+    writer.opt_str(value.mime_type.as_deref());
+    encode_image_format(writer, value.format);
+    writer.opt(value.bytes.as_ref(), |writer, bytes| {
+        writer.bytes(bytes);
+    });
+    encode_image_source(writer, &value.source);
+}
+
+fn encode_texture(writer: &mut CanonicalModelWriter, value: &Texture) {
+    writer.opt_str(value.name.as_deref());
+    writer.opt_usize(value.sampler);
+    writer.opt_usize(value.source);
+}
+
+fn encode_sampler(writer: &mut CanonicalModelWriter, value: &Sampler) {
+    writer.opt_str(value.name.as_deref());
+    writer.opt(value.mag_filter.as_ref(), |writer, value| {
+        encode_mag_filter(writer, *value);
+    });
+    writer.opt(value.min_filter.as_ref(), |writer, value| {
+        encode_min_filter(writer, *value);
+    });
+    encode_wrapping_mode(writer, value.wrap_s);
+    encode_wrapping_mode(writer, value.wrap_t);
+}
+
+fn encode_camera(writer: &mut CanonicalModelWriter, value: &Camera) {
+    writer.opt_str(value.name.as_deref());
+    encode_camera_projection(writer, &value.projection);
+}
+
+fn encode_light(writer: &mut CanonicalModelWriter, value: &Light) {
+    writer.opt_str(value.name.as_deref());
+    encode_vec3(writer, &value.color);
+    writer.f32(value.intensity);
+    writer.opt_f32(value.range);
+    encode_light_kind(writer, &value.kind);
+}
+
+fn encode_skin(writer: &mut CanonicalModelWriter, value: &Skin) {
+    writer.opt_str(value.name.as_deref());
+    writer.slice(&value.joints, |writer, value| writer.usize(*value));
+    writer.slice(&value.inverse_bind_matrices, encode_matrix);
+    writer.opt_usize(value.skeleton);
+}
+
+fn encode_animation_channel(writer: &mut CanonicalModelWriter, value: &AnimationChannel) {
+    writer.usize(value.node);
+    encode_animation_property(writer, value.property);
+    writer.usize(value.sampler);
+}
+
+fn encode_animation_sampler(writer: &mut CanonicalModelWriter, value: &AnimationSampler) {
+    writer.slice(&value.input, |writer, value| writer.f64(*value));
+    encode_animation_output(writer, &value.output);
+    encode_animation_interpolation(writer, value.interpolation);
+}
+
+fn encode_animation(writer: &mut CanonicalModelWriter, value: &Animation) {
+    writer.opt_str(value.name.as_deref());
+    writer.slice(&value.channels, encode_animation_channel);
+    writer.slice(&value.samplers, encode_animation_sampler);
+}
+
+fn encode_buffer_info(writer: &mut CanonicalModelWriter, value: &BufferInfo) {
+    writer.opt_str(value.name.as_deref());
+    writer.usize(value.byte_length);
+    writer.opt_str(value.uri.as_deref());
+}
+
+fn encode_diagnostic_severity(writer: &mut CanonicalModelWriter, value: DiagnosticSeverity) {
+    let tag = match value {
+        DiagnosticSeverity::Info => 0,
+        DiagnosticSeverity::Warning => 1,
+        DiagnosticSeverity::Error => 2,
+    };
+    writer.tag(tag);
+}
+
+fn encode_diagnostic(writer: &mut CanonicalModelWriter, value: &Diagnostic) {
+    encode_diagnostic_severity(writer, value.severity);
+    writer.str(&value.code);
+    writer.str(&value.message);
+    writer.opt(value.context.as_ref(), encode_import_context);
+}
+
+fn encode_scene3d(writer: &mut CanonicalModelWriter, value: &Scene3D) {
+    encode_asset_info(writer, &value.asset);
+    writer.slice(&value.scenes, encode_scene);
+    writer.opt_usize(value.default_scene);
+    writer.slice(&value.nodes, encode_node);
+    writer.slice(&value.meshes, encode_mesh);
+    writer.slice(&value.materials, encode_material);
+    writer.slice(&value.images, encode_image);
+    writer.slice(&value.textures, encode_texture);
+    writer.slice(&value.samplers, encode_sampler);
+    writer.slice(&value.cameras, encode_camera);
+    writer.slice(&value.lights, encode_light);
+    writer.slice(&value.skins, encode_skin);
+    writer.slice(&value.animations, encode_animation);
+    writer.slice(&value.buffers, encode_buffer_info);
+    writer.slice(&value.extensions_used, |writer, value| writer.str(value));
+    writer.slice(&value.extensions_required, |writer, value| {
+        writer.str(value);
+    });
+    writer.slice(&value.diagnostics, encode_diagnostic);
+}
+
+fn encode_asset_info(writer: &mut CanonicalModelWriter, value: &AssetInfo) {
+    writer.str(&value.version);
+    writer.opt_str(value.generator.as_deref());
+    writer.opt_str(value.copyright.as_deref());
+}
+
+fn model_content_hash_hex(model: &Scene3D) -> String {
+    let mut writer = CanonicalModelWriter::default();
+    encode_scene3d(&mut writer, model);
+    ContentHash::of(&writer.bytes).to_hex()
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
+    use ninocut_3d::{Material, Scene3D};
     use ninocut_core::{AssetId, Color, Time};
     use ninocut_render::Frame;
 
@@ -1825,5 +2422,171 @@ mod tests {
         assert!(assets.remove(&id).is_some());
         assert!(assets.animated_image(&id).is_none());
         assert!(assets.image(&id).is_none());
+    }
+
+    #[test]
+    fn remove_clears_every_asset_cache_including_video_and_models() {
+        let root = temp_root("remove-caches");
+        let gltf_path = root.join("minimal.gltf");
+        std::fs::write(&gltf_path, br#"{"asset":{"version":"2.0"}}"#).unwrap();
+
+        let mut assets = AssetMap::new();
+        let empty_hash = assets.content_hash_hex();
+        let id = AssetId::new("shared").unwrap();
+        assets.insert_image(id.clone(), Frame::filled(1, 1, Color::BLACK).unwrap());
+        let animation_frame = Arc::new(Frame::filled(1, 1, Color::BLACK).unwrap());
+        assets
+            .insert_animated_image(
+                id.clone(),
+                AnimatedImage {
+                    frames: vec![animation_frame],
+                    delays_ms: vec![10],
+                    loop_count: 0,
+                },
+            )
+            .unwrap();
+        assets.insert_video_frame(id.clone(), Frame::filled(1, 1, Color::BLACK).unwrap());
+        assets.load_model(id.clone(), &gltf_path).unwrap();
+
+        assert!(assets.image(&id).is_some());
+        assert!(assets.animated_image(&id).is_some());
+        assert!(assets.video_frame(&id).is_some());
+        assert!(assets.model(&id).is_some());
+        assert!(assets.model_paths.contains_key(&id));
+        assert!(!assets.is_empty());
+
+        assert!(assets.remove(&id).is_some());
+        assert!(assets.image(&id).is_none());
+        assert!(assets.animated_image(&id).is_none());
+        assert!(assets.video_frame(&id).is_none());
+        assert!(assets.model(&id).is_none());
+        assert!(assets.model_paths.is_empty());
+        assert!(assets.model_content_hashes.is_empty());
+        assert!(assets.video_frames().count() == 0);
+        assert!(assets.models().count() == 0);
+        assert!(assets.is_empty());
+        assert_eq!(assets.content_hash_hex(), empty_hash);
+
+        let model_id = AssetId::new("inserted").unwrap();
+        assets.insert_model(model_id.clone(), Scene3D::default());
+        assert!(assets.model_content_hashes.contains_key(&model_id));
+        assert!(assets.remove(&model_id).is_none());
+        assert!(assets.model(&model_id).is_none());
+        assert!(assets.model_content_hashes.is_empty());
+        assert!(assets.is_empty());
+        assert_eq!(assets.content_hash_hex(), empty_hash);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn inserted_model_content_changes_hash_and_invalidates_cache_key() {
+        let mut assets = AssetMap::new();
+        let empty_hash = assets.content_hash_hex();
+        let id = AssetId::new("mesh").unwrap();
+
+        let mut first = Scene3D::default();
+        first.asset.generator = Some("generator-a".to_string());
+        let mut second = first.clone();
+        second.asset.generator = Some("generator-b".to_string());
+
+        assert!(assets.insert_model(id.clone(), first.clone()).is_none());
+        assert!(!assets.is_empty());
+        let first_hash = assets.content_hash_hex();
+        assert_ne!(first_hash, empty_hash);
+        assert!(first_hash.starts_with("model:mesh:"));
+        assert!(first_hash.ends_with(';'));
+        assert_eq!(
+            assets.content_hash_hex(),
+            first_hash,
+            "same content must hash deterministically"
+        );
+
+        let replaced = assets.insert_model(id.clone(), first.clone()).unwrap();
+        assert_eq!(replaced.asset.generator.as_deref(), Some("generator-a"));
+        assert_eq!(assets.content_hash_hex(), first_hash);
+
+        let previous = assets.insert_model(id.clone(), second).unwrap();
+        assert_eq!(previous.asset.generator.as_deref(), Some("generator-a"));
+        let second_hash = assets.content_hash_hex();
+        assert_ne!(second_hash, first_hash);
+
+        let cube = ninocut_3d::cube(ninocut_core::Vec3::new(1.0, 1.0, 1.0)).unwrap();
+        let scaled_cube = ninocut_3d::cube(ninocut_core::Vec3::new(2.0, 1.0, 1.0)).unwrap();
+        assets.insert_model(id.clone(), cube);
+        let cube_hash = assets.content_hash_hex();
+        assets.insert_model(id.clone(), scaled_cube);
+        let scaled_hash = assets.content_hash_hex();
+        assert_ne!(cube_hash, scaled_hash);
+        assert_ne!(cube_hash, second_hash);
+        assert_ne!(scaled_hash, second_hash);
+
+        let mut nan_scene = Scene3D::default();
+        nan_scene.materials.push(Material {
+            emissive_factor: ninocut_core::Vec3::new(f32::NAN, 0.0, 0.0),
+            ..Material::default()
+        });
+        let mut inf_scene = nan_scene.clone();
+        inf_scene.materials[0].emissive_factor.x = f32::INFINITY;
+        assets.insert_model(id.clone(), nan_scene);
+        let nan_hash = assets.content_hash_hex();
+        assets.insert_model(id.clone(), inf_scene);
+        let inf_hash = assets.content_hash_hex();
+        assert_ne!(
+            nan_hash, inf_hash,
+            "non-finite float bits must remain distinguishable"
+        );
+
+        assert!(assets.remove(&id).is_none());
+        assert!(assets.model(&id).is_none());
+        assert!(assets.model_content_hashes.is_empty());
+        assert!(assets.is_empty());
+        assert_eq!(assets.content_hash_hex(), empty_hash);
+    }
+
+    #[test]
+    fn path_loaded_model_hash_stays_compatible_and_alias_copies_content_digest() {
+        let root = temp_root("model-path-hash");
+        let gltf_path = root.join("minimal.gltf");
+        std::fs::write(&gltf_path, br#"{"asset":{"version":"2.0"}}"#).unwrap();
+
+        let mut assets = AssetMap::new();
+        let id = AssetId::new("pathmodel").unwrap();
+        assets.load_model(id.clone(), &gltf_path).unwrap();
+        let path_hash = assets.content_hash_hex();
+        assert_eq!(path_hash, format!("{}@{};", id.as_str(), gltf_path.display()));
+        assert!(!assets.is_empty());
+        assert!(assets.model_content_hashes.is_empty());
+
+        assert!(assets.remove(&id).is_none());
+        assert!(assets.model_paths.is_empty());
+        assert!(assets.models().count() == 0);
+        assert!(assets.is_empty());
+        assert_eq!(
+            assets.content_hash_hex(),
+            AssetMap::new().content_hash_hex()
+        );
+
+        assets.load_model(id.clone(), &gltf_path).unwrap();
+        assets.insert_model(id.clone(), Scene3D::default());
+        assert!(assets.model_paths.is_empty());
+        assert_eq!(assets.model_content_hashes.len(), 1);
+        let inserted_hash = assets.content_hash_hex();
+        assert_ne!(inserted_hash, path_hash);
+        assert!(inserted_hash.starts_with("model:pathmodel:"));
+        assert!(!inserted_hash.contains(&format!("@{}", gltf_path.display())));
+
+        let source = AssetId::new("source-model").unwrap();
+        let target = AssetId::new("aliased-model").unwrap();
+        assets.insert_model(source.clone(), Scene3D::default());
+        assert!(assets.alias_asset(&source, target.clone()));
+        assert!(assets.model(&target).is_some());
+        let aliased_hash = assets.content_hash_hex();
+        assert!(aliased_hash.contains("model:source-model:"));
+        assert!(aliased_hash.contains("model:aliased-model:"));
+        let source_digest = assets.model_content_hashes.get(&source).cloned();
+        assert_eq!(assets.model_content_hashes.get(&target).cloned(), source_digest);
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }
