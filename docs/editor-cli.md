@@ -876,30 +876,35 @@ pivot:
   position follow `(positioning_area - image_size) * percent + px` and edge
   offsets resolve percentages against the positioning area. Tile placement is
   exact and deterministic per axis: `repeat` tiles from the image position
-  across the clip box; `space` keeps the image size, fits
+  across the clip box and wraps the tile phase near the clip box for large
+  finite background positions; `space` keeps the image size, fits
   `floor(area/image)` tiles, pins the first and last tile to the origin-box
   edges and spreads the leftover space evenly across the N-1 gaps (gaps stay
-  fractional, so a gap may straddle a pixel boundary); `round` rescales the
-  tile to `area / N` with `N = round(area/image)` (nearest integer, ties away
-  from zero, minimum one tile). A tile larger than the area yields one `space`
-  image or one full-area `round` tile. `space`/`round` fit the tile grid to the
-  background-origin box only; when the clip box is larger than the origin box,
-  tiles are not extrapolated past the origin box. Tiles are clipped to the
-  `background-clip` box; `border-box` clipping follows `border-radius`
-  (uniform circular radius from the top-left radius), `padding-box` and
-  `content-box` clip square. At most 256 tiles per element are painted in
-  deterministic row-major order with `html_background_repeat_capped` when a
-  configuration needs more; `round`/`space` counts are additionally clamped so
-  a sub-pixel tile cannot explode the tile grid. Default placement on
-  zero-padding/border boxes keeps the existing full-area gradient fast path
-  pixel-identical, and an explicit `background-origin:padding-box`,
-  `background-clip:border-box`, `background-repeat:repeat` is byte-identical to
-  the defaults. Placement applies to appended rendering, forced states, and
-  semantic export (which emits position/size/repeat, the computed
-  origin/clip keywords, and approximate `html.background_placement` parity;
-  materialized nodes still drop gradients with
-  `html_materialized_background_image_unsupported`). See the `html-scenes`
-  skill.
+  fractional, so a gap may straddle a pixel boundary) when at least two tiles
+  fit; with fewer than two tiles fitting (including an image larger than the
+  origin box), `space` paints a single image at its computed
+  `background-position`. `round` rescales the tile to `area / N` with
+  `N = round(area/image)` (nearest integer, ties away from zero, minimum one
+  tile), so a ratio rounding to one yields one full-area tile. Both `space`
+  and `round` compute their tile grid from the origin box and extend that
+  pattern (same size or rescaling and phase) across a larger clip box.
+  Background color and gradient tiles are clipped to the `background-clip`
+  box; `border-box` clipping follows `border-radius` (uniform circular radius
+  from the top-left radius), `padding-box` and `content-box` clip square. At
+  most 256 tiles per element are painted in deterministic row-major order with
+  `html_background_repeat_capped` when a configuration needs more;
+  `round`/`space` counts are additionally clamped so a sub-pixel tile cannot
+  explode the tile grid. Default placement on zero-padding/border boxes keeps
+  the existing full-area gradient fast path pixel-identical, and an explicit
+  `background-origin:padding-box`, `background-clip:border-box`,
+  `background-repeat:repeat` is byte-identical to the defaults. Placement and
+  background color clipping apply to appended rendering, forced states, and
+  semantic export (which emits position/size/repeat and the computed
+  origin/clip keywords, emits `background-clip` for non-default clips on
+  color-only elements, and reports approximate `html.background_placement`
+  parity; materialized nodes clip the background color to the computed box and
+  still drop gradients with `html_materialized_background_image_unsupported`).
+  See the `html-scenes` skill.
   CSS `calc()` v1 is supported with case-insensitive `calc()`, nested
   `calc()`/parentheses, unary `+`/`-`, binary `+`, `-`, `*`, `/`
   (standard precedence; binary `+`/`-` require whitespace around them),
