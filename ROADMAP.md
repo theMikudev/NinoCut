@@ -1512,7 +1512,16 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   `audio_bits_per_sample`, `codec convert --codec flac` `.m4a`/`.mp4`,
   `codec flac` WAV<->`.flac`/`.m4a`/`.mp4`, timeline/asset `.m4a` audio,
   bounded tests; audio-only mux, external fLaC track decode, no edit lists/
-  cover-art semantics), ALAC in M4A, AC-3/E-AC-3,
+  cover-art semantics), **ALAC in MP4/M4A implemented** (branch CI
+  51795046298; pure-Rust deterministic bounded ALAC decoder/encoder for
+  mono/stereo 16/24-bit 8-192 kHz with canonical 24-byte/36-byte
+  ALACSpecificConfig validation, SCE/CPE elements, orders 0..=31 predictors,
+  Rice/escape residuals, zero runs, stereo decorrelation, 16/24-bit extra
+  bits and END tag; deterministic ISO BMFF audio-only `.m4a`/`.mp4` mux/demux
+  with `alac` sample entry + magic cookie, one frame per sample, sample
+  tables, encrypted/unsupported markers rejected; probe `audio_codec: alac`,
+  `codec convert --codec alac`, `codec alac` WAV<->M4A/MP4, timeline/asset
+  audio; bounds 256 MiB coded/PCM and 32M samples), AC-3/E-AC-3,
   DTS, WavPack, Speex, Opus/FLAC in additional
   containers, Vorbis >2-channel encode, HE-AAC v2/PS.
 - **Newly identified missing image codecs (codec search 2026-12-20):** **QOI
@@ -1732,8 +1741,9 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
    (branch CI 50625386499), **DDS implemented** (branch CI 50630590818),
    JPEG 16-bit; **KTX2 implemented** (branch CI 50642913274);
    **Ogg FLAC container implemented** (branch CI 50561199493); **FLAC-in-MP4/
-   M4A implemented** (branch CI 50586598327); remaining
-   ALAC/AC-3 containers (codec crates with license checks and CI-generated
+   M4A implemented** (branch CI 50586598327); **ALAC-in-MP4/M4A
+   implemented** (branch CI 51795046298); remaining
+   AC-3 containers (codec crates with license checks and CI-generated
    lockfiles).
 3. **MPEG-TS implemented** (branch CI 50487473299; H.264/HEVC + AAC-LC/
    HE-AAC ADTS 188-byte TS mux/demux, probe label `mpegts`, CLI/`.ts` assets;

@@ -9,6 +9,17 @@ may contain breaking changes.
 
 ### Added
 
+- **ALAC and ALAC-in-MP4/M4A codec (M35, branch CI 51795046298):**
+  pure-Rust deterministic bounded ALAC decoder/encoder (mono/stereo 16/24-bit
+  8-192 kHz, canonical ALACSpecificConfig/magic-cookie validation, SCE/CPE
+  elements, adaptive LPC predictors, Rice/escape residual coding, zero runs,
+  stereo decorrelation, END tag) and ISO-BMFF audio-only `.m4a`/`.mp4`
+  mux/demux with `alac` sample entry + magic cookie, deterministic frame
+  choice, probe `audio_codec: alac`, `codec convert --codec alac`, `codec alac`
+  WAV<->M4A/MP4, audio analyze/master/effect, timeline and asset import,
+  bounded 256 MiB/32M samples, typed malformed/unsupported errors and
+  encrypted/unsupported sample-entry rejection. Docs/skills/tests updated.
+
 - **CSS letter-spacing v1 (M40, branch CI 51793519261):** inherited
   `letter-spacing` (`normal`/0px initial, signed px/em/rem and absolute calc,
   typed diagnostics/fallback) now affects glyph advances, wrapping,
