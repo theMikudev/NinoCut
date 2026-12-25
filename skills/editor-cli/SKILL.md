@@ -2529,7 +2529,7 @@ ninocut inspect --frame 30 --evidence .\evidence --backend cpu --session-id <ID>
   `image_color_type`, DDS `video_bits_per_pixel`/`video_pixel_format`/
   `image_compression`, KTX2 `image_vk_format`/`image_type_size`/
   `image_mip_levels`/`video_pixel_format`/`image_compression`
-  (raw/bc1..bc5/bc6h/bc7), QOI/Netpbm/PSD/XBM/XPM/PCX/DPX/Cineon/XWD/Sun Raster/SGI RGB
+  (raw/bc1/bc3/bc4/bc5/bc6h/bc7), QOI/Netpbm/PSD/XBM/XPM/PCX/DPX/Cineon/XWD/Sun Raster/SGI RGB
   `image_channels` plus QOI `image_colorspace`, Netpbm/PSD `image_color_type`
   (XBM bits 1 + `blackandwhite_alpha`, XPM bits 8 + `rgba`, PCX bits 1/2/4/8 +
   indexed/rgb/rgba + `image_compression` raw/rle, Sun Raster bits 1/8 +

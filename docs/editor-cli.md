@@ -3418,7 +3418,7 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   `image_type_size`, `image_mip_levels` (`max(1, levelCount)`),
   `video_bits_per_pixel`, `video_pixel_format` (for example
   `R8G8B8A8_UNORM`, `BC1_RGB_UNORM`, `BC6H_UFLOAT`, or `BC7_SRGB`), and
-  `image_compression` (`raw`, `bc1`..`bc5`, `bc6h`, or `bc7`) (or
+  `image_compression` (`raw`, `bc1`, `bc3`, `bc4`, `bc5`, `bc6h`, or `bc7`) (or
   format/container label `ktx2`); QOI, Netpbm,
   PSD, PCX, Sun Raster, SGI RGB, XWD, DPX, and Cineon add `image_channels` (QOI 3|4; Netpbm source component count;
   PSD header channel count; PCX 1 indexed/3 rgb/4 rgba; Sun Raster 1 for 1/8-bit, 3 for 24-bit, 4 for 32-bit; SGI RGB 1/2/3/4; XWD 3 rgb/1 indexed-grayscale; DPX 1 Luma/3 RGB/4 RGBA-ABGR; Cineon 3 RGB), QOI adds `image_colorspace` (`srgb`|`linear`;

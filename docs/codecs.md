@@ -1300,8 +1300,8 @@ optional AAC-LC/HE-AAC v1 audio metadata.
   dimensions, codec `ktx2`, additive `image_vk_format`, `image_type_size`,
   `image_mip_levels` (`max(1, levelCount)`), `video_bits_per_pixel`,
   `video_pixel_format` (for example `R8G8B8A8_UNORM`, `BC1_RGB_UNORM`,
-  `BC6H_UFLOAT`, or `BC7_SRGB`), and `image_compression` (`raw`, `bc1`..`bc5`,
-  `bc6h`, or `bc7`).
+  `BC6H_UFLOAT`, or `BC7_SRGB`), and `image_compression` (`raw`, `bc1`, `bc3`,
+  `bc4`, `bc5`, `bc6h`, or `bc7`).
 
 - **AV1 WebM** (`encode_av1_webm`, `encode_av1_opus_webm`,
   `decode_native_webm`, reusing the existing `rav1e`/`rav1d` AV1 adapters and
@@ -1777,7 +1777,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   `sample_frames`/`duration_ms`, additive `stream_count` for Ogg, additive PNG
   `image_bits_per_channel`/`image_color_type` (IHDR bit depth and color type), additive DDS
   `video_bits_per_pixel`/`video_pixel_format`/`image_compression` (`raw`, `bc1`..`bc5`, `bc6h`, or `bc7`), additive KTX2
-  `image_vk_format`/`image_type_size`/`image_mip_levels`/`video_pixel_format`/`image_compression` (`raw`, `bc1`..`bc5`, `bc6h`, or `bc7`), additive
+  `image_vk_format`/`image_type_size`/`image_mip_levels`/`video_pixel_format`/`image_compression` (`raw`, `bc1`, `bc3`, `bc4`, `bc5`, `bc6h`, or `bc7`), additive
   `image_channels` (QOI 3|4; PCX 1 indexed/3 rgb/4 rgba; Sun Raster 1 for 1/8-bit, 3 for 24-bit, 4 for 32-bit; SGI RGB 1/2/3/4; XWD 3 rgb/1 indexed-grayscale; Netpbm source
   component count; PSD header channel count), `image_colorspace` (QOI
   `srgb`|`linear`; null for other formats),
