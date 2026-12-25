@@ -802,6 +802,47 @@ fn daemon_start_logs_and_stop_work_over_the_local_protocol() {
     }
     assert!(!endpoint.exists());
 
+    let mut human_start = run(&["start"]);
+    for _ in 0..20 {
+        if human_start.status.success() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        human_start = run(&["start"]);
+    }
+    assert!(
+        human_start.status.success(),
+        "human start failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&human_start.stdout),
+        String::from_utf8_lossy(&human_start.stderr)
+    );
+    let human_line = String::from_utf8_lossy(&human_start.stdout).trim().to_string();
+    let human_pid = human_line
+        .strip_prefix("NinoCut engine daemon started (pid ")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .and_then(|pid| pid.parse::<u32>().ok())
+        .unwrap_or_else(|| panic!("unexpected human start output: {human_line:?}"));
+    let endpoint_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&endpoint).unwrap()).unwrap();
+    assert_eq!(
+        endpoint_json["pid"].as_u64(),
+        Some(u64::from(human_pid)),
+        "human start must print the spawned daemon pid"
+    );
+    let stop = run(&["stop", "--json"]);
+    assert!(
+        stop.status.success(),
+        "stop failed: {}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    for _ in 0..40 {
+        if !endpoint.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(!endpoint.exists());
+
     let _ = std::fs::remove_dir_all(root);
 }
 
