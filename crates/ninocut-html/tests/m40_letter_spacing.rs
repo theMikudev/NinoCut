@@ -669,11 +669,9 @@ fn letter_spacing_applies_to_alignment_and_text_breaking() {
         approx(run.lines[1].rect.width, 21.0);
     }
     let no_break = first_text_run(&compilation, "no-break");
-    assert_eq!(no_break.lines.len(), 2, "{:?}", no_break.lines);
-    assert_eq!(no_break.lines[0].text, "abcd");
-    assert_eq!(no_break.lines[1].text, "ef");
-    approx(no_break.lines[0].rect.width, 20.0);
-    approx(no_break.lines[1].rect.width, 10.0);
+    assert_eq!(no_break.lines.len(), 1, "{:?}", no_break.lines);
+    assert_eq!(no_break.lines[0].text, "abcdef");
+    approx(no_break.lines[0].rect.width, 30.0);
 }
 
 #[test]
