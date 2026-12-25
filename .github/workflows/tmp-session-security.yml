@@ -37,6 +37,6 @@ jobs:
       - name: Check workspace
         run: cargo check --workspace --all-targets --locked
       - name: Unit tests for session and watcher
-        run: cargo test --locked -p ninocut-cli --lib session
+        run: cargo test --locked -p ninocut-cli --bin ninocut session
       - name: Session integration tests
         run: cargo test --locked -p ninocut-cli --test sessions
