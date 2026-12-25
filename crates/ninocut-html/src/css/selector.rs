@@ -13,6 +13,56 @@ use crate::css::syntax::{
 use crate::dom::{Dom, NodeId};
 use crate::state::{InteractionState, ResolvedStates};
 
+/// Maximum selector prelude length in bytes accepted for one rule.
+pub(crate) const MAX_SELECTOR_BYTES: usize = 4096;
+
+/// Maximum number of compound selector parts in one complex selector.
+pub(crate) const MAX_SELECTOR_PARTS: usize = 64;
+
+/// Maximum total simple selectors (type, universal, id, class, attribute, and
+/// pseudo-class) across all compounds of one complex selector.
+pub(crate) const MAX_SELECTOR_SIMPLE_SELECTORS: usize = 128;
+
+/// Deterministic per-element/per-selector matching budget. Every candidate
+/// pushed onto the matching worklist is charged one step; exceeding the
+/// budget yields [`MatchOutcome::BudgetExceeded`] instead of unbounded
+/// backtracking on pathological descendant/sibling selectors.
+pub(crate) const MAX_SELECTOR_MATCH_STEPS: usize = 2048;
+
+/// Classification of a selector parse error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SelectorErrorKind {
+    /// The selector is malformed or outside the supported subset.
+    Invalid,
+    /// The selector exceeded a deterministic complexity budget.
+    Complexity,
+}
+
+/// One selector parse failure with its diagnostic classification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SelectorError {
+    /// Diagnostic classification.
+    pub kind: SelectorErrorKind,
+    /// Human-readable explanation.
+    pub message: String,
+}
+
+impl SelectorError {
+    fn invalid(message: impl Into<String>) -> Self {
+        Self {
+            kind: SelectorErrorKind::Invalid,
+            message: message.into(),
+        }
+    }
+
+    fn complexity(message: impl Into<String>) -> Self {
+        Self {
+            kind: SelectorErrorKind::Complexity,
+            message: message.into(),
+        }
+    }
+}
+
 /// Specificity tuple, ordered from most to least significant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 pub struct Specificity {
@@ -385,11 +435,11 @@ fn parse_compound(components: &[Component], error: &mut Option<String>) -> Compo
     compound
 }
 
-fn parse_group(group: &[Component]) -> Result<Selector, String> {
+fn parse_group(group: &[Component]) -> Result<Selector, SelectorError> {
     let normalized = syntax::normalize_whitespace(group);
     let trimmed = trim(&normalized);
     if trimmed.is_empty() {
-        return Err("empty selector".to_owned());
+        return Err(SelectorError::invalid("empty selector"));
     }
     let mut parts: Vec<SelectorPart> = Vec::new();
     let mut index = 0usize;
@@ -404,7 +454,7 @@ fn parse_group(group: &[Component]) -> Result<Selector, String> {
             }
             Some(Component::Delim('>')) => {
                 if parts.is_empty() || !matches!(combinator, Combinator::None | Combinator::Descendant) {
-                    return Err("misplaced child combinator".to_owned());
+                    return Err(SelectorError::invalid("misplaced child combinator"));
                 }
                 combinator = Combinator::Child;
                 pending_whitespace = false;
@@ -413,7 +463,7 @@ fn parse_group(group: &[Component]) -> Result<Selector, String> {
             }
             Some(Component::Delim('+')) => {
                 if parts.is_empty() || !matches!(combinator, Combinator::None | Combinator::Descendant) {
-                    return Err("misplaced adjacent-sibling combinator".to_owned());
+                    return Err(SelectorError::invalid("misplaced adjacent-sibling combinator"));
                 }
                 combinator = Combinator::NextSibling;
                 pending_whitespace = false;
@@ -422,7 +472,7 @@ fn parse_group(group: &[Component]) -> Result<Selector, String> {
             }
             Some(Component::Delim('~')) => {
                 if parts.is_empty() || !matches!(combinator, Combinator::None | Combinator::Descendant) {
-                    return Err("misplaced general-sibling combinator".to_owned());
+                    return Err(SelectorError::invalid("misplaced general-sibling combinator"));
                 }
                 combinator = Combinator::SubsequentSibling;
                 pending_whitespace = false;
@@ -434,7 +484,9 @@ fn parse_group(group: &[Component]) -> Result<Selector, String> {
                     if pending_whitespace {
                         combinator = Combinator::Descendant;
                     } else {
-                        return Err("compound selectors must be separated by whitespace".to_owned());
+                        return Err(SelectorError::invalid(
+                            "compound selectors must be separated by whitespace",
+                        ));
                     }
                 }
                 let start = index;
@@ -454,10 +506,10 @@ fn parse_group(group: &[Component]) -> Result<Selector, String> {
                 let mut error = None;
                 let compound = parse_compound(compound_components, &mut error);
                 if let Some(message) = error {
-                    return Err(message);
+                    return Err(SelectorError::invalid(message));
                 }
                 if compound.is_empty() {
-                    return Err("empty compound selector".to_owned());
+                    return Err(SelectorError::invalid("empty compound selector"));
                 }
                 parts.push(SelectorPart {
                     combinator,
@@ -473,10 +525,33 @@ fn parse_group(group: &[Component]) -> Result<Selector, String> {
         }
     }
     if parts.is_empty() {
-        return Err("empty selector".to_owned());
+        return Err(SelectorError::invalid("empty selector"));
     }
     if dangling_combinator {
-        return Err("selector ends with a combinator".to_owned());
+        return Err(SelectorError::invalid("selector ends with a combinator"));
+    }
+    if parts.len() > MAX_SELECTOR_PARTS {
+        return Err(SelectorError::complexity(format!(
+            "selector has {} parts; limit is {MAX_SELECTOR_PARTS}",
+            parts.len()
+        )));
+    }
+    let simple_selectors: usize = parts
+        .iter()
+        .map(|part| {
+            let compound = &part.compound;
+            usize::from(compound.tag.is_some())
+                .saturating_add(usize::from(compound.universal))
+                .saturating_add(usize::from(compound.id.is_some()))
+                .saturating_add(compound.classes.len())
+                .saturating_add(compound.attributes.len())
+                .saturating_add(compound.pseudo_classes.len())
+        })
+        .fold(0usize, usize::saturating_add);
+    if simple_selectors > MAX_SELECTOR_SIMPLE_SELECTORS {
+        return Err(SelectorError::complexity(format!(
+            "selector has {simple_selectors} simple selectors; limit is {MAX_SELECTOR_SIMPLE_SELECTORS}"
+        )));
     }
     let specificity = specificity(&parts);
     let text = syntax::serialize(&parts_to_components(&parts));
@@ -570,10 +645,24 @@ fn parts_to_components(parts: &[SelectorPart]) -> Vec<Component> {
 ///
 /// Invalid selectors are dropped individually and reported as error strings;
 /// an empty result means the whole rule is invalid.
-pub(crate) fn parse_selector_list(text: &str) -> (Vec<Selector>, Vec<String>) {
+pub(crate) fn parse_selector_list(text: &str) -> (Vec<Selector>, Vec<SelectorError>) {
+    if text.len() > MAX_SELECTOR_BYTES {
+        return (
+            Vec::new(),
+            vec![SelectorError::complexity(format!(
+                "selector text is {} bytes; limit is {MAX_SELECTOR_BYTES}",
+                text.len()
+            ))],
+        );
+    }
     let parsed = match components(text) {
         Ok(parsed) => parsed,
-        Err(error) => return (Vec::new(), vec![error.to_string()]),
+        Err(error) => {
+            return (
+                Vec::new(),
+                vec![SelectorError::complexity(error.to_string())],
+            );
+        }
     };
     let groups = split_commas(&parsed);
     let mut selectors = Vec::new();
@@ -588,7 +677,7 @@ pub(crate) fn parse_selector_list(text: &str) -> (Vec<Selector>, Vec<String>) {
         }
     }
     if selectors.is_empty() && errors.is_empty() {
-        errors.push("empty selector list".to_owned());
+        errors.push(SelectorError::invalid("empty selector list"));
     }
     (selectors, errors)
 }
@@ -619,7 +708,11 @@ fn attribute_matches(dom: &Dom, node: NodeId, selector: &AttributeSelector) -> b
     }
 }
 
-fn nth_matches(a: i32, b: i32, position: i32) -> bool {
+fn nth_matches(a: i32, b: i32, position: i128) -> bool {
+    // cssparser can yield i32::MIN for a or b. Widen before subtracting so
+    // position - b and the quotient cannot overflow.
+    let a = i128::from(a);
+    let b = i128::from(b);
     if a == 0 {
         return position == b;
     }
@@ -685,7 +778,9 @@ fn matches_compound(
             PseudoClass::Focus => states.contains(node, InteractionState::Focus),
             PseudoClass::Active => states.contains(node, InteractionState::Active),
             PseudoClass::NthChild { a, b } => {
-                let position = dom.element_index(node).map_or(0, |index| index as i32 + 1);
+                let position = dom
+                    .element_index(node)
+                    .map_or(0, |index| index as i128 + 1);
                 nth_matches(a, b, position)
             }
         };
@@ -696,57 +791,256 @@ fn matches_compound(
     true
 }
 
-fn matches_from(
+/// Outcome of bounded selector matching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MatchOutcome {
+    /// The selector matched the element.
+    Matched,
+    /// The selector did not match the element.
+    NoMatch,
+    /// The deterministic step budget was exhausted before a match or
+    /// definitive failure could be determined. Callers must treat the
+    /// selector as non-matching for the element and report the limit.
+    BudgetExceeded,
+}
+
+/// One pending unit of iterative selector matching.
+///
+/// Candidate work items enumerate ancestors or previous siblings lazily, one
+/// candidate at a time, so a matching selector does not pay for unrelated
+/// ancestors/siblings and the worklist stays proportional to selector depth.
+enum MatchWork {
+    /// Match one selector part against a node.
+    Match {
+        node: NodeId,
+        part_index: usize,
+        /// Parent and child-slice position when the node came from sibling
+        /// enumeration, avoiding repeated linear sibling scans.
+        sibling: Option<(NodeId, usize)>,
+    },
+    /// Try the next element ancestor as the candidate for `part_index`.
+    AncestorCandidate {
+        candidate: NodeId,
+        part_index: usize,
+    },
+    /// Continue scanning previous element siblings before child index `cursor`.
+    SiblingCandidate {
+        parent: NodeId,
+        cursor: usize,
+        part_index: usize,
+    },
+}
+
+fn next_element_ancestor(dom: &Dom, start: Option<NodeId>) -> Option<NodeId> {
+    let mut current = start;
+    while let Some(node) = current {
+        if dom.is_element(node) {
+            return Some(node);
+        }
+        current = dom.parent(node);
+    }
+    None
+}
+
+fn child_position(
     dom: &Dom,
+    parent: NodeId,
     node: NodeId,
-    parts: &[SelectorPart],
-    index: usize,
-    states: &ResolvedStates,
-) -> bool {
-    let Some(part) = parts.get(index) else {
-        return true;
-    };
-    if !matches_compound(dom, node, &part.compound, states) {
-        return false;
-    }
-    if index == 0 {
-        return true;
-    }
-    match part.combinator {
-        Combinator::None => index == 0,
-        Combinator::Descendant => dom.ancestors(node).any(|ancestor| {
-            dom.is_element(ancestor) && matches_from(dom, ancestor, parts, index - 1, states)
-        }),
-        Combinator::Child => dom
-            .parent(node)
-            .filter(|parent| dom.is_element(*parent))
-            .is_some_and(|parent| matches_from(dom, parent, parts, index - 1, states)),
-        Combinator::NextSibling => dom
-            .previous_element_sibling(node)
-            .is_some_and(|sibling| matches_from(dom, sibling, parts, index - 1, states)),
-        Combinator::SubsequentSibling => {
-            let mut sibling = dom.previous_element_sibling(node);
-            while let Some(current) = sibling {
-                if matches_from(dom, current, parts, index - 1, states) {
-                    return true;
-                }
-                sibling = dom.previous_element_sibling(current);
-            }
-            false
+    known: Option<(NodeId, usize)>,
+) -> Option<usize> {
+    if let Some((known_parent, position)) = known {
+        if known_parent == parent
+            && dom
+                .children(parent)
+                .get(position)
+                .is_some_and(|child| *child == node)
+        {
+            return Some(position);
         }
     }
+    dom.children(parent)
+        .iter()
+        .position(|child| *child == node)
+}
+
+/// Match a selector against an element using an explicit worklist and a
+/// deterministic step budget, avoiding recursive descendant backtracking and
+/// unbounded stack growth.
+pub(crate) fn match_selector_with_states(
+    dom: &Dom,
+    node: NodeId,
+    selector: &Selector,
+    states: &ResolvedStates,
+) -> MatchOutcome {
+    if !dom.is_element(node) {
+        return MatchOutcome::NoMatch;
+    }
+    let parts = &selector.parts;
+    let Some(last) = parts.len().checked_sub(1) else {
+        return MatchOutcome::NoMatch;
+    };
+    let mut stack = vec![MatchWork::Match {
+        node,
+        part_index: last,
+        sibling: None,
+    }];
+    // The initial candidate counts as the first matching step.
+    let mut steps: usize = 1;
+    while let Some(work) = stack.pop() {
+        match work {
+            MatchWork::Match {
+                node: current,
+                part_index,
+                sibling,
+            } => {
+                let Some(part) = parts.get(part_index) else {
+                    continue;
+                };
+                if !matches_compound(dom, current, &part.compound, states) {
+                    continue;
+                }
+                if part_index == 0 {
+                    return MatchOutcome::Matched;
+                }
+                let previous = part_index - 1;
+                match part.combinator {
+                    Combinator::None => {}
+                    Combinator::Descendant => {
+                        if let Some(candidate) =
+                            next_element_ancestor(dom, dom.parent(current))
+                        {
+                            stack.push(MatchWork::AncestorCandidate {
+                                candidate,
+                                part_index: previous,
+                            });
+                        }
+                    }
+                    Combinator::Child => {
+                        if let Some(parent) = dom
+                            .parent(current)
+                            .filter(|parent| dom.is_element(*parent))
+                        {
+                            steps = steps.saturating_add(1);
+                            if steps > MAX_SELECTOR_MATCH_STEPS {
+                                return MatchOutcome::BudgetExceeded;
+                            }
+                            stack.push(MatchWork::Match {
+                                node: parent,
+                                part_index: previous,
+                                sibling: None,
+                            });
+                        }
+                    }
+                    Combinator::NextSibling => {
+                        if let Some(parent) = dom.parent(current) {
+                            let position = child_position(dom, parent, current, sibling);
+                            if let Some(position) = position {
+                                let children = dom.children(parent);
+                                let previous_sibling = (0..position)
+                                    .rev()
+                                    .find(|index| dom.is_element(children[*index]));
+                                if let Some(previous_position) = previous_sibling {
+                                    steps = steps.saturating_add(1);
+                                    if steps > MAX_SELECTOR_MATCH_STEPS {
+                                        return MatchOutcome::BudgetExceeded;
+                                    }
+                                    stack.push(MatchWork::Match {
+                                        node: children[previous_position],
+                                        part_index: previous,
+                                        sibling: Some((parent, previous_position)),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    Combinator::SubsequentSibling => {
+                        if let Some(parent) = dom.parent(current) {
+                            if let Some(position) = child_position(dom, parent, current, sibling) {
+                                if position > 0 {
+                                    stack.push(MatchWork::SiblingCandidate {
+                                        parent,
+                                        cursor: position,
+                                        part_index: previous,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            MatchWork::AncestorCandidate {
+                candidate,
+                part_index,
+            } => {
+                steps = steps.saturating_add(1);
+                if steps > MAX_SELECTOR_MATCH_STEPS {
+                    return MatchOutcome::BudgetExceeded;
+                }
+                // Schedule farther ancestors below the nearer candidate so
+                // depth-first matching stays nearest-first (matching the
+                // recursive semantics) while charging only visited candidates.
+                if let Some(next) = next_element_ancestor(dom, dom.parent(candidate)) {
+                    stack.push(MatchWork::AncestorCandidate {
+                        candidate: next,
+                        part_index,
+                    });
+                }
+                stack.push(MatchWork::Match {
+                    node: candidate,
+                    part_index,
+                    sibling: None,
+                });
+            }
+            MatchWork::SiblingCandidate {
+                parent,
+                cursor,
+                part_index,
+            } => {
+                let children = dom.children(parent);
+                let mut cursor = cursor.min(children.len());
+                while cursor > 0 {
+                    cursor -= 1;
+                    let candidate = children[cursor];
+                    if !dom.is_element(candidate) {
+                        continue;
+                    }
+                    steps = steps.saturating_add(1);
+                    if steps > MAX_SELECTOR_MATCH_STEPS {
+                        return MatchOutcome::BudgetExceeded;
+                    }
+                    if cursor > 0 {
+                        stack.push(MatchWork::SiblingCandidate {
+                            parent,
+                            cursor,
+                            part_index,
+                        });
+                    }
+                    stack.push(MatchWork::Match {
+                        node: candidate,
+                        part_index,
+                        sibling: Some((parent, cursor)),
+                    });
+                    break;
+                }
+            }
+        }
+    }
+    MatchOutcome::NoMatch
 }
 
 /// Match a selector against an element without interaction states.
 ///
 /// `:hover`, `:focus`, and `:active` never match; use
-/// [`matches_with_states`] to force them.
+/// [`matches_with_states`] to force them. A selector whose matching budget is
+/// exhausted is treated as non-matching.
 #[must_use]
 pub fn matches(dom: &Dom, node: NodeId, selector: &Selector) -> bool {
     matches_with_states(dom, node, selector, &ResolvedStates::default())
 }
 
-/// Match a selector against an element with forced interaction states.
+/// Match a selector against an element with forced interaction states. A
+/// selector whose deterministic matching budget is exhausted is treated as
+/// non-matching; the cascade reports a typed diagnostic for that case.
 #[must_use]
 pub fn matches_with_states(
     dom: &Dom,
@@ -754,21 +1048,18 @@ pub fn matches_with_states(
     selector: &Selector,
     states: &ResolvedStates,
 ) -> bool {
-    if !dom.is_element(node) {
-        return false;
-    }
-    matches_from(
-        dom,
-        node,
-        &selector.parts,
-        selector.parts.len().saturating_sub(1),
-        states,
+    matches!(
+        match_selector_with_states(dom, node, selector, states),
+        MatchOutcome::Matched
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_selector_list, Specificity};
+    use super::{
+        nth_matches, parse_selector_list, SelectorErrorKind, Specificity, MAX_SELECTOR_BYTES,
+        MAX_SELECTOR_PARTS, MAX_SELECTOR_SIMPLE_SELECTORS,
+    };
 
     #[test]
     fn computes_specificity_and_combinators() {
@@ -802,4 +1093,67 @@ mod tests {
         assert_eq!(selectors.len(), 1);
     }
 
+    #[test]
+    fn nth_matches_handles_i32_min_boundaries_without_overflow() {
+        assert!(nth_matches(1, i32::MIN, 1));
+        assert!(!nth_matches(i32::MIN, i32::MIN, 1));
+        assert!(!nth_matches(-1, i32::MIN, 1));
+        assert!(!nth_matches(0, i32::MIN, 1));
+        assert!(nth_matches(0, i32::MIN, i128::from(i32::MIN)));
+        assert!(!nth_matches(i32::MAX, i32::MIN, 1));
+        assert!(nth_matches(-1, i32::MAX, 1));
+        assert!(nth_matches(-1, i32::MAX, 2));
+    }
+
+    #[test]
+    fn nth_matches_keeps_normal_an_plus_b_formulas() {
+        assert!(nth_matches(2, 1, 1));
+        assert!(!nth_matches(2, 1, 2));
+        assert!(nth_matches(2, 1, 3));
+        assert!(nth_matches(0, 2, 2));
+        assert!(!nth_matches(0, 2, 1));
+        assert!(nth_matches(-1, 3, 2));
+        assert!(nth_matches(-1, 3, 3));
+        assert!(!nth_matches(-1, 3, 4));
+        assert!(nth_matches(-2, 5, 1));
+        assert!(!nth_matches(-2, 5, 2));
+        assert!(nth_matches(-2, 5, 5));
+        assert!(!nth_matches(-2, 5, 7));
+    }
+
+    #[test]
+    fn rejects_selectors_over_complexity_caps() {
+        let too_long = "a".repeat(MAX_SELECTOR_BYTES + 1);
+        let (selectors, errors) = parse_selector_list(&too_long);
+        assert!(selectors.is_empty());
+        assert!(errors.iter().any(|error| {
+            error.kind == SelectorErrorKind::Complexity
+                && error.message.contains("bytes")
+                && error.message.contains("limit")
+        }));
+
+        let mut too_many_parts = String::new();
+        for index in 0..=MAX_SELECTOR_PARTS {
+            if index > 0 {
+                too_many_parts.push(' ');
+            }
+            too_many_parts.push_str("div");
+        }
+        let (selectors, errors) = parse_selector_list(&too_many_parts);
+        assert!(selectors.is_empty());
+        assert!(errors.iter().any(|error| {
+            error.kind == SelectorErrorKind::Complexity
+                && error.message.contains("parts")
+                && error.message.contains("limit")
+        }));
+
+        let many_classes = ".a".repeat(MAX_SELECTOR_SIMPLE_SELECTORS + 1);
+        let (selectors, errors) = parse_selector_list(&many_classes);
+        assert!(selectors.is_empty());
+        assert!(errors.iter().any(|error| {
+            error.kind == SelectorErrorKind::Complexity
+                && error.message.contains("simple selectors")
+                && error.message.contains("limit")
+        }));
+    }
 }

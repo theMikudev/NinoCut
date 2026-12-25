@@ -342,6 +342,7 @@ fn bundled_skills_and_docs_document_render_warning_codes_and_issue21_limits() {
         "html_invalid_selector",
         "html_invalid_declaration",
         "html_invalid_value",
+        "html_complexity_limit",
         "html_undefined_custom_property",
         "html_malformed_css",
         "html_malformed_html",

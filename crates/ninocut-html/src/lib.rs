@@ -60,6 +60,8 @@
 //!   expressions, division by zero, and non-finite/overflowing results emit
 //!   `invalid_value`/`unsupported_value` diagnostics (with selector/source
 //!   location) and fall back to the previous declaration or initial value.
+//!   Selector matching and `var()` expansion are deterministically bounded and
+//!   report `complexity_limit` when a budget is exceeded.
 //! * Painting data: colors, linear/radial gradients with non-inherited
 //!   `background-position`/`background-size`/`background-repeat` (one keyword or
 //!   the two-value `space`/`round` axis form), `background-origin`, and

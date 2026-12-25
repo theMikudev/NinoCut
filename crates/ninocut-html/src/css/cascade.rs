@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::css::selector::{matches_with_states, Specificity};
+use crate::css::selector::{
+    match_selector_with_states, MatchOutcome, Specificity, MAX_SELECTOR_MATCH_STEPS,
+};
 use crate::css::values::{
     self, expand_shorthand, parse_property, PropertyId, PropertyValue, ResolveContext,
 };
@@ -10,7 +12,9 @@ use crate::css::{
     describe_value_error, parse_inline_style, CustomPropertyDeclaration, Declaration, ParsedDeclarations,
     Stylesheet,
 };
-use crate::diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
+use crate::diagnostics::{
+    Diagnostic, DiagnosticCode, Diagnostics, Severity, SourceLocation,
+};
 use crate::dom::{Dom, NodeId};
 use crate::state::ResolvedStates;
 use crate::style::{
@@ -26,6 +30,7 @@ struct FlatRule<'a> {
     selector_text: &'a str,
     sheet: usize,
     order: u32,
+    location: SourceLocation,
 }
 
 #[derive(Clone, Copy)]
@@ -473,16 +478,35 @@ fn collect_matched<'a>(
     inline: Option<&'a ParsedDeclarations>,
     element_path: &str,
     states: &ResolvedStates,
+    diagnostics: &mut Diagnostics,
 ) -> (Vec<Matched<'a>>, Vec<MatchedCustom<'a>>) {
     let mut matched = Vec::new();
     let mut custom = Vec::new();
     for rule in flat {
         let mut best: Option<Specificity> = None;
         for selector in rule.selectors {
-            if matches_with_states(dom, node, selector, states)
-                && best.is_none_or(|current| selector.specificity > current)
-            {
-                best = Some(selector.specificity);
+            match match_selector_with_states(dom, node, selector, states) {
+                MatchOutcome::Matched => {
+                    if best.is_none_or(|current| selector.specificity > current) {
+                        best = Some(selector.specificity);
+                    }
+                }
+                MatchOutcome::NoMatch => {}
+                MatchOutcome::BudgetExceeded => {
+                    diagnostics.push(
+                        Diagnostic::new(
+                            Severity::Warning,
+                            DiagnosticCode::ComplexityLimit,
+                            format!(
+                                "selector matching exceeded {MAX_SELECTOR_MATCH_STEPS} steps; selector treated as non-matching for this element"
+                            ),
+                        )
+                        .with_stylesheet(rule.sheet)
+                        .with_selector(rule.selector_text)
+                        .with_location(rule.location)
+                        .with_element(element_path),
+                    );
+                }
             }
         }
         let Some(specificity) = best else {
@@ -547,8 +571,15 @@ fn collect_matched<'a>(
             item.tie,
         )
     });
-    let _ = element_path;
     (matched, custom)
+}
+
+fn variable_error_code(kind: values::VariableErrorKind) -> DiagnosticCode {
+    match kind {
+        values::VariableErrorKind::Undefined => DiagnosticCode::UndefinedCustomProperty,
+        values::VariableErrorKind::Invalid => DiagnosticCode::InvalidValue,
+        values::VariableErrorKind::Complexity => DiagnosticCode::ComplexityLimit,
+    }
 }
 
 fn style_for_parent(styles: &[Option<ComputedStyle>], parent: Option<NodeId>) -> ComputedStyle {
@@ -609,8 +640,15 @@ fn compute_with_root(
             .get(element.index())
             .and_then(|entry| entry.as_ref());
         let element_path = node.path.as_str().to_owned();
-        let (matched, matched_custom) =
-            collect_matched(dom, element, flat, inline_style, &element_path, states);
+        let (matched, matched_custom) = collect_matched(
+            dom,
+            element,
+            flat,
+            inline_style,
+            &element_path,
+            states,
+            diagnostics,
+        );
 
         let mut custom_properties: BTreeMap<String, String> =
             parent_style.custom_properties.clone();
@@ -643,7 +681,7 @@ fn compute_with_root(
                 }
             };
             let components =
-                values::substitute_variables(&components, &custom_properties, 0, &mut errors);
+                values::substitute_variables(&components, &custom_properties, &mut errors);
             if declaration.property == "font-size" {
                 if let Some(property) = PropertyId::from_name("font-size") {
                     let context = ResolveContext {
@@ -714,7 +752,7 @@ fn compute_with_root(
                 }
             };
             let components =
-                values::substitute_variables(&components, &custom_properties, 0, &mut errors);
+                values::substitute_variables(&components, &custom_properties, &mut errors);
             let context = ResolveContext {
                 font_size,
                 parent_font_size,
@@ -761,22 +799,26 @@ fn compute_with_root(
                 }
             };
             let components =
-                values::substitute_variables(&components, &custom_properties, 0, &mut errors);
-            for message in errors {
-                diagnostics.push(
-                    Diagnostic::new(
-                        if declaration.property.starts_with("--") {
-                            Severity::Warning
-                        } else {
-                            Severity::Warning
-                        },
-                        DiagnosticCode::UndefinedCustomProperty,
-                        message,
-                    )
-                    .with_location(declaration.location)
-                    .with_selector(item.selector.unwrap_or("inline style"))
-                    .with_element(element_path.clone()),
-                );
+                values::substitute_variables(&components, &custom_properties, &mut errors);
+            let complexity_failed = errors
+                .iter()
+                .any(|error| error.kind == values::VariableErrorKind::Complexity);
+            for error in errors {
+                let mut diagnostic = Diagnostic::new(
+                    Severity::Warning,
+                    variable_error_code(error.kind),
+                    error.message,
+                )
+                .with_location(declaration.location)
+                .with_selector(item.selector.unwrap_or("inline style"))
+                .with_element(element_path.clone());
+                if let Some(sheet) = item.sheet {
+                    diagnostic = diagnostic.with_stylesheet(sheet);
+                }
+                diagnostics.push(diagnostic);
+            }
+            if complexity_failed {
+                continue;
             }
             let context = ResolveContext {
                 font_size,
@@ -851,6 +893,7 @@ pub(crate) fn compute_styles(
                 selector_text: &rule.selector_text,
                 sheet: sheet_index,
                 order: rule.source_order,
+                location: rule.location,
             });
         }
     }
