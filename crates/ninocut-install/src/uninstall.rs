@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 use crate::error::InstallError;
 use crate::layout::{CONFIG_DIR, ENGINE_FILE, InstallLayout, UPDATER_FILE};
 use crate::manifest::InstallManifest;
-use crate::paths::{is_within, paths_equal, resolve_under};
+use crate::paths::{
+    check_existing_within, is_within, metadata_is_link_or_reparse, open_root, paths_equal,
+    resolve_under,
+};
 use crate::process::ProcessTable;
 use crate::registry::{PathRegistry, remove_path_entry};
 use crate::version::Version;
@@ -121,6 +124,15 @@ impl<'a> Uninstaller<'a> {
     /// Run the uninstall described by `options`.
     pub fn run(&self, options: &UninstallOptions) -> Result<UninstallReport, InstallError> {
         let manifest = InstallManifest::read_layout(self.layout)?;
+        for relative in manifest
+            .files
+            .iter()
+            .map(|entry| &entry.path)
+            .chain(manifest.directories.iter())
+        {
+            let path = resolve_under(self.layout.root(), relative)?;
+            check_existing_within(self.layout.root(), &path)?;
+        }
         let (stopped_processes, stop_errors) = self.stop_processes(&manifest)?;
         let (path_entry_present, path_entry_removed) = self.remove_path_entry()?;
 
@@ -135,18 +147,56 @@ impl<'a> Uninstaller<'a> {
                 preserved_files.push(entry.path.clone());
                 continue;
             }
-            if !path.exists() {
-                missing_files.push(entry.path.clone());
+            let safe_path = match check_existing_within(self.layout.root(), &path) {
+                Ok(Some(path)) => path,
+                Ok(None) => {
+                    missing_files.push(entry.path.clone());
+                    continue;
+                }
+                Err(error) => {
+                    failures.push(UninstallFailure {
+                        path: entry.path.clone(),
+                        message: error.to_string(),
+                    });
+                    continue;
+                }
+            };
+            let metadata = match fs::symlink_metadata(&safe_path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    missing_files.push(entry.path.clone());
+                    continue;
+                }
+                Err(error) => {
+                    failures.push(UninstallFailure {
+                        path: entry.path.clone(),
+                        message: error.to_string(),
+                    });
+                    continue;
+                }
+            };
+            if metadata_is_link_or_reparse(&metadata) {
+                failures.push(UninstallFailure {
+                    path: entry.path.clone(),
+                    message: "managed file is a symlink, junction, or reparse point; refusing to delete it".to_owned(),
+                });
                 continue;
             }
-            if path.is_dir() {
+            if metadata.is_dir() {
                 failures.push(UninstallFailure {
                     path: entry.path.clone(),
                     message: "managed file path is a directory; refusing to delete it".to_owned(),
                 });
                 continue;
             }
-            match fs::remove_file(&path) {
+            if !metadata.is_file() {
+                failures.push(UninstallFailure {
+                    path: entry.path.clone(),
+                    message: "managed file path is not a regular file; refusing to delete it".to_owned(),
+                });
+                continue;
+            }
+            match fs::remove_file(&safe_path) {
                 Ok(()) => removed_files.push(entry.path.clone()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     missing_files.push(entry.path.clone());
@@ -176,10 +226,43 @@ impl<'a> Uninstaller<'a> {
                     continue;
                 }
             };
-            if !path.exists() {
+            let safe_path = match check_existing_within(self.layout.root(), &path) {
+                Ok(Some(path)) => path,
+                Ok(None) => continue,
+                Err(error) => {
+                    failures.push(UninstallFailure {
+                        path: relative,
+                        message: error.to_string(),
+                    });
+                    continue;
+                }
+            };
+            let metadata = match fs::symlink_metadata(&safe_path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    failures.push(UninstallFailure {
+                        path: relative,
+                        message: error.to_string(),
+                    });
+                    continue;
+                }
+            };
+            if metadata_is_link_or_reparse(&metadata) {
+                failures.push(UninstallFailure {
+                    path: relative,
+                    message: "managed directory is a symlink, junction, or reparse point; refusing to delete it".to_owned(),
+                });
                 continue;
             }
-            match fs::remove_dir(&path) {
+            if !metadata.is_dir() {
+                failures.push(UninstallFailure {
+                    path: relative,
+                    message: "managed directory path is not a directory; refusing to delete it".to_owned(),
+                });
+                continue;
+            }
+            match fs::remove_dir(&safe_path) {
                 Ok(()) => removed_directories.push(relative),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {}
@@ -191,9 +274,42 @@ impl<'a> Uninstaller<'a> {
         }
 
         let manifest_path = self.layout.manifest_path();
-        let manifest_removed = match fs::remove_file(&manifest_path) {
-            Ok(()) => true,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        let manifest_removed = match check_existing_within(self.layout.root(), &manifest_path) {
+            Ok(Some(safe_path)) => {
+                let metadata = fs::symlink_metadata(&safe_path);
+                match metadata {
+                    Ok(metadata)
+                        if !metadata_is_link_or_reparse(&metadata) && metadata.is_file() =>
+                    {
+                        match fs::remove_file(&safe_path) {
+                            Ok(()) => true,
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                            Err(error) => {
+                                failures.push(UninstallFailure {
+                                    path: manifest_path.to_string_lossy().into_owned(),
+                                    message: error.to_string(),
+                                });
+                                false
+                            }
+                        }
+                    }
+                    Ok(_) => {
+                        failures.push(UninstallFailure {
+                            path: manifest_path.to_string_lossy().into_owned(),
+                            message: "installation manifest is not a regular file; refusing to delete it".to_owned(),
+                        });
+                        false
+                    }
+                    Err(error) => {
+                        failures.push(UninstallFailure {
+                            path: manifest_path.to_string_lossy().into_owned(),
+                            message: error.to_string(),
+                        });
+                        false
+                    }
+                }
+            }
+            Ok(None) => false,
             Err(error) => {
                 failures.push(UninstallFailure {
                     path: manifest_path.to_string_lossy().into_owned(),
@@ -320,16 +436,18 @@ fn is_config_path(relative: &str) -> bool {
 }
 
 fn remove_root_if_empty(root: &Path) -> Result<bool, InstallError> {
-    if !root.is_dir() {
-        return Ok(false);
-    }
-    let mut entries = fs::read_dir(root).map_err(|error| {
+    let safe_root = match open_root(root) {
+        Ok(path) => path,
+        Err(InstallError::NotFound { .. }) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let mut entries = fs::read_dir(&safe_root).map_err(|error| {
         InstallError::io(format!("failed to read {}", root.display()), error)
     })?;
     if entries.next().is_some() {
         return Ok(false);
     }
-    match fs::remove_dir(root) {
+    match fs::remove_dir(&safe_root) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(InstallError::io(
@@ -346,10 +464,12 @@ pub fn scan_residue(
 ) -> Result<ResidueReport, InstallError> {
     let root = layout.root();
     let mut report = ResidueReport::default();
-    if !root.exists() {
-        return Ok(report);
-    }
-    let mut stack = vec![(root.to_path_buf(), String::new())];
+    let safe_root = match open_root(root) {
+        Ok(path) => path,
+        Err(InstallError::NotFound { .. }) => return Ok(report),
+        Err(error) => return Err(error),
+    };
+    let mut stack = vec![(safe_root, String::new())];
     while let Some((directory, relative)) = stack.pop() {
         let entries = fs::read_dir(&directory).map_err(|error| {
             InstallError::io(format!("failed to read {}", directory.display()), error)
@@ -365,10 +485,10 @@ pub fn scan_residue(
                 format!("{relative}/{name}")
             };
             let preserved = keep_user_data && is_config_path(&child_relative);
-            let file_type = entry.file_type().map_err(|error| {
+            let metadata = fs::symlink_metadata(entry.path()).map_err(|error| {
                 InstallError::io(format!("failed to inspect {}", entry.path().display()), error)
             })?;
-            if file_type.is_dir() {
+            if !metadata_is_link_or_reparse(&metadata) && metadata.is_dir() {
                 if preserved {
                     report.preserved_directories.push(child_relative.clone());
                 } else {

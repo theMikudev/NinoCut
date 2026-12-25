@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::InstallError;
 use crate::layout::{
     APP_DIR, BIN_DIR, CACHE_DIR, CONFIG_DIR, CURRENT_POINTER_FILE, ENGINE_RELATIVE, InstallLayout,
-    LOGS_DIR, MANIFEST_FILE, UPDATER_RELATIVE,
+    LOGS_DIR, UPDATER_RELATIVE,
 };
 use crate::paths::{paths_equal, resolve_under, validate_relative_path};
 use crate::version::Version;
@@ -172,7 +172,33 @@ impl InstallManifest {
 
     /// Read and validate a manifest for `layout` from a path.
     pub fn read_at(path: &Path, layout: &InstallLayout) -> Result<Self, InstallError> {
-        let text = fs::read_to_string(path).map_err(|error| {
+        let existing = match crate::paths::check_existing_within(layout.root(), path) {
+            Ok(Some(existing)) => existing,
+            Ok(None) => {
+                return Err(InstallError::NotFound {
+                    what: format!("installation manifest {}", path.display()),
+                });
+            }
+            Err(InstallError::NotFound { .. }) => {
+                return Err(InstallError::NotFound {
+                    what: format!("installation manifest {}", path.display()),
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        let metadata = fs::symlink_metadata(&existing).map_err(|error| {
+            InstallError::io(
+                format!("failed to inspect {}", existing.display()),
+                error,
+            )
+        })?;
+        if !metadata.is_file() {
+            return Err(InstallError::invalid_path(
+                existing.to_string_lossy(),
+                "installation manifest is not a regular file",
+            ));
+        }
+        let text = fs::read_to_string(&existing).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
                 InstallError::NotFound {
                     what: format!("installation manifest {}", path.display()),
@@ -197,42 +223,39 @@ impl InstallManifest {
 
     /// Read the manifest when it exists, returning `None` otherwise.
     pub fn read_optional(layout: &InstallLayout) -> Result<Option<Self>, InstallError> {
-        if !layout.manifest_path().exists() {
-            return Ok(None);
+        let root = layout.root();
+        match fs::symlink_metadata(root) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(InstallError::io(
+                    format!("failed to inspect {}", root.display()),
+                    error,
+                ));
+            }
+            Ok(_) => {
+                crate::paths::open_root(root)?;
+            }
         }
-        Self::read_layout(layout).map(Some)
+        let manifest_path = layout.manifest_path();
+        match crate::paths::check_existing_within(root, &manifest_path)? {
+            None => Ok(None),
+            Some(_) => Self::read_layout(layout).map(Some),
+        }
     }
 
     /// Write the manifest atomically to `layout`.
     pub fn write_atomic(&self, layout: &InstallLayout) -> Result<(), InstallError> {
         self.validate(layout)?;
         let destination = layout.manifest_path();
-        let temporary = destination.with_file_name(format!(
-            "{MANIFEST_FILE}.tmp-{}",
-            std::process::id()
-        ));
         let json = serde_json::to_string_pretty(self).map_err(|source| InstallError::Json {
-            path: temporary.to_string_lossy().into_owned(),
+            path: destination.to_string_lossy().into_owned(),
             source,
         })?;
-        fs::write(&temporary, format!("{json}\n")).map_err(|error| {
-            InstallError::io(
-                format!("failed to write {}", temporary.display()),
-                error,
-            )
-        })?;
-        if let Err(error) = fs::rename(&temporary, &destination) {
-            let _ = fs::remove_file(&temporary);
-            return Err(InstallError::io(
-                format!(
-                    "failed to replace {} with {}",
-                    destination.display(),
-                    temporary.display()
-                ),
-                error,
-            ));
-        }
-        Ok(())
+        crate::paths::write_bytes_atomic_within(
+            layout.root(),
+            &destination,
+            format!("{json}\n").as_bytes(),
+        )
     }
 
     /// Validate the document against its layout and its own invariants.
@@ -326,7 +349,16 @@ impl InstallManifest {
         let mut issues = Vec::new();
         for entry in &self.files {
             let path = resolve_under(layout.root(), &entry.path)?;
-            let metadata = match fs::metadata(&path) {
+            let Some(path) = crate::paths::check_existing_within(layout.root(), &path)? else {
+                issues.push(ManifestIssue {
+                    path: entry.path.clone(),
+                    kind: ManifestIssueKind::Missing,
+                    expected: entry.hash.clone(),
+                    actual: "missing".to_owned(),
+                });
+                continue;
+            };
+            let metadata = match fs::symlink_metadata(&path) {
                 Ok(metadata) => metadata,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     issues.push(ManifestIssue {
@@ -380,27 +412,39 @@ impl InstallManifest {
 
     /// Rebuild the manifest from the files that currently exist on disk.
     pub fn scan(layout: &InstallLayout, version: &Version) -> Result<Self, InstallError> {
+        let root = layout.root();
+        crate::paths::open_root(root)?;
         let mut manifest = Self::new(layout, version);
         let mut segments = Vec::new();
 
-        if layout.bin_dir().is_dir() {
-            manifest.directories.push(BIN_DIR.to_owned());
-            segments.push(BIN_DIR.to_owned());
-            collect_tree(layout, &layout.bin_dir(), &mut segments, &mut manifest, 0)?;
-            segments.pop();
-        }
-        if layout.app_dir().is_dir() {
-            manifest.directories.push(APP_DIR.to_owned());
-            segments.push(APP_DIR.to_owned());
-            collect_tree(layout, &layout.app_dir(), &mut segments, &mut manifest, 0)?;
-            segments.pop();
+        for (name, path) in [(BIN_DIR, layout.bin_dir()), (APP_DIR, layout.app_dir())] {
+            if let Some(safe) = crate::paths::check_existing_within(root, &path)? {
+                let metadata = fs::symlink_metadata(&safe).map_err(|error| {
+                    InstallError::io(
+                        format!("failed to inspect {}", safe.display()),
+                        error,
+                    )
+                })?;
+                if metadata.is_dir() {
+                    manifest.directories.push(name.to_owned());
+                    segments.push(name.to_owned());
+                    collect_tree(layout, &safe, &mut segments, &mut manifest, 0)?;
+                    segments.pop();
+                }
+            }
         }
 
-        if layout.current_pointer_path().is_file() {
-            manifest.files.push(scan_file(
-                CURRENT_POINTER_FILE,
-                &layout.current_pointer_path(),
-            )?);
+        if let Some(safe) =
+            crate::paths::check_existing_within(root, &layout.current_pointer_path())?
+        {
+            let metadata = fs::symlink_metadata(&safe).map_err(|error| {
+                InstallError::io(format!("failed to inspect {}", safe.display()), error)
+            })?;
+            if metadata.is_file() {
+                manifest
+                    .files
+                    .push(scan_file(CURRENT_POINTER_FILE, &safe)?);
+            }
         }
 
         for (name, path) in [
@@ -408,8 +452,16 @@ impl InstallManifest {
             (CACHE_DIR, layout.cache_dir()),
             (LOGS_DIR, layout.logs_dir()),
         ] {
-            if path.is_dir() {
-                manifest.directories.push(name.to_owned());
+            if let Some(safe) = crate::paths::check_existing_within(root, &path)? {
+                let metadata = fs::symlink_metadata(&safe).map_err(|error| {
+                    InstallError::io(
+                        format!("failed to inspect {}", safe.display()),
+                        error,
+                    )
+                })?;
+                if metadata.is_dir() {
+                    manifest.directories.push(name.to_owned());
+                }
             }
         }
 
@@ -429,11 +481,23 @@ impl InstallManifest {
                 ),
             });
         }
-        manifest.updater_binary = if layout.updater_path().is_file() {
-            Some(UPDATER_RELATIVE.to_owned())
-        } else {
-            None
-        };
+        manifest.updater_binary =
+            match crate::paths::check_existing_within(root, &layout.updater_path())? {
+                Some(safe) => {
+                    let metadata = fs::symlink_metadata(&safe).map_err(|error| {
+                        InstallError::io(
+                            format!("failed to inspect {}", safe.display()),
+                            error,
+                        )
+                    })?;
+                    if metadata.is_file() {
+                        Some(UPDATER_RELATIVE.to_owned())
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            };
         Ok(manifest)
     }
 }
@@ -474,7 +538,7 @@ fn collect_tree(
         let entry = entry.map_err(|error| {
             InstallError::io(format!("failed to read {}", directory.display()), error)
         })?;
-        let file_type = entry.file_type().map_err(|error| {
+        let metadata = fs::symlink_metadata(&entry.path()).map_err(|error| {
             InstallError::io(format!("failed to inspect {}", entry.path().display()), error)
         })?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -485,14 +549,14 @@ fn collect_tree(
         }
         segments.push(name);
         let relative = segments.join("/");
-        if file_type.is_symlink() {
+        if crate::paths::metadata_is_link_or_reparse(&metadata) {
             segments.pop();
             continue;
         }
-        if file_type.is_dir() {
+        if metadata.is_dir() {
             manifest.directories.push(relative.clone());
             collect_tree(layout, &entry.path(), segments, manifest, depth + 1)?;
-        } else if file_type.is_file() {
+        } else if metadata.is_file() {
             manifest
                 .files
                 .push(scan_file(&relative, &entry.path())?);

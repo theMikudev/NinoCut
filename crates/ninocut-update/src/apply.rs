@@ -1,12 +1,16 @@
 //! Applying a staged update: swap, atomic pointer, relaunch, rollback, cleanup.
 
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use ninocut_install::paths::{
+    check_existing_within, metadata_is_link_or_reparse, open_root, remove_dir_all_within,
+    remove_file_within, rename_within,
+};
 use ninocut_install::{
-    ENGINE_RELATIVE, InstallLayout, InstallManifest, CurrentPointer, Version, hash_file,
+    ENGINE_RELATIVE, InstallError, InstallLayout, InstallManifest, CurrentPointer, Version,
+    hash_file,
 };
 
 use crate::error::UpdateError;
@@ -159,38 +163,57 @@ impl<'a> Updater<'a> {
 
     /// Repair an interrupted swap and remove stale staging.
     pub fn recover(&self) -> Result<RecoveryReport, UpdateError> {
+        let root = self.layout.root();
+        let root_exists = match open_root(root) {
+            Ok(_) => true,
+            Err(InstallError::NotFound { .. }) => false,
+            Err(error) => return Err(error.into()),
+        };
         let backup = self.layout.bin_dir().join(ROLLBACK_BACKUP_NAME);
         let engine = self.layout.engine_path();
         let pointer = CurrentPointer::read(&self.layout)?;
         let manifest = InstallManifest::read_optional(&self.layout)?;
         let mut restored_backup = false;
 
-        if backup.exists() {
-            let engine_matches = engine_matches_manifest(&self.layout, manifest.as_ref());
-            if engine_matches {
-                // The active engine already belongs to the recorded manifest;
-                // the backup is a stale artifact from a completed swap.
-                let _ = fs::remove_file(&backup);
-            } else {
-                if engine.exists() {
-                    fs::remove_file(&engine).map_err(|error| {
-                        UpdateError::io(
-                            format!("failed to remove {}", engine.display()),
-                            error,
-                        )
-                    })?;
-                }
-                fs::rename(&backup, &engine).map_err(|error| {
+        if root_exists {
+            if let Some(existing_backup) = check_existing_within(root, &backup)? {
+                let metadata = fs::symlink_metadata(&existing_backup).map_err(|error| {
                     UpdateError::io(
-                        format!(
-                            "failed to restore {} from {}",
-                            engine.display(),
-                            backup.display()
-                        ),
+                        format!("failed to inspect {}", existing_backup.display()),
                         error,
                     )
                 })?;
-                restored_backup = true;
+                if metadata_is_link_or_reparse(&metadata) || !metadata.is_file() {
+                    return Err(UpdateError::invalid(format!(
+                        "rollback backup {} is not a regular file",
+                        backup.display()
+                    )));
+                }
+                let engine_matches = engine_matches_manifest(&self.layout, manifest.as_ref());
+                if engine_matches {
+                    // The active engine already belongs to the recorded manifest;
+                    // the backup is a stale artifact from a completed swap.
+                    remove_file_within(root, &backup)?;
+                } else {
+                    if let Some(existing_engine) = check_existing_within(root, &engine)? {
+                        let metadata =
+                            fs::symlink_metadata(&existing_engine).map_err(|error| {
+                                UpdateError::io(
+                                    format!("failed to inspect {}", existing_engine.display()),
+                                    error,
+                                )
+                            })?;
+                        if metadata_is_link_or_reparse(&metadata) || !metadata.is_file() {
+                            return Err(UpdateError::invalid(format!(
+                                "active engine {} is not a regular file",
+                                engine.display()
+                            )));
+                        }
+                        remove_file_within(root, &engine)?;
+                    }
+                    rename_within(root, &backup, &engine)?;
+                    restored_backup = true;
+                }
             }
         }
 
@@ -262,6 +285,28 @@ impl<'a> Updater<'a> {
             }
         }
 
+        let root = self.layout.root();
+        let Some(safe_staged_engine) = check_existing_within(root, &staged.engine)? else {
+            return Err(UpdateError::invalid(format!(
+                "staged engine {} is missing",
+                staged.engine.display()
+            )));
+        };
+        let staged_engine_metadata = fs::symlink_metadata(&safe_staged_engine).map_err(|error| {
+            UpdateError::io(
+                format!("failed to inspect {}", safe_staged_engine.display()),
+                error,
+            )
+        })?;
+        if metadata_is_link_or_reparse(&staged_engine_metadata)
+            || !staged_engine_metadata.is_file()
+        {
+            return Err(UpdateError::invalid(format!(
+                "staged engine {} is not a regular file",
+                staged.engine.display()
+            )));
+        }
+
         let health_args: Vec<String> =
             HEALTH_CHECK_ARGS.iter().map(|arg| (*arg).to_owned()).collect();
         self.boundary
@@ -280,48 +325,66 @@ impl<'a> Updater<'a> {
             .map(|pointer| pointer.version.clone())
             .or_else(|| installed.clone());
         let new_directory = self.layout.version_dir(&request.version);
-        if new_directory.exists() {
-            // The pointer never referenced this version, so it is a leftover
-            // from an interrupted update. Replace it with the verified payload.
-            fs::remove_dir_all(&new_directory).map_err(|error| {
-                UpdateError::io(
-                    format!(
-                        "failed to remove leftover version directory {}",
-                        new_directory.display()
-                    ),
-                    error,
-                )
-            })?;
-        }
         let backup = self.layout.bin_dir().join(ROLLBACK_BACKUP_NAME);
-        if backup.exists() {
-            let _ = fs::remove_file(&backup);
+
+        // Validate every pre-existing destination before changing anything so
+        // a symlink, junction, or reparse point refuses the update without
+        // leaving a half-applied layout.
+        let engine = self.layout.engine_path();
+        let engine_exists = match check_existing_within(root, &engine)? {
+            Some(existing_engine) => {
+                let metadata = fs::symlink_metadata(&existing_engine).map_err(|error| {
+                    UpdateError::io(
+                        format!("failed to inspect {}", existing_engine.display()),
+                        error,
+                    )
+                })?;
+                if metadata_is_link_or_reparse(&metadata) || !metadata.is_file() {
+                    return Err(UpdateError::invalid(format!(
+                        "active engine {} is not a regular file",
+                        engine.display()
+                    )));
+                }
+                true
+            }
+            None => false,
+        };
+        let backup_exists = match check_existing_within(root, &backup)? {
+            Some(existing_backup) => {
+                let metadata = fs::symlink_metadata(&existing_backup).map_err(|error| {
+                    UpdateError::io(
+                        format!("failed to inspect {}", existing_backup.display()),
+                        error,
+                    )
+                })?;
+                if metadata_is_link_or_reparse(&metadata) || !metadata.is_file() {
+                    return Err(UpdateError::invalid(format!(
+                        "rollback backup {} is not a regular file",
+                        backup.display()
+                    )));
+                }
+                true
+            }
+            None => false,
+        };
+
+        // The pointer never referenced this version, so it is a leftover
+        // from an interrupted update. Replace it with the verified payload.
+        // A pre-existing symlink, junction, or reparse point is refused.
+        remove_dir_all_within(root, &new_directory)?;
+        if backup_exists {
+            remove_file_within(root, &backup)?;
         }
 
         // Commit the staged application directory.
-        fs::rename(&staged.directory, &new_directory).map_err(|error| {
-            UpdateError::io(
-                format!(
-                    "failed to activate {} as {}",
-                    staged.directory.display(),
-                    new_directory.display()
-                ),
-                error,
-            )
-        })?;
+        rename_within(root, &staged.directory, &new_directory)?;
 
         // Swap the engine, keeping the old one for rollback. The running engine
         // has already exited, so nothing replaces itself in place.
-        let engine = self.layout.engine_path();
-        if engine.exists() {
-            fs::rename(&engine, &backup).map_err(|error| {
-                UpdateError::io(
-                    format!("failed to stage the previous engine at {}", backup.display()),
-                    error,
-                )
-            })?;
+        if engine_exists {
+            rename_within(root, &engine, &backup)?;
         }
-        if let Err(error) = fs::rename(&staged.engine, &engine) {
+        if let Err(error) = rename_within(root, &staged.engine, &engine) {
             let reason = format!("failed to move the new engine into place: {error}");
             return self.rollback(
                 &request.version,
@@ -365,13 +428,11 @@ impl<'a> Updater<'a> {
         };
 
         stage_guard.disarm();
-        if backup.exists() {
-            if let Err(error) = fs::remove_file(&backup) {
-                // A leftover backup is harmless: recovery removes it next run.
-                let _ = error;
-            }
-        }
-        let _ = fs::remove_file(staged_engine_path(&self.layout, &request.version));
+        let _ = remove_file_within(root, &backup);
+        let _ = remove_file_within(
+            root,
+            &staged_engine_path(&self.layout, &request.version),
+        );
         let (removed_versions, cleanup_errors) =
             cleanup_versions(&self.layout, &request.version, request.keep_versions);
         let manifest = InstallManifest::scan(&self.layout, &request.version)?;
@@ -398,19 +459,54 @@ impl<'a> Updater<'a> {
         reason: String,
     ) -> Result<UpdateReport, UpdateError> {
         let mut errors = Vec::new();
+        let root = self.layout.root();
         let engine = self.layout.engine_path();
 
-        if engine.exists() {
-            if let Err(error) = fs::remove_file(&engine) {
-                errors.push(format!("remove {}: {error}", engine.display()));
+        // Inspect the backup before removing the active engine so a linked or
+        // invalid backup cannot leave the installation without an engine.
+        let mut backup_ready = true;
+        let backup_present = match check_existing_within(root, backup) {
+            Ok(Some(existing_backup)) => match fs::symlink_metadata(&existing_backup) {
+                Ok(metadata)
+                    if !metadata_is_link_or_reparse(&metadata) && metadata.is_file() =>
+                {
+                    true
+                }
+                Ok(_) => {
+                    errors.push(format!(
+                        "rollback backup {} is not a regular file",
+                        backup.display()
+                    ));
+                    backup_ready = false;
+                    false
+                }
+                Err(error) => {
+                    errors.push(format!("inspect {}: {error}", backup.display()));
+                    backup_ready = false;
+                    false
+                }
+            },
+            Ok(None) => false,
+            Err(error) => {
+                errors.push(format!("inspect {}: {error}", backup.display()));
+                backup_ready = false;
+                false
             }
-        }
-        if backup.exists() {
-            if let Err(error) = fs::rename(backup, &engine) {
-                errors.push(format!(
-                    "restore {}: {error}",
-                    engine.display()
-                ));
+        };
+        if backup_ready {
+            match check_existing_within(root, &engine) {
+                Ok(Some(_)) => {
+                    if let Err(error) = remove_file_within(root, &engine) {
+                        errors.push(format!("remove {}: {error}", engine.display()));
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => errors.push(format!("inspect {}: {error}", engine.display())),
+            }
+            if backup_present {
+                if let Err(error) = rename_within(root, backup, &engine) {
+                    errors.push(format!("restore {}: {error}", engine.display()));
+                }
             }
         }
         if let Some(pointer) = previous_pointer {
@@ -423,24 +519,17 @@ impl<'a> Updater<'a> {
             if let Err(error) = pointer.write_atomic(&self.layout) {
                 errors.push(format!("restore current.json: {error}"));
             }
-        } else if let Err(error) = fs::remove_file(self.layout.current_pointer_path()) {
-            if error.kind() != io::ErrorKind::NotFound {
-                errors.push(format!("remove current.json: {error}"));
-            }
+        } else if let Err(error) = remove_file_within(root, &self.layout.current_pointer_path()) {
+            errors.push(format!("remove current.json: {error}"));
         }
 
-        if new_directory.exists() {
-            if let Err(error) = fs::remove_dir_all(new_directory) {
-                errors.push(format!(
-                    "remove {}: {error}",
-                    new_directory.display()
-                ));
-            }
+        if let Err(error) = remove_dir_all_within(root, new_directory) {
+            errors.push(format!("remove {}: {error}", new_directory.display()));
         }
         if let Err(error) = cleanup_staging(&self.layout) {
             errors.push(format!("clean staging: {error}"));
         }
-        let _ = fs::remove_file(staged_engine_path(&self.layout, version));
+        let _ = remove_file_within(root, &staged_engine_path(&self.layout, version));
 
         if let Some(previous_version) = previous_version {
             match InstallManifest::scan(&self.layout, previous_version) {
@@ -486,28 +575,37 @@ impl StageGuard<'_> {
 impl Drop for StageGuard<'_> {
     fn drop(&mut self) {
         if self.active {
-            let _ = fs::remove_dir_all(staging_dir(self.layout, self.version));
-            let _ = fs::remove_file(staged_engine_path(self.layout, self.version));
+            let root = self.layout.root();
+            let _ = remove_dir_all_within(root, &staging_dir(self.layout, self.version));
+            let _ = remove_file_within(root, &staged_engine_path(self.layout, self.version));
         }
     }
 }
 
 fn cleanup_metadata_temps(layout: &InstallLayout) -> Vec<String> {
     let mut removed = Vec::new();
-    if !layout.root().is_dir() {
+    let root = layout.root();
+    let Ok(safe_root) = open_root(root) else {
         return removed;
-    }
-    let Ok(entries) = fs::read_dir(layout.root()) else {
+    };
+    let Ok(entries) = fs::read_dir(&safe_root) else {
         return removed;
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("current.json.tmp-")
-            || name.starts_with("install-manifest.json.tmp-")
+        if !(name.starts_with("current.json.tmp-")
+            || name.starts_with("install-manifest.json.tmp-"))
         {
-            if fs::remove_file(entry.path()).is_ok() {
-                removed.push(name);
-            }
+            continue;
+        }
+        let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if metadata_is_link_or_reparse(&metadata) || !metadata.is_file() {
+            continue;
+        }
+        if matches!(remove_file_within(root, &root.join(&name)), Ok(true)) {
+            removed.push(name);
         }
     }
     removed
@@ -521,10 +619,16 @@ fn cleanup_versions(
     let mut removed = Vec::new();
     let mut errors = Vec::new();
     let keep_old = keep.max(1).saturating_sub(1);
-    if !layout.app_dir().is_dir() {
-        return (removed, errors);
-    }
-    let entries = match fs::read_dir(layout.app_dir()) {
+    let root = layout.root();
+    let safe_app = match check_existing_within(root, &layout.app_dir()) {
+        Ok(Some(path)) => path,
+        Ok(None) => return (removed, errors),
+        Err(error) => {
+            errors.push(format!("resolve {}: {error}", layout.app_dir().display()));
+            return (removed, errors);
+        }
+    };
+    let entries = match fs::read_dir(&safe_app) {
         Ok(entries) => entries,
         Err(error) => {
             errors.push(format!("read {}: {error}", layout.app_dir().display()));
@@ -536,10 +640,6 @@ fn cleanup_versions(
         let Ok(entry) = entry else {
             continue;
         };
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
         let name = entry.file_name().to_string_lossy().into_owned();
         let Ok(version) = name.parse::<Version>() else {
             continue;
@@ -547,12 +647,32 @@ fn cleanup_versions(
         if &version == current {
             continue;
         }
-        old_versions.push((version, path));
+        let path = layout.app_dir().join(&name);
+        let metadata = match fs::symlink_metadata(entry.path()) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                errors.push(format!("inspect {}: {error}", path.display()));
+                continue;
+            }
+        };
+        if metadata_is_link_or_reparse(&metadata) {
+            old_versions.push((version, path, false));
+        } else if metadata.is_dir() {
+            old_versions.push((version, path, true));
+        }
     }
     old_versions.sort_by(|left, right| right.0.cmp(&left.0));
-    for (version, path) in old_versions.into_iter().skip(keep_old) {
-        match fs::remove_dir_all(&path) {
-            Ok(()) => removed.push(version.to_string()),
+    for (version, path, real_directory) in old_versions.into_iter().skip(keep_old) {
+        if !real_directory {
+            errors.push(format!(
+                "refusing to remove linked version directory {}",
+                path.display()
+            ));
+            continue;
+        }
+        match remove_dir_all_within(root, &path) {
+            Ok(true) => removed.push(version.to_string()),
+            Ok(false) => {}
             Err(error) => errors.push(format!("remove {}: {error}", path.display())),
         }
     }
@@ -567,7 +687,13 @@ fn engine_matches_manifest(
         return false;
     };
     let engine = layout.engine_path();
-    if !engine.is_file() {
+    let Ok(Some(engine)) = check_existing_within(layout.root(), &engine) else {
+        return false;
+    };
+    let Ok(metadata) = fs::symlink_metadata(&engine) else {
+        return false;
+    };
+    if metadata_is_link_or_reparse(&metadata) || !metadata.is_file() {
         return false;
     }
     let Ok(hash) = hash_file(&engine) else {
@@ -582,7 +708,17 @@ fn engine_matches_manifest(
 /// Check that the active engine still matches the active manifest.
 pub fn verify_active(layout: &InstallLayout) -> Result<bool, UpdateError> {
     let manifest = InstallManifest::read_layout(layout)?;
-    Ok(manifest.verify(layout)?.is_ok() && layout.engine_path().is_file())
+    let engine = match check_existing_within(layout.root(), &layout.engine_path())? {
+        Some(path) => path,
+        None => return Ok(false),
+    };
+    let metadata = fs::symlink_metadata(&engine).map_err(|error| {
+        UpdateError::io(format!("failed to inspect {}", engine.display()), error)
+    })?;
+    if metadata_is_link_or_reparse(&metadata) || !metadata.is_file() {
+        return Ok(false);
+    }
+    Ok(manifest.verify(layout)?.is_ok())
 }
 
 /// BLAKE3 hash of the active engine, useful for update reports.

@@ -1,12 +1,17 @@
 //! Installation from a release payload or from the currently running EXE.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::error::InstallError;
 use crate::layout::{APP_DIR, BIN_DIR, ENGINE_FILE, InstallLayout};
 use crate::manifest::InstallManifest;
-use crate::paths::{paths_equal, validate_install_root};
+use crate::paths::{
+    FileCopy, copy_file_atomic_within, ensure_directory_within, ensure_root_directory,
+    metadata_is_link_or_reparse, open_root, paths_equal, validate_install_root,
+    validate_relative_path,
+};
 use crate::pointer::CurrentPointer;
 use crate::process::{ProcessTable, SystemProcessTable};
 use crate::registry::{PathRegistry, add_path_entry, has_path_entry};
@@ -210,29 +215,29 @@ impl<'a> Installer<'a> {
 
     fn prepare_root(&self) -> Result<Option<InstallManifest>, InstallError> {
         let root = self.layout.root();
-        if root.exists() {
-            let metadata = fs::metadata(root).map_err(|error| {
-                InstallError::io(format!("failed to inspect {}", root.display()), error)
-            })?;
-            if !metadata.is_dir() {
-                return Err(InstallError::invalid_path(
-                    root.to_string_lossy(),
-                    "installation root exists and is not a directory",
-                ));
+        validate_install_root(root)?;
+        match fs::symlink_metadata(root) {
+            Ok(_) => {
+                let canonical = open_root(root)?;
+                let existing = InstallManifest::read_optional(&self.layout)?;
+                if existing.is_none() {
+                    let mut entries = fs::read_dir(&canonical).map_err(|error| {
+                        InstallError::io(format!("failed to read {}", root.display()), error)
+                    })?;
+                    if entries.next().is_some() {
+                        return Err(InstallError::UnrelatedDirectory {
+                            path: root.to_string_lossy().into_owned(),
+                        });
+                    }
+                }
+                Ok(existing)
             }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(InstallError::io(
+                format!("failed to inspect {}", root.display()),
+                error,
+            )),
         }
-        let existing = InstallManifest::read_optional(&self.layout)?;
-        if existing.is_none() && root.exists() {
-            let mut entries = fs::read_dir(root).map_err(|error| {
-                InstallError::io(format!("failed to read {}", root.display()), error)
-            })?;
-            if entries.next().is_some() {
-                return Err(InstallError::UnrelatedDirectory {
-                    path: root.to_string_lossy().into_owned(),
-                });
-            }
-        }
-        Ok(existing)
     }
 
     fn previous_version(
@@ -249,20 +254,15 @@ impl<'a> Installer<'a> {
     }
 
     fn ensure_directories(&self) -> Result<(), InstallError> {
+        ensure_root_directory(self.layout.root())?;
         for directory in [
-            self.layout.root().to_path_buf(),
             self.layout.bin_dir(),
             self.layout.app_dir(),
             self.layout.config_dir(),
             self.layout.cache_dir(),
             self.layout.logs_dir(),
         ] {
-            fs::create_dir_all(&directory).map_err(|error| {
-                InstallError::io(
-                    format!("failed to create {}", directory.display()),
-                    error,
-                )
-            })?;
+            ensure_directory_within(self.layout.root(), &directory)?;
         }
         Ok(())
     }
@@ -303,20 +303,27 @@ impl<'a> Installer<'a> {
                 ),
             });
         }
-        let outcome = copy_file_atomic(executable, &destination)?;
+        let outcome =
+            copy_file_atomic_within(self.layout.root(), executable, &destination)?;
         Ok(match outcome {
-            CopyOutcome::Copied => (1, 0),
-            CopyOutcome::Unchanged => (0, 1),
+            FileCopy::Copied => (1, 0),
+            FileCopy::Unchanged => (0, 1),
         })
     }
 
     fn copy_payload(&self, payload: &Path, version: &Version) -> Result<(usize, usize), InstallError> {
-        let metadata = fs::metadata(payload).map_err(|error| {
+        let metadata = fs::symlink_metadata(payload).map_err(|error| {
             InstallError::io(
                 format!("failed to inspect payload {}", payload.display()),
                 error,
             )
         })?;
+        if metadata_is_link_or_reparse(&metadata) {
+            return Err(InstallError::invalid_path(
+                payload.to_string_lossy(),
+                "release payload is a symlink, junction, or reparse point",
+            ));
+        }
         if !metadata.is_dir() {
             return Err(InstallError::invalid_path(
                 payload.to_string_lossy(),
@@ -324,7 +331,30 @@ impl<'a> Installer<'a> {
             ));
         }
         let payload_version = payload.join(APP_DIR).join(version.directory_name());
-        if !payload_version.is_dir() {
+        let version_metadata = match fs::symlink_metadata(&payload_version) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(InstallError::NotFound {
+                    what: format!(
+                        "version payload {} for version {version}",
+                        payload_version.display()
+                    ),
+                });
+            }
+            Err(error) => {
+                return Err(InstallError::io(
+                    format!("failed to inspect {}", payload_version.display()),
+                    error,
+                ));
+            }
+        };
+        if metadata_is_link_or_reparse(&version_metadata) {
+            return Err(InstallError::invalid_path(
+                payload_version.to_string_lossy(),
+                "version payload is a symlink, junction, or reparse point",
+            ));
+        }
+        if !version_metadata.is_dir() {
             return Err(InstallError::NotFound {
                 what: format!(
                     "version payload {} for version {version}",
@@ -333,7 +363,27 @@ impl<'a> Installer<'a> {
             });
         }
         let payload_engine = payload.join(BIN_DIR).join(ENGINE_FILE);
-        if !payload_engine.is_file() {
+        let engine_metadata = match fs::symlink_metadata(&payload_engine) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(InstallError::NotFound {
+                    what: format!("engine binary {}", payload_engine.display()),
+                });
+            }
+            Err(error) => {
+                return Err(InstallError::io(
+                    format!("failed to inspect {}", payload_engine.display()),
+                    error,
+                ));
+            }
+        };
+        if metadata_is_link_or_reparse(&engine_metadata) {
+            return Err(InstallError::invalid_path(
+                payload_engine.to_string_lossy(),
+                "engine binary is a symlink, junction, or reparse point",
+            ));
+        }
+        if !engine_metadata.is_file() {
             return Err(InstallError::NotFound {
                 what: format!("engine binary {}", payload_engine.display()),
             });
@@ -358,11 +408,20 @@ impl<'a> Installer<'a> {
         copied: &mut usize,
         unchanged: &mut usize,
     ) -> Result<(), InstallError> {
-        copy_tree_recursive(source, destination, "", copied, unchanged, 0)
+        copy_tree_recursive(
+            self.layout.root(),
+            source,
+            destination,
+            "",
+            copied,
+            unchanged,
+            0,
+        )
     }
 }
 
 fn copy_tree_recursive(
+    root: &Path,
     source: &Path,
     destination: &Path,
     relative: &str,
@@ -375,6 +434,21 @@ fn copy_tree_recursive(
             message: format!("payload directory {} is nested too deeply", source.display()),
         });
     }
+    let source_metadata = fs::symlink_metadata(source).map_err(|error| {
+        InstallError::io(format!("failed to inspect {}", source.display()), error)
+    })?;
+    if metadata_is_link_or_reparse(&source_metadata) {
+        return Err(InstallError::invalid_path(
+            source.to_string_lossy(),
+            "payload directory is a symlink, junction, or reparse point",
+        ));
+    }
+    if !source_metadata.is_dir() {
+        return Err(InstallError::invalid_path(
+            source.to_string_lossy(),
+            "payload directory is not a directory",
+        ));
+    }
     let entries = fs::read_dir(source).map_err(|error| {
         InstallError::io(format!("failed to read {}", source.display()), error)
     })?;
@@ -382,33 +456,32 @@ fn copy_tree_recursive(
         let entry = entry.map_err(|error| {
             InstallError::io(format!("failed to read {}", source.display()), error)
         })?;
-        let file_type = entry.file_type().map_err(|error| {
-            InstallError::io(format!("failed to inspect {}", entry.path().display()), error)
+        let path = entry.path();
+        let metadata = fs::symlink_metadata(&path).map_err(|error| {
+            InstallError::io(format!("failed to inspect {}", path.display()), error)
         })?;
-        if file_type.is_symlink() {
+        if metadata_is_link_or_reparse(&metadata) {
             return Err(InstallError::InvalidState {
                 message: format!(
-                    "release payload contains a symlink at {}",
-                    entry.path().display()
+                    "release payload contains a symlink, junction, or reparse point at {}",
+                    path.display()
                 ),
             });
         }
+        let file_type = metadata.file_type();
         let name = entry.file_name().to_string_lossy().into_owned();
         let child_relative = if relative.is_empty() {
             name.clone()
         } else {
             format!("{relative}/{name}")
         };
+        validate_relative_path(&child_relative)?;
         let destination_child = destination.join(&name);
         if file_type.is_dir() {
-            fs::create_dir_all(&destination_child).map_err(|error| {
-                InstallError::io(
-                    format!("failed to create {}", destination_child.display()),
-                    error,
-                )
-            })?;
+            ensure_directory_within(root, &destination_child)?;
             copy_tree_recursive(
-                &entry.path(),
+                root,
+                &path,
                 &destination_child,
                 &child_relative,
                 copied,
@@ -416,82 +489,14 @@ fn copy_tree_recursive(
                 depth + 1,
             )?;
         } else if file_type.is_file() {
-            crate::paths::validate_relative_path(&child_relative)?;
-            let outcome = copy_file_atomic(&entry.path(), &destination_child)?;
+            let outcome = copy_file_atomic_within(root, &path, &destination_child)?;
             match outcome {
-                CopyOutcome::Copied => *copied += 1,
-                CopyOutcome::Unchanged => *unchanged += 1,
+                FileCopy::Copied => *copied += 1,
+                FileCopy::Unchanged => *unchanged += 1,
             }
         }
     }
     Ok(())
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CopyOutcome {
-    Copied,
-    Unchanged,
-}
-
-fn copy_file_atomic(source: &Path, destination: &Path) -> Result<CopyOutcome, InstallError> {
-    let source_metadata = fs::metadata(source).map_err(|error| {
-        InstallError::io(format!("failed to inspect {}", source.display()), error)
-    })?;
-    if !source_metadata.is_file() {
-        return Err(InstallError::invalid_path(
-            source.to_string_lossy(),
-            "payload entry is not a regular file",
-        ));
-    }
-    if destination.is_file() {
-        let destination_metadata = fs::metadata(destination).map_err(|error| {
-            InstallError::io(
-                format!("failed to inspect {}", destination.display()),
-                error,
-            )
-        })?;
-        if destination_metadata.len() == source_metadata.len()
-            && crate::manifest::hash_file(source)? == crate::manifest::hash_file(destination)?
-        {
-            return Ok(CopyOutcome::Unchanged);
-        }
-    }
-    let parent = destination.parent().ok_or_else(|| {
-        InstallError::invalid_path(
-            destination.to_string_lossy(),
-            "destination has no parent directory",
-        )
-    })?;
-    fs::create_dir_all(parent).map_err(|error| {
-        InstallError::io(format!("failed to create {}", parent.display()), error)
-    })?;
-    let name = destination
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("file");
-    let temporary = parent.join(format!(".{name}.tmp-{}", std::process::id()));
-    fs::copy(source, &temporary).map_err(|error| {
-        InstallError::io(
-            format!(
-                "failed to copy {} to {}",
-                source.display(),
-                temporary.display()
-            ),
-            error,
-        )
-    })?;
-    if let Err(error) = fs::rename(&temporary, destination) {
-        let _ = fs::remove_file(&temporary);
-        return Err(InstallError::io(
-            format!(
-                "failed to move {} to {}",
-                temporary.display(),
-                destination.display()
-            ),
-            error,
-        ));
-    }
-    Ok(CopyOutcome::Copied)
 }
 
 #[cfg(test)]
