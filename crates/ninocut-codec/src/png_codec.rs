@@ -34,6 +34,7 @@
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::{CodecError, Frame, HdrFrame};
 
@@ -47,6 +48,9 @@ pub const MAX_PNG_INPUT_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_PNG_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 /// Intermediate buffer limit passed to the png decoder (64 MiB).
 pub const MAX_PNG_INTERMEDIATE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Number of entries in the 16-bit sRGB to linear f32 lookup table.
+const SRGB16_LINEAR_LUT_LEN: usize = 65_536;
 
 /// Straight-alpha RGBA16 frame in row-major order (16-bit sRGB-encoded
 /// samples, 4 u16 values per pixel).
@@ -254,12 +258,27 @@ pub fn decode_png(bytes: &[u8]) -> Result<Frame, CodecError> {
             info.bit_depth
         )));
     }
+    let decoded_len = validate_decoded_output_len(info.buffer_size(), buffer.len())?;
+    if info.color_type == png::ColorType::Rgba {
+        let expected_row = usize::try_from(info.width)
+            .ok()
+            .and_then(|width| width.checked_mul(4));
+        if expected_row == Some(info.line_size) {
+            let length = png_frame_length(info.width, info.height)?;
+            if decoded_len < length {
+                return Err(CodecError::Decode("truncated PNG scan line".to_string()));
+            }
+            buffer.truncate(length);
+            return Frame::new(info.width, info.height, buffer);
+        }
+    }
+    buffer.truncate(decoded_len);
     convert_frame(
         info.width,
         info.height,
         info.color_type,
         info.line_size,
-        &buffer[..info.buffer_size()],
+        &buffer,
     )
 }
 
@@ -483,6 +502,17 @@ fn srgb16_to_linear(value: u16) -> f32 {
     linear as f32
 }
 
+/// Thread-safe lookup table for the exact `srgb16_to_linear` transfer.
+fn srgb16_to_linear_lut() -> &'static [f32] {
+    static LUT: OnceLock<Vec<f32>> = OnceLock::new();
+    LUT.get_or_init(|| {
+        (0..SRGB16_LINEAR_LUT_LEN)
+            .map(|value| srgb16_to_linear(u16::try_from(value).unwrap_or(u16::MAX)))
+            .collect()
+    })
+    .as_slice()
+}
+
 fn linear_to_srgb16(value: f32) -> u16 {
     if value.is_nan() || value <= 0.0 {
         return 0;
@@ -532,11 +562,12 @@ fn linear_alpha_to_u16(value: f32) -> u16 {
 /// to 256 MiB (at most 16,777,216 pixels).
 pub fn decode_png_hdr(bytes: &[u8]) -> Result<HdrFrame, CodecError> {
     let frame = decode_png16_bounded(bytes, 16, "linear HDR output")?;
+    let lut = srgb16_to_linear_lut();
     let mut linear = Vec::with_capacity(frame.pixels().len());
     for pixel in frame.pixels().chunks_exact(4) {
-        linear.push(srgb16_to_linear(pixel[0]));
-        linear.push(srgb16_to_linear(pixel[1]));
-        linear.push(srgb16_to_linear(pixel[2]));
+        linear.push(lut[usize::from(pixel[0])]);
+        linear.push(lut[usize::from(pixel[1])]);
+        linear.push(lut[usize::from(pixel[2])]);
         linear.push(f32::from(pixel[3]) / 65535.0);
     }
     HdrFrame::new(frame.width(), frame.height(), linear).map_err(|error| {
@@ -617,15 +648,46 @@ pub fn decode_apng(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
                 "sub-frame APNG requires compositing and is not supported".to_string(),
             ));
         }
+        let decoded_len = validate_decoded_output_len(info.buffer_size(), buffer.len())?;
         frames.push(convert_frame(
             info.width,
             info.height,
             info.color_type,
             info.line_size,
-            &buffer[..info.buffer_size()],
+            &buffer[..decoded_len],
         )?);
     }
     Ok(frames)
+}
+
+fn png_frame_length(width: u32, height: u32) -> Result<usize, CodecError> {
+    let length = usize::try_from(width)
+        .ok()
+        .and_then(|width| {
+            usize::try_from(height)
+                .ok()
+                .and_then(|height| width.checked_mul(height))
+        })
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| CodecError::Unsupported("PNG dimensions overflow".to_string()))?;
+    if length as u64 > MAX_PNG_OUTPUT_BYTES as u64 {
+        return Err(CodecError::Unsupported(format!(
+            "PNG frame exceeds {MAX_PNG_OUTPUT_BYTES} bytes"
+        )));
+    }
+    Ok(length)
+}
+
+fn validate_decoded_output_len(
+    decoded_len: usize,
+    buffer_len: usize,
+) -> Result<usize, CodecError> {
+    if decoded_len > buffer_len {
+        return Err(CodecError::Decode(format!(
+            "PNG decoder reported {decoded_len} output bytes for a {buffer_len}-byte buffer"
+        )));
+    }
+    Ok(decoded_len)
 }
 
 fn convert_frame(
@@ -637,45 +699,59 @@ fn convert_frame(
 ) -> Result<Frame, CodecError> {
     let row_bytes = usize::try_from(line_size)
         .map_err(|_| CodecError::Decode("line size overflows usize".to_string()))?;
-    let length = usize::try_from(width)
-        .ok()
-        .and_then(|width| usize::try_from(height).ok().map(|height| width * height))
-        .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| CodecError::Unsupported("PNG dimensions overflow".to_string()))?;
-    if length as u64 > MAX_PNG_OUTPUT_BYTES as u64 {
-        return Err(CodecError::Unsupported(format!(
-            "PNG frame exceeds {MAX_PNG_OUTPUT_BYTES} bytes"
-        )));
+    let width_usize = usize::try_from(width)
+        .map_err(|_| CodecError::Decode("PNG width overflows usize".to_string()))?;
+    let height_usize = usize::try_from(height)
+        .map_err(|_| CodecError::Decode("PNG height overflows usize".to_string()))?;
+    let channels = match color_type {
+        png::ColorType::Grayscale => 1usize,
+        png::ColorType::GrayscaleAlpha => 2usize,
+        png::ColorType::Rgb => 3usize,
+        png::ColorType::Rgba => 4usize,
+        png::ColorType::Indexed => {
+            return Err(CodecError::Decode(
+                "indexed PNG was not expanded by normalization".to_string(),
+            ));
+        }
+    };
+    let expected_row = width_usize
+        .checked_mul(channels)
+        .ok_or_else(|| CodecError::Unsupported("PNG scan line size overflows".to_string()))?;
+    if row_bytes < expected_row {
+        return Err(CodecError::Decode("truncated PNG scan line".to_string()));
     }
-    let mut rgba = vec![0u8; length];
-    for y in 0..height as usize {
+    let length = png_frame_length(width, height)?;
+    let mut rgba = Vec::with_capacity(length);
+    for y in 0..height_usize {
+        let start = y
+            .checked_mul(row_bytes)
+            .ok_or_else(|| CodecError::Unsupported("PNG row offset overflows".to_string()))?;
         let row = source
-            .get(y * row_bytes..y * row_bytes + row_bytes)
+            .get(start..)
+            .and_then(|remaining| remaining.get(..row_bytes))
             .ok_or_else(|| CodecError::Decode("truncated PNG scan line".to_string()))?;
-        for x in 0..width as usize {
-            let target = (y * width as usize + x) * 4;
-            match color_type {
-                png::ColorType::Grayscale => {
-                    let value = row[x];
-                    rgba[target..target + 4].copy_from_slice(&[value, value, value, 255]);
+        let pixels = &row[..expected_row];
+        match color_type {
+            png::ColorType::Grayscale => {
+                for &value in pixels {
+                    rgba.extend_from_slice(&[value, value, value, 255]);
                 }
-                png::ColorType::GrayscaleAlpha => {
-                    let value = row[x * 2];
-                    rgba[target..target + 4]
-                        .copy_from_slice(&[value, value, value, row[x * 2 + 1]]);
+            }
+            png::ColorType::GrayscaleAlpha => {
+                for pair in pixels.chunks_exact(2) {
+                    rgba.extend_from_slice(&[pair[0], pair[0], pair[0], pair[1]]);
                 }
-                png::ColorType::Rgb => {
-                    rgba[target..target + 3].copy_from_slice(&row[x * 3..x * 3 + 3]);
-                    rgba[target + 3] = 255;
+            }
+            png::ColorType::Rgb => {
+                for rgb in pixels.chunks_exact(3) {
+                    rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
                 }
-                png::ColorType::Rgba => {
-                    rgba[target..target + 4].copy_from_slice(&row[x * 4..x * 4 + 4]);
-                }
-                png::ColorType::Indexed => {
-                    return Err(CodecError::Decode(
-                        "indexed PNG was not expanded by normalization".to_string(),
-                    ));
-                }
+            }
+            png::ColorType::Rgba => rgba.extend_from_slice(pixels),
+            png::ColorType::Indexed => {
+                return Err(CodecError::Decode(
+                    "indexed PNG was not expanded by normalization".to_string(),
+                ));
             }
         }
     }
@@ -731,4 +807,181 @@ pub fn read_png_sequence(directory: &Path) -> Result<Vec<Frame>, CodecError> {
             decode_png(&bytes)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn encode_raw_png(
+        width: u32,
+        height: u32,
+        color: png::ColorType,
+        depth: png::BitDepth,
+        data: &[u8],
+    ) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, width, height);
+            encoder.set_color(color);
+            encoder.set_depth(depth);
+            let mut writer = encoder.write_header().expect("write PNG header");
+            writer.write_image_data(data).expect("write PNG data");
+            writer.finish().expect("finish PNG");
+        }
+        bytes
+    }
+
+    #[test]
+    fn srgb16_linear_lut_matches_direct_formula_for_every_entry() {
+        let lut = srgb16_to_linear_lut();
+        assert_eq!(lut.len(), SRGB16_LINEAR_LUT_LEN);
+        for raw in 0..=u16::MAX {
+            let expected = srgb16_to_linear(raw);
+            let actual = lut[usize::from(raw)];
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "LUT mismatch at sample {raw}"
+            );
+        }
+        assert_eq!(lut[0].to_bits(), 0.0f32.to_bits());
+        assert_eq!(lut[usize::from(u16::MAX)].to_bits(), 1.0f32.to_bits());
+    }
+
+    #[test]
+    fn decode_png_hdr_uses_lut_bit_identically() {
+        let samples: [[u16; 4]; 5] = [
+            [0, 1, 0x0404, 0],
+            [0x0405, 0x7fff, 0x8000, 0x1234],
+            [0xabcd, 0xffff, 0x0f0f, 0x8000],
+            [0x3333, 0x6666, 0x9999, 0xcccc],
+            [0xffff, 0x0000, 0x0404, 0xffff],
+        ];
+        let mut pixels = Vec::new();
+        for pixel in samples {
+            pixels.extend_from_slice(&pixel);
+        }
+        let frame = Png16Frame::new(5, 1, pixels).expect("valid Png16Frame");
+        let bytes = encode_png16(&frame).expect("encode 16-bit PNG");
+        let hdr = decode_png_hdr(&bytes).expect("decode HDR PNG");
+        assert_eq!(hdr.width(), 5);
+        assert_eq!(hdr.height(), 1);
+        let mut expected = Vec::new();
+        for pixel in samples {
+            expected.push(srgb16_to_linear(pixel[0]));
+            expected.push(srgb16_to_linear(pixel[1]));
+            expected.push(srgb16_to_linear(pixel[2]));
+            expected.push(f32::from(pixel[3]) / 65535.0);
+        }
+        assert_eq!(hdr.pixels().len(), expected.len());
+        for (actual, expected) in hdr.pixels().iter().zip(expected.iter()) {
+            assert_eq!(actual.to_bits(), expected.to_bits());
+        }
+    }
+
+    #[test]
+    fn decode_png_rgba_direct_path_preserves_pixels_and_alpha() {
+        let mut pixels = Vec::new();
+        for index in 0..35u8 {
+            pixels.extend_from_slice(&[
+                index.wrapping_mul(7),
+                index.wrapping_mul(13),
+                index.wrapping_mul(29),
+                index.wrapping_mul(37),
+            ]);
+        }
+        let frame = Frame::new(7, 5, pixels).expect("valid frame");
+        let bytes = encode_png(&frame).expect("encode RGBA PNG");
+        let decoded = decode_png(&bytes).expect("decode RGBA PNG");
+        assert_eq!(decoded, frame);
+        assert_eq!(decoded.rgba().len(), 7 * 5 * 4);
+    }
+
+    #[test]
+    fn decode_png_non_rgba_color_types_normalize_to_rgba8() {
+        let gray = encode_raw_png(2, 2, png::ColorType::Grayscale, png::BitDepth::Eight, &[0, 64, 128, 255]);
+        let frame = decode_png(&gray).expect("decode grayscale");
+        assert_eq!(frame.width(), 2);
+        assert_eq!(frame.height(), 2);
+        assert_eq!(
+            frame.rgba(),
+            &[0, 0, 0, 255, 64, 64, 64, 255, 128, 128, 128, 255, 255, 255, 255, 255]
+        );
+
+        let gray_alpha = encode_raw_png(
+            2,
+            1,
+            png::ColorType::GrayscaleAlpha,
+            png::BitDepth::Eight,
+            &[10, 20, 30, 40],
+        );
+        let frame = decode_png(&gray_alpha).expect("decode grayscale alpha");
+        assert_eq!(frame.rgba(), &[10, 10, 10, 20, 30, 30, 30, 40]);
+
+        let rgb = encode_raw_png(
+            2,
+            1,
+            png::ColorType::Rgb,
+            png::BitDepth::Eight,
+            &[1, 2, 3, 4, 5, 6],
+        );
+        let frame = decode_png(&rgb).expect("decode RGB");
+        assert_eq!(frame.rgba(), &[1, 2, 3, 255, 4, 5, 6, 255]);
+
+        let mut indexed = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut indexed, 2, 1);
+            encoder.set_color(png::ColorType::Indexed);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_palette(vec![255, 0, 0, 0, 255, 0, 0, 0, 255]);
+            let mut writer = encoder.write_header().expect("write indexed header");
+            writer.write_image_data(&[1, 0]).expect("write indexed data");
+            writer.finish().expect("finish indexed PNG");
+        }
+        let frame = decode_png(&indexed).expect("decode indexed");
+        assert_eq!(frame.rgba(), &[0, 255, 0, 255, 255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn decode_png_16_bit_samples_use_high_byte() {
+        let data = [0x12u8, 0x34, 0xabu8, 0xcd, 0x00u8, 0xff];
+        let rgb16 = encode_raw_png(1, 1, png::ColorType::Rgb, png::BitDepth::Sixteen, &data);
+        let frame = decode_png(&rgb16).expect("decode 16-bit RGB");
+        assert_eq!(frame.rgba(), &[0x12, 0xab, 0x00, 255]);
+    }
+
+    #[test]
+    fn decode_png_and_apng_preserve_alpha_frames() {
+        let first = Frame::new(2, 2, vec![
+            255, 0, 0, 255, 0, 255, 0, 128,
+            0, 0, 255, 0, 255, 255, 255, 64,
+        ])
+        .expect("valid first frame");
+        let second = Frame::new(2, 2, vec![
+            10, 20, 30, 40, 50, 60, 70, 80,
+            90, 100, 110, 120, 130, 140, 150, 160,
+        ])
+        .expect("valid second frame");
+        let apng = crate::encode_apng(&[first.clone(), second.clone()], 1, 30)
+            .expect("encode APNG");
+        let frames = decode_apng(&apng).expect("decode APNG");
+        assert_eq!(frames, vec![first, second.clone()]);
+
+        let still = encode_png(&second).expect("encode still PNG");
+        let decoded = decode_png(&still).expect("decode still PNG");
+        assert_eq!(decoded, second);
+    }
+
+    #[test]
+    fn decode_png_rejects_truncated_output_buffers() {
+        let error = validate_decoded_output_len(9, 8).expect_err("must reject overflow");
+        assert_eq!(error.code(), "decode");
+        let frame = Frame::new(2, 2, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+            .expect("valid frame");
+        let bytes = encode_png(&frame).expect("encode PNG");
+        let truncated = &bytes[..bytes.len() / 2];
+        let error = decode_png(truncated).expect_err("truncated PNG must fail");
+        assert!(matches!(error, CodecError::Decode(_)));
+    }
 }
