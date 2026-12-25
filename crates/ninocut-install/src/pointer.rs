@@ -79,7 +79,25 @@ impl CurrentPointer {
     /// Read the pointer, returning `None` when the file does not exist.
     pub fn read(layout: &InstallLayout) -> Result<Option<Self>, InstallError> {
         let path = layout.current_pointer_path();
-        let text = match fs::read_to_string(&path) {
+        let existing = match crate::paths::check_existing_within(layout.root(), &path) {
+            Ok(Some(existing)) => existing,
+            Ok(None) => return Ok(None),
+            Err(InstallError::NotFound { .. }) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let metadata = fs::symlink_metadata(&existing).map_err(|error| {
+            InstallError::io(
+                format!("failed to inspect {}", existing.display()),
+                error,
+            )
+        })?;
+        if !metadata.is_file() {
+            return Err(InstallError::invalid_path(
+                existing.to_string_lossy(),
+                "current pointer is not a regular file",
+            ));
+        }
+        let text = match fs::read_to_string(&existing) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => {
@@ -100,43 +118,16 @@ impl CurrentPointer {
     /// Atomically replace the pointer.
     pub fn write_atomic(&self, layout: &InstallLayout) -> Result<(), InstallError> {
         self.validate(layout)?;
-        fs::create_dir_all(layout.root()).map_err(|error| {
-            InstallError::io(
-                format!("failed to create {}", layout.root().display()),
-                error,
-            )
-        })?;
         let destination = layout.current_pointer_path();
-        let temporary = destination.with_file_name(format!(
-            "{}.tmp-{}",
-            destination
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("current.json"),
-            std::process::id()
-        ));
         let json = serde_json::to_string_pretty(self).map_err(|source| InstallError::Json {
-            path: temporary.to_string_lossy().into_owned(),
+            path: destination.to_string_lossy().into_owned(),
             source,
         })?;
-        fs::write(&temporary, format!("{json}\n")).map_err(|error| {
-            InstallError::io(
-                format!("failed to write {}", temporary.display()),
-                error,
-            )
-        })?;
-        if let Err(error) = fs::rename(&temporary, &destination) {
-            let _ = fs::remove_file(&temporary);
-            return Err(InstallError::io(
-                format!(
-                    "failed to replace {} with {}",
-                    destination.display(),
-                    temporary.display()
-                ),
-                error,
-            ));
-        }
-        Ok(())
+        crate::paths::write_bytes_atomic_within(
+            layout.root(),
+            &destination,
+            format!("{json}\n").as_bytes(),
+        )
     }
 }
 

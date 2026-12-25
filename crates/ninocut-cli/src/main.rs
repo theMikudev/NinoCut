@@ -15641,7 +15641,15 @@ fn write_skills_to_dir(directory: &Path) -> Result<SkillExtractionReport, ErrorI
 }
 
 fn write_bundled_assets(layout: &InstallLayout, version: &Version) -> Result<usize, ErrorInfo> {
-    write_bundled_assets_to_dir(&layout.version_dir(version))
+    let mut written = 0usize;
+    let directory = layout.version_dir(version);
+    for (relative, bytes) in BUNDLED_ASSETS {
+        let destination = directory.join(relative);
+        ninocut_install::paths::write_bytes_atomic_within(layout.root(), &destination, bytes)
+            .map_err(install_error)?;
+        written += 1;
+    }
+    Ok(written)
 }
 
 fn write_bundled_assets_to_dir(root: &Path) -> Result<usize, ErrorInfo> {
@@ -15750,12 +15758,12 @@ fn install_from_local(
         .map_err(|error| ErrorInfo::io("locate current executable", error))?;
     let updater_path = asset_layout.updater_path();
     if !ninocut_install::paths_equal(&current_exe, &updater_path) {
-        if let Some(parent) = updater_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| ErrorInfo::io("create updater helper directory", error))?;
-        }
-        std::fs::copy(&current_exe, &updater_path)
-            .map_err(|error| ErrorInfo::io("write updater helper", error))?;
+        ninocut_install::paths::copy_file_atomic_within(
+            asset_layout.root(),
+            &current_exe,
+            &updater_path,
+        )
+        .map_err(install_error)?;
     }
     let manifest =
         InstallManifest::scan(&asset_layout, &report.version).map_err(install_error)?;
