@@ -1234,6 +1234,47 @@ pub fn plugin_source(
     source
 }
 
+/// Creates a directory symbolic link (Unix) or junction (Windows) for
+/// containment tests. Returns false when the platform refuses link creation.
+#[cfg(unix)]
+pub fn try_link_dir(target: &std::path::Path, link: &std::path::Path) -> bool {
+    std::os::unix::fs::symlink(target, link).is_ok()
+}
+
+#[cfg(windows)]
+pub fn try_link_dir(target: &std::path::Path, link: &std::path::Path) -> bool {
+    std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("mklink")
+        .arg("/J")
+        .arg(link)
+        .arg(target)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn try_link_dir(_target: &std::path::Path, _link: &std::path::Path) -> bool {
+    false
+}
+
+/// Removes a directory link created by [`try_link_dir`] without following it.
+#[cfg(unix)]
+pub fn remove_dir_link(link: &std::path::Path) {
+    let _ = std::fs::remove_file(link);
+}
+
+#[cfg(windows)]
+pub fn remove_dir_link(link: &std::path::Path) {
+    let _ = std::fs::remove_dir(link);
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn remove_dir_link(_link: &std::path::Path) {}
+
 /// An installed plugin plus its temporary root; dropping it removes the files.
 pub struct Fixture {
     pub root: PathBuf,

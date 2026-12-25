@@ -1,5 +1,7 @@
 //! Native .ncx package format, registry, skills, and asset integration tests.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
@@ -766,4 +768,95 @@ fn package_manifest_reuses_existing_plugin_manifest_validation() {
     assert_eq!(parsed.plugin.id, "com.example.direct");
     let plugin: PluginManifest = parsed.plugin;
     plugin.validate().unwrap();
+}
+
+#[test]
+fn installed_assets_reject_linked_assets_directory() {
+    let root = temp_root("linked-assets");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(outside.join("presets")).unwrap();
+    let sentinel = outside.join("sentinel.txt");
+    let outside_asset = outside.join("presets/soft.json");
+    std::fs::write(&sentinel, "outside-before").unwrap();
+    std::fs::write(&outside_asset, b"{\"outside\":true}").unwrap();
+    let outside_entries = std::fs::read_dir(&outside).unwrap().count();
+
+    let manifest = v3_manifest("com.example.linked-assets");
+    let bytes = package_bytes(&manifest, "1.0.0", WASM, true);
+    let package_path = write_package(&root, "plugin.ncx", &bytes);
+    let registry = PluginRegistry::new(root.join("registry")).unwrap();
+    let installed = registry.install_ncx(&package_path).unwrap();
+
+    let assets = installed.path.join("assets");
+    let backup = root.join("assets-backup");
+    std::fs::rename(&assets, &backup).unwrap();
+    if !common::try_link_dir(&outside, &assets) {
+        std::fs::rename(&backup, &assets).unwrap();
+        let _ = std::fs::remove_dir_all(root);
+        return;
+    }
+
+    assert_eq!(
+        installed
+            .read_asset("assets/presets/soft.json")
+            .unwrap_err()
+            .code(),
+        "plugin.unsafe_path"
+    );
+    assert_eq!(
+        registry
+            .get("com.example.linked-assets")
+            .unwrap_err()
+            .code(),
+        "plugin.unsafe_path"
+    );
+    let metadata = registry
+        .get_metadata("com.example.linked-assets")
+        .expect("metadata skips asset walk");
+    assert_eq!(
+        metadata.record.package.expect("package record").assets,
+        vec!["assets/presets/soft.json".to_string()]
+    );
+    assert_eq!(
+        registry
+            .remove("com.example.linked-assets")
+            .unwrap_err()
+            .code(),
+        "plugin.unsafe_path"
+    );
+    assert!(
+        installed.path.join("marketplace.json").is_file(),
+        "failed removal must restore the plugin directory"
+    );
+    assert_eq!(
+        registry
+            .update_ncx(&package_path)
+            .unwrap_err()
+            .code(),
+        "plugin.unsafe_path"
+    );
+    assert_eq!(
+        std::fs::read(&outside_asset).unwrap(),
+        b"{\"outside\":true}"
+    );
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "outside-before");
+    assert_eq!(
+        std::fs::read_dir(&outside).unwrap().count(),
+        outside_entries,
+        "outside directory must not be modified"
+    );
+
+    common::remove_dir_link(&assets);
+    std::fs::rename(&backup, &assets).unwrap();
+    assert_eq!(
+        installed.read_asset("assets/presets/soft.json").unwrap(),
+        b"{\"intensity\":0.5}"
+    );
+    registry
+        .remove("com.example.linked-assets")
+        .expect("valid remove");
+    assert!(registry.list().unwrap().is_empty());
+    assert_eq!(std::fs::read(&outside_asset).unwrap(), b"{\"outside\":true}");
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "outside-before");
+    let _ = std::fs::remove_dir_all(root);
 }

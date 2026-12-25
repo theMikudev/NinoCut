@@ -630,3 +630,326 @@ fn metadata_listing_validates_entrypoint_metadata_without_reading_it() {
     assert!(created.list_metadata().expect("metadata list").is_empty());
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn registry_rejects_linked_root_and_plugins_directory() {
+    let root = common::temp_root("registry-linked-dirs");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let sentinel = outside.join("sentinel.txt");
+    std::fs::write(&sentinel, "outside-before").unwrap();
+    let outside_entries = std::fs::read_dir(&outside).unwrap().count();
+
+    // A linked registry root is rejected by create and read-only paths.
+    let linked_root = root.join("linked-root");
+    if !common::try_link_dir(&outside, &linked_root) {
+        let _ = std::fs::remove_dir_all(root);
+        return;
+    }
+    let error = PluginRegistry::new(linked_root.clone()).expect_err("linked root");
+    assert_eq!(error.code(), "plugin.unsafe_path", "{error}");
+    let read_only = PluginRegistry::read_only(linked_root.clone());
+    assert_eq!(read_only.list().unwrap_err().code(), "plugin.unsafe_path");
+    assert_eq!(
+        read_only.list_metadata().unwrap_err().code(),
+        "plugin.unsafe_path"
+    );
+    assert_eq!(
+        read_only
+            .get_metadata("com.example.missing")
+            .unwrap_err()
+            .code(),
+        "plugin.unsafe_path"
+    );
+    common::remove_dir_link(&linked_root);
+
+    // A linked `plugins/` directory under a real root is rejected too.
+    let registry_root = root.join("registry");
+    std::fs::create_dir_all(&registry_root).unwrap();
+    let plugins = registry_root.join("plugins");
+    if !common::try_link_dir(&outside, &plugins) {
+        let _ = std::fs::remove_dir_all(root);
+        return;
+    }
+    let error = PluginRegistry::new(registry_root.clone()).expect_err("linked plugins");
+    assert_eq!(error.code(), "plugin.unsafe_path", "{error}");
+    let read_only = PluginRegistry::read_only(registry_root.clone());
+    assert_eq!(read_only.list().unwrap_err().code(), "plugin.unsafe_path");
+    assert_eq!(
+        read_only.list_metadata().unwrap_err().code(),
+        "plugin.unsafe_path"
+    );
+    assert_eq!(
+        read_only.get("com.example.missing").unwrap_err().code(),
+        "plugin.unsafe_path"
+    );
+    assert_eq!(
+        read_only
+            .get_metadata("com.example.missing")
+            .unwrap_err()
+            .code(),
+        "plugin.unsafe_path"
+    );
+    common::remove_dir_link(&plugins);
+
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "outside-before");
+    assert_eq!(
+        std::fs::read_dir(&outside).unwrap().count(),
+        outside_entries,
+        "outside directory must not be modified"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn install_update_and_remove_reject_linked_target_and_staging() {
+    let root = common::temp_root("registry-linked-install");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let sentinel = outside.join("sentinel.txt");
+    std::fs::write(&sentinel, "outside-before").unwrap();
+    let manifest = common::effect_manifest("com.example.linked-install", Vec::new());
+    let wasm = common::compile_wat(common::EFFECT_WAT);
+    let source = common::plugin_source(&root.join("install-source"), &manifest, &wasm, None);
+    let registry = PluginRegistry::new(root.join("registry")).unwrap();
+
+    // Pre-existing linked plugin destination directory.
+    let target = registry.root().join("plugins").join(&manifest.id);
+    if !common::try_link_dir(&outside, &target) {
+        let _ = std::fs::remove_dir_all(root);
+        return;
+    }
+    let error = registry
+        .install_local(&source, Some("1.0.0"))
+        .expect_err("linked target");
+    assert_eq!(error.code(), "plugin.unsafe_path", "{error}");
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "outside-before");
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
+    common::remove_dir_link(&target);
+
+    // Pre-existing linked staging directory blocks installs before writing.
+    let staging = registry.root().join("staging");
+    if !common::try_link_dir(&outside, &staging) {
+        let _ = std::fs::remove_dir_all(root);
+        return;
+    }
+    let error = registry
+        .install_local(&source, Some("1.0.0"))
+        .expect_err("linked staging");
+    assert_eq!(error.code(), "plugin.unsafe_path", "{error}");
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "outside-before");
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
+    common::remove_dir_link(&staging);
+
+    // Valid install, update, and remove still succeed.
+    let installed = registry
+        .install_local(&source, Some("1.0.0"))
+        .expect("valid install");
+    assert_eq!(installed.record.version, "1.0.0");
+
+    // Linked staging also blocks update and removal without mutation.
+    std::fs::remove_dir(registry.root().join("staging")).unwrap();
+    if common::try_link_dir(&outside, &registry.root().join("staging")) {
+        let error = registry
+            .update_from_bytes(&manifest, &wasm, "1.1.0", None, None)
+            .expect_err("update with linked staging");
+        assert_eq!(error.code(), "plugin.unsafe_path", "{error}");
+        let error = registry
+            .remove(&manifest.id)
+            .expect_err("remove with linked staging");
+        assert_eq!(error.code(), "plugin.unsafe_path", "{error}");
+        assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "outside-before");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
+        common::remove_dir_link(&registry.root().join("staging"));
+        assert_eq!(
+            registry.get(&manifest.id).expect("plugin intact").record.version,
+            "1.0.0"
+        );
+    }
+
+    let mut replacement = wasm.clone();
+    replacement.extend_from_slice(b"next");
+    let updated = registry
+        .update_from_bytes(&manifest, &replacement, "1.1.0", None, None)
+        .expect("valid update");
+    assert_eq!(updated.record.version, "1.1.0");
+    registry.remove(&manifest.id).expect("valid remove");
+    assert!(registry.list().expect("list").is_empty());
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "outside-before");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn registry_operations_reject_linked_plugin_directory() {
+    let root = common::temp_root("registry-linked-plugin-dir");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let sentinel = outside.join("sentinel.txt");
+    std::fs::write(&sentinel, "outside-before").unwrap();
+    let manifest = common::effect_manifest("com.example.linked-plugin", Vec::new());
+    let wasm = common::compile_wat(common::EFFECT_WAT);
+    let source = common::plugin_source(&root.join("plugin-source"), &manifest, &wasm, None);
+    let registry = PluginRegistry::new(root.join("registry")).unwrap();
+    let installed = registry
+        .install_local(&source, Some("1.0.0"))
+        .expect("install fixture");
+
+    let backup = root.join("plugin-backup");
+    std::fs::rename(&installed.path, &backup).unwrap();
+    if !common::try_link_dir(&outside, &installed.path) {
+        std::fs::rename(&backup, &installed.path).unwrap();
+        let _ = std::fs::remove_dir_all(root);
+        return;
+    }
+
+    let read_only = PluginRegistry::read_only(registry.root().to_path_buf());
+    assert_eq!(read_only.list().unwrap_err().code(), "plugin.unsafe_path");
+    assert_eq!(
+        read_only.list_metadata().unwrap_err().code(),
+        "plugin.unsafe_path"
+    );
+    assert_eq!(
+        registry.get(&manifest.id).unwrap_err().code(),
+        "plugin.unsafe_path"
+    );
+    assert_eq!(
+        registry
+            .get_metadata(&manifest.id)
+            .unwrap_err()
+            .code(),
+        "plugin.unsafe_path"
+    );
+    assert_eq!(
+        registry.remove(&manifest.id).unwrap_err().code(),
+        "plugin.unsafe_path"
+    );
+    assert_eq!(
+        registry
+            .update_from_bytes(&manifest, &wasm, "1.1.0", None, None)
+            .unwrap_err()
+            .code(),
+        "plugin.unsafe_path"
+    );
+    assert_eq!(
+        registry
+            .install_local(&source, Some("1.0.0"))
+            .unwrap_err()
+            .code(),
+        "plugin.unsafe_path"
+    );
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "outside-before");
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
+
+    common::remove_dir_link(&installed.path);
+    std::fs::rename(&backup, &installed.path).unwrap();
+    assert_eq!(
+        registry.get(&manifest.id).expect("restored plugin").record.version,
+        "1.0.0"
+    );
+    registry.remove(&manifest.id).expect("valid remove");
+    assert!(registry.list().expect("list").is_empty());
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "outside-before");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn skill_reads_and_removal_reject_linked_skill_directory() {
+    let root = common::temp_root("registry-linked-skills");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(outside.join("nested")).unwrap();
+    let sentinel = outside.join("sentinel.txt");
+    let outside_skill = outside.join("nested/SKILL.md");
+    std::fs::write(&sentinel, "outside-before").unwrap();
+    std::fs::write(&outside_skill, "# OUTSIDE-SKILL\n").unwrap();
+    let outside_entries = std::fs::read_dir(&outside).unwrap().count();
+
+    let wasm = common::compile_wat(common::V2_DEALLOC_WAT);
+
+    // A source skill directory link must be rejected before reading through it.
+    let mut linked_manifest = common::v3_manifest("com.example.linked-source-skill", Vec::new());
+    linked_manifest.skills = vec!["skills/nested/SKILL.md".to_string()];
+    let linked_source =
+        common::plugin_source(&root.join("linked-source-base"), &linked_manifest, &wasm, None);
+    if !common::try_link_dir(&outside, &linked_source.join("skills")) {
+        let _ = std::fs::remove_dir_all(root);
+        return;
+    }
+    let registry = PluginRegistry::new(root.join("registry")).unwrap();
+    let error = registry
+        .install_local(&linked_source, None)
+        .expect_err("linked source skill dir");
+    assert_eq!(error.code(), "plugin.unsafe_path", "{error}");
+    assert_eq!(std::fs::read(&outside_skill).unwrap(), b"# OUTSIDE-SKILL\n");
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "outside-before");
+    common::remove_dir_link(&linked_source.join("skills"));
+
+    // A valid install still succeeds.
+    let mut manifest = common::v3_manifest("com.example.linked-skills", Vec::new());
+    manifest.skills = vec![
+        "SKILL.md".to_string(),
+        "skills/nested/SKILL.md".to_string(),
+    ];
+    let source = common::plugin_source(&root.join("skill-source"), &manifest, &wasm, None);
+    std::fs::write(source.join("SKILL.md"), "# Root skill\n").unwrap();
+    std::fs::create_dir_all(source.join("skills/nested")).unwrap();
+    std::fs::write(source.join("skills/nested/SKILL.md"), "# Nested skill\n").unwrap();
+    let installed = registry
+        .install_local(&source, Some("1.0.0"))
+        .expect("install skills");
+
+    // Replacing the installed skills directory with a link is rejected on
+    // reads, updates, and removal, and removal restores the plugin intact.
+    let skills_backup = root.join("skills-backup");
+    std::fs::rename(installed.path.join("skills"), &skills_backup).unwrap();
+    if !common::try_link_dir(&outside, &installed.path.join("skills")) {
+        std::fs::rename(&skills_backup, installed.path.join("skills")).unwrap();
+        let _ = std::fs::remove_dir_all(root);
+        return;
+    }
+    assert_eq!(
+        installed.read_skills().unwrap_err().code(),
+        "plugin.unsafe_path"
+    );
+    assert_eq!(
+        registry.get(&manifest.id).unwrap_err().code(),
+        "plugin.unsafe_path"
+    );
+    let metadata = registry
+        .get_metadata(&manifest.id)
+        .expect("metadata skips skill reads");
+    assert_eq!(metadata.record.skills, manifest.skills);
+    assert_eq!(
+        registry.remove(&manifest.id).unwrap_err().code(),
+        "plugin.unsafe_path"
+    );
+    assert!(
+        installed.path.join("SKILL.md").is_file(),
+        "failed removal must restore the plugin directory"
+    );
+    assert_eq!(
+        registry
+            .update_from_bytes(&manifest, &wasm, "2.0.0", None, None)
+            .unwrap_err()
+            .code(),
+        "plugin.unsafe_path"
+    );
+    assert_eq!(std::fs::read(&outside_skill).unwrap(), b"# OUTSIDE-SKILL\n");
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "outside-before");
+    assert_eq!(
+        std::fs::read_dir(&outside).unwrap().count(),
+        outside_entries,
+        "outside directory must not be modified"
+    );
+
+    common::remove_dir_link(&installed.path.join("skills"));
+    std::fs::rename(&skills_backup, installed.path.join("skills")).unwrap();
+    assert_eq!(
+        installed.read_skills().expect("restored skills").len(),
+        2
+    );
+    registry.remove(&manifest.id).expect("valid remove");
+    assert!(registry.list().expect("list").is_empty());
+    assert_eq!(std::fs::read(&outside_skill).unwrap(), b"# OUTSIDE-SKILL\n");
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "outside-before");
+    let _ = std::fs::remove_dir_all(root);
+}

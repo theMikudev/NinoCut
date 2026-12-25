@@ -119,7 +119,13 @@ impl InstalledPlugin {
 
     /// Reads and validates installed plugin skill files in manifest order.
     pub fn read_skills(&self) -> PluginResult<Vec<(String, String)>> {
-        let skills = read_skill_files_from_dir(&self.path, &self.manifest)?;
+        let root = plugin_registry_root(&self.path).ok_or_else(|| {
+            PluginError::UnsafePath(format!(
+                "installed plugin path `{}` is not inside a plugin registry",
+                self.path.display()
+            ))
+        })?;
+        let skills = read_skill_files_from_dir(root, &self.path, &self.manifest)?;
         let mut entries = Vec::with_capacity(self.manifest.skills.len());
         for path in &self.manifest.skills {
             if let Some(bytes) = skills.get(path) {
@@ -159,7 +165,13 @@ impl InstalledPlugin {
                 self.record.id
             )));
         }
-        read_asset_file(&self.path, relative)
+        let root = plugin_registry_root(&self.path).ok_or_else(|| {
+            PluginError::UnsafePath(format!(
+                "installed plugin path `{}` is not inside a plugin registry",
+                self.path.display()
+            ))
+        })?;
+        read_asset_file(root, &self.path, relative)
     }
 }
 
@@ -172,7 +184,8 @@ pub struct PluginRegistry {
 impl PluginRegistry {
     /// Opens or creates a registry at `root`.
     pub fn new(root: PathBuf) -> PluginResult<Self> {
-        fs::create_dir_all(root.join(PLUGINS_DIR))?;
+        fsutil::ensure_root_dir(&root).map_err(map_fs_error)?;
+        fsutil::ensure_contained_dir(&root, &root.join(PLUGINS_DIR)).map_err(map_fs_error)?;
         Ok(Self { root })
     }
 
@@ -198,23 +211,27 @@ impl PluginRegistry {
 
     fn plugin_dirs(&self) -> PluginResult<Vec<(String, PathBuf)>> {
         let plugins_dir = self.plugins_dir();
-        if !plugins_dir.exists() {
+        if fsutil::existing_contained_dir(&self.root, &plugins_dir)
+            .map_err(map_fs_error)?
+            .is_none()
+        {
             return Ok(Vec::new());
         }
         let mut entries = Vec::new();
         for entry in fs::read_dir(&plugins_dir)? {
             let entry = entry?;
-            let file_type = entry.file_type()?;
-            if file_type.is_symlink() {
+            let path = entry.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            if fsutil::is_link_or_reparse(&metadata) {
                 return Err(PluginError::UnsafePath(format!(
-                    "plugin registry entry is a symlink: {}",
-                    entry.path().display()
+                    "plugin registry entry is a symbolic link, junction, or reparse point: {}",
+                    path.display()
                 )));
             }
-            if !file_type.is_dir() {
+            if !metadata.is_dir() {
                 continue;
             }
-            entries.push(entry.path());
+            entries.push(path);
         }
         entries.sort();
         let mut plugins = Vec::with_capacity(entries.len());
@@ -233,47 +250,64 @@ impl PluginRegistry {
     fn existing_plugin_dir(&self, id: &str) -> PluginResult<PathBuf> {
         validate_id(id)?;
         let path = self.plugins_dir().join(id);
-        match fs::symlink_metadata(&path) {
+        match fsutil::validate_contained_existing(&self.root, &path) {
             Ok(metadata) => {
-                if metadata.file_type().is_symlink() {
-                    return Err(PluginError::UnsafePath(format!(
-                        "installed plugin directory is a symlink: {}",
-                        path.display()
-                    )));
-                }
-                if !metadata.is_dir() {
-                    return Err(PluginError::NotFound(id.to_string()));
+                if metadata.is_dir() {
+                    Ok(path)
+                } else {
+                    Err(PluginError::NotFound(id.to_string()))
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(PluginError::NotFound(id.to_string()));
+                Err(PluginError::NotFound(id.to_string()))
             }
-            Err(error) => return Err(PluginError::Io(error)),
+            Err(error) => Err(map_fs_error(error)),
         }
-        Ok(path)
     }
 
     fn staging_dir(&self) -> PathBuf {
         self.root.join("staging")
     }
 
-    fn fresh_stage_path(&self, id: &str, tag: &str) -> PluginResult<PathBuf> {
+    fn fresh_stage_dir(&self, id: &str, tag: &str) -> PluginResult<PathBuf> {
         let staging = self.staging_dir();
-        fs::create_dir_all(&staging)?;
-        let unique = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
-        let safe_id: String = id
-            .chars()
-            .map(|character| {
-                if character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-') {
-                    character
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        Ok(staging.join(format!(
-            "{tag}-{safe_id}-{}-{unique}",
-            std::process::id()
+        fsutil::ensure_contained_dir(&self.root, &staging).map_err(map_fs_error)?;
+        let safe_id = safe_stage_id(id);
+        for _ in 0..128 {
+            let unique = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+            let candidate = staging.join(format!(
+                "{tag}-{safe_id}-{}-{unique}",
+                std::process::id()
+            ));
+            match fs::create_dir(&candidate) {
+                Ok(()) => return Ok(candidate),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(PluginError::Io(error)),
+            }
+        }
+        Err(PluginError::Io(io::Error::other(
+            "cannot allocate a unique plugin staging directory",
+        )))
+    }
+
+    fn fresh_staging_path(&self, id: &str, tag: &str) -> PluginResult<PathBuf> {
+        let staging = self.staging_dir();
+        fsutil::ensure_contained_dir(&self.root, &staging).map_err(map_fs_error)?;
+        let safe_id = safe_stage_id(id);
+        for _ in 0..128 {
+            let unique = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+            let candidate = staging.join(format!(
+                "{tag}-{safe_id}-{}-{unique}",
+                std::process::id()
+            ));
+            match fs::symlink_metadata(&candidate) {
+                Ok(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(candidate),
+                Err(error) => return Err(PluginError::Io(error)),
+            }
+        }
+        Err(PluginError::Io(io::Error::other(
+            "cannot allocate a unique plugin staging path",
         )))
     }
 
@@ -281,7 +315,7 @@ impl PluginRegistry {
     pub fn list(&self) -> PluginResult<Vec<InstalledPlugin>> {
         let mut plugins = Vec::new();
         for (id, path) in self.plugin_dirs()? {
-            plugins.push(read_installed_plugin(&path, &id)?);
+            plugins.push(read_installed_plugin(&self.root, &path, &id)?);
         }
         plugins.sort_by(|left, right| left.record.id.cmp(&right.record.id));
         Ok(plugins)
@@ -296,7 +330,7 @@ impl PluginRegistry {
     pub fn list_metadata(&self) -> PluginResult<Vec<InstalledPlugin>> {
         let mut plugins = Vec::new();
         for (id, path) in self.plugin_dirs()? {
-            plugins.push(read_installed_metadata_only(&path, &id)?);
+            plugins.push(read_installed_metadata_only(&self.root, &path, &id)?);
         }
         plugins.sort_by(|left, right| left.record.id.cmp(&right.record.id));
         Ok(plugins)
@@ -305,7 +339,7 @@ impl PluginRegistry {
     /// Returns one installed plugin by id after validating its files/checksum.
     pub fn get(&self, id: &str) -> PluginResult<InstalledPlugin> {
         let path = self.existing_plugin_dir(id)?;
-        read_installed_plugin(&path, id)
+        read_installed_plugin(&self.root, &path, id)
     }
 
     /// Returns one installed plugin by id using only manifest metadata,
@@ -315,7 +349,7 @@ impl PluginRegistry {
     /// bodies, or package asset trees.
     pub fn get_metadata(&self, id: &str) -> PluginResult<InstalledPlugin> {
         let path = self.existing_plugin_dir(id)?;
-        read_installed_metadata_only(&path, id)
+        read_installed_metadata_only(&self.root, &path, id)
     }
 
     /// Installs a local development plugin directory containing `marketplace.json`
@@ -335,9 +369,9 @@ impl PluginRegistry {
             }
             Err(error) => return Err(PluginError::Io(error)),
         };
-        if metadata.file_type().is_symlink() {
+        if fsutil::is_link_or_reparse(&metadata) {
             return Err(PluginError::UnsafePath(format!(
-                "plugin source directory is a symlink: {}",
+                "plugin source directory is a symbolic link, junction, or reparse point: {}",
                 source.display()
             )));
         }
@@ -367,7 +401,7 @@ impl PluginRegistry {
             }
         }
 
-        let skills = read_skill_files_from_dir(source, &manifest)?;
+        let skills = read_skill_files_from_dir(source, source, &manifest)?;
         let version = version.unwrap_or(DEFAULT_LOCAL_VERSION);
         validate_version(version)?;
         self.install_package(
@@ -579,17 +613,13 @@ impl PluginRegistry {
                 })?;
             }
         }
-        let target = self.plugins_dir().join(&manifest.id);
-        match fs::symlink_metadata(&target) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(PluginError::UnsafePath(format!(
-                    "installed plugin path is a symlink: {}",
-                    target.display()
-                )));
-            }
+        let plugins_dir = self.plugins_dir();
+        fsutil::ensure_contained_dir(&self.root, &plugins_dir).map_err(map_fs_error)?;
+        let target = plugins_dir.join(&manifest.id);
+        match fsutil::validate_contained_existing(&self.root, &target) {
             Ok(_) => return Err(PluginError::AlreadyInstalled(manifest.id.clone())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(PluginError::Io(error)),
+            Err(error) => return Err(map_fs_error(error)),
         }
         let checksum = blake3_hex(wasm);
         let record = InstalledRecord {
@@ -605,14 +635,12 @@ impl PluginRegistry {
             skills: manifest.skills.clone(),
             package: package.cloned(),
         };
-        let stage = self.fresh_stage_path(&manifest.id, "install")?;
+        let stage = self.fresh_stage_dir(&manifest.id, "install")?;
         let result = (|| -> PluginResult<InstalledPlugin> {
-            write_package(&stage, manifest, wasm, readme, skills, assets, &record)?;
-            fs::rename(&stage, &target).map_err(|error| {
-                PluginError::Io(io::Error::new(
-                    error.kind(),
-                    format!("cannot publish installed plugin `{}`: {error}", manifest.id),
-                ))
+            write_package(&self.root, &stage, manifest, wasm, readme, skills, assets, &record)?;
+            fsutil::rename_contained(&self.root, &stage, &target).map_err(|error| {
+                let message = format!("cannot publish installed plugin `{}`: {error}", manifest.id);
+                map_rename_error(error, message)
             })?;
             Ok(InstalledPlugin {
                 record,
@@ -621,7 +649,7 @@ impl PluginRegistry {
             })
         })();
         if result.is_err() {
-            let _ = fs::remove_dir_all(&stage);
+            let _ = fsutil::remove_tree_contained(&self.root, &stage);
         }
         result
     }
@@ -761,34 +789,34 @@ impl PluginRegistry {
             package: package.cloned(),
         };
         let target = self.plugins_dir().join(&manifest.id);
-        let stage = self.fresh_stage_path(&manifest.id, "update")?;
-        let backup = self.fresh_stage_path(&manifest.id, "backup")?;
+        let stage = self.fresh_stage_dir(&manifest.id, "update")?;
+        let backup = self.fresh_staging_path(&manifest.id, "backup")?;
         let result = (|| -> PluginResult<InstalledPlugin> {
-            write_package(&stage, manifest, wasm, readme, skills, assets, &record)?;
-            fs::rename(&target, &backup).map_err(|error| {
-                PluginError::Io(io::Error::new(
-                    error.kind(),
-                    format!("cannot stage installed plugin `{}`: {error}", manifest.id),
-                ))
+            write_package(&self.root, &stage, manifest, wasm, readme, skills, assets, &record)?;
+            fsutil::rename_contained(&self.root, &target, &backup).map_err(|error| {
+                let message = format!("cannot stage installed plugin `{}`: {error}", manifest.id);
+                map_rename_error(error, message)
             })?;
-            if let Err(error) = fs::rename(&stage, &target) {
-                let restore = fs::rename(&backup, &target);
-                let _ = fs::remove_dir_all(&stage);
-                return Err(PluginError::Io(io::Error::new(
-                    error.kind(),
-                    match restore {
-                        Ok(()) => format!(
-                            "cannot replace installed plugin `{}`: {error}; previous version restored",
-                            manifest.id
-                        ),
-                        Err(restore_error) => format!(
-                            "cannot replace installed plugin `{}`: {error}; rollback failed: {restore_error}",
-                            manifest.id
-                        ),
-                    },
-                )));
+            if let Err(error) = fsutil::rename_contained(&self.root, &stage, &target) {
+                let restore = fsutil::rename_contained(&self.root, &backup, &target);
+                let _ = fsutil::remove_tree_contained(&self.root, &stage);
+                let message = match restore {
+                    Ok(()) => format!(
+                        "cannot replace installed plugin `{}`: {error}; previous version restored",
+                        manifest.id
+                    ),
+                    Err(restore_error) => format!(
+                        "cannot replace installed plugin `{}`: {error}; rollback failed: {restore_error}",
+                        manifest.id
+                    ),
+                };
+                return Err(if error.kind() == io::ErrorKind::InvalidInput {
+                    PluginError::UnsafePath(message)
+                } else {
+                    PluginError::Io(io::Error::new(error.kind(), message))
+                });
             }
-            let _ = fs::remove_dir_all(&backup);
+            let _ = fsutil::remove_tree_contained(&self.root, &backup);
             Ok(InstalledPlugin {
                 record,
                 manifest: manifest.clone(),
@@ -796,12 +824,17 @@ impl PluginRegistry {
             })
         })();
         if result.is_err() {
-            let _ = fs::remove_dir_all(&stage);
-            if !backup.exists() {
-                // Nothing to clean up when the backup was restored; if the
-                // stage failed before the swap the target is untouched.
-            } else if !target.exists() {
-                let _ = fs::rename(&backup, &target);
+            let _ = fsutil::remove_tree_contained(&self.root, &stage);
+            let backup_exists = matches!(
+                fs::symlink_metadata(&backup),
+                Ok(metadata) if !fsutil::is_link_or_reparse(&metadata)
+            );
+            let target_exists = matches!(
+                fs::symlink_metadata(&target),
+                Ok(metadata) if !fsutil::is_link_or_reparse(&metadata)
+            );
+            if backup_exists && !target_exists {
+                let _ = fsutil::rename_contained(&self.root, &backup, &target);
             }
         }
         result
@@ -819,7 +852,8 @@ impl PluginRegistry {
         let raw = serde_json::to_vec_pretty(&record).map_err(|error| {
             PluginError::invalid(format!("cannot serialize installed record: {error}"))
         })?;
-        fsutil::write_atomic(&plugin.path.join(RECORD_FILE), &raw)?;
+        let record_path = plugin.path.join(RECORD_FILE);
+        fsutil::write_atomic_contained(&self.root, &record_path, &raw).map_err(map_fs_error)?;
         Ok(InstalledPlugin {
             record,
             manifest: plugin.manifest,
@@ -829,46 +863,64 @@ impl PluginRegistry {
 
     /// Atomically removes an installed plugin.
     pub fn remove(&self, id: &str) -> PluginResult<()> {
-        validate_id(id)?;
-        let target = self.plugins_dir().join(id);
-        match fs::symlink_metadata(&target) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() {
-                    return Err(PluginError::UnsafePath(format!(
-                        "installed plugin directory is a symlink: {}",
-                        target.display()
-                    )));
-                }
-                if !metadata.is_dir() {
-                    return Err(PluginError::NotFound(id.to_string()));
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(PluginError::NotFound(id.to_string()));
-            }
-            Err(error) => return Err(PluginError::Io(error)),
-        }
-        let trash = self.fresh_stage_path(id, "remove")?;
-        fs::rename(&target, &trash).map_err(|error| {
-            PluginError::Io(io::Error::new(
-                error.kind(),
-                format!("cannot remove installed plugin `{id}`: {error}"),
-            ))
+        let target = self.existing_plugin_dir(id)?;
+        let trash = self.fresh_staging_path(id, "remove")?;
+        fsutil::rename_contained(&self.root, &target, &trash).map_err(|error| {
+            let message = format!("cannot remove installed plugin `{id}`: {error}");
+            map_rename_error(error, message)
         })?;
-        if let Err(error) = fs::remove_dir_all(&trash) {
-            let restore = fs::rename(&trash, &target);
-            return Err(PluginError::Io(io::Error::new(
-                error.kind(),
-                match restore {
-                    Ok(()) => format!("cannot remove installed plugin `{id}`: {error}; restored"),
-                    Err(restore_error) => format!(
-                        "cannot remove installed plugin `{id}`: {error}; restore failed: {restore_error}"
-                    ),
-                },
-            )));
+        if let Err(error) = fsutil::remove_tree_contained(&self.root, &trash) {
+            let restore = fsutil::rename_contained(&self.root, &trash, &target);
+            let message = match restore {
+                Ok(()) => format!("cannot remove installed plugin `{id}`: {error}; restored"),
+                Err(restore_error) => format!(
+                    "cannot remove installed plugin `{id}`: {error}; restore failed: {restore_error}"
+                ),
+            };
+            return Err(if error.kind() == io::ErrorKind::InvalidInput {
+                PluginError::UnsafePath(message)
+            } else {
+                PluginError::Io(io::Error::new(error.kind(), message))
+            });
         }
         Ok(())
     }
+}
+
+fn safe_stage_id(id: &str) -> String {
+    id.chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn map_fs_error(error: io::Error) -> PluginError {
+    if error.kind() == io::ErrorKind::InvalidInput {
+        PluginError::UnsafePath(error.to_string())
+    } else {
+        PluginError::Io(error)
+    }
+}
+
+fn map_rename_error(error: io::Error, message: String) -> PluginError {
+    if error.kind() == io::ErrorKind::InvalidInput {
+        PluginError::UnsafePath(message)
+    } else {
+        PluginError::Io(io::Error::new(error.kind(), message))
+    }
+}
+
+fn plugin_registry_root(plugin_path: &Path) -> Option<&Path> {
+    let plugins_dir = plugin_path.parent()?;
+    if plugins_dir.file_name()? != std::ffi::OsStr::new(PLUGINS_DIR) {
+        return None;
+    }
+    plugins_dir.parent()
 }
 
 fn validate_id(id: &str) -> PluginResult<()> {
@@ -903,9 +955,9 @@ fn read_source_file(path: &Path, max_bytes: u64, required: bool) -> PluginResult
         }
         Err(error) => return Err(PluginError::Io(error)),
     };
-    if metadata.file_type().is_symlink() {
+    if fsutil::is_link_or_reparse(&metadata) {
         return Err(PluginError::UnsafePath(format!(
-            "plugin source contains a symlink: {}",
+            "plugin source contains a symbolic link, junction, or reparse point: {}",
             path.display()
         )));
     }
@@ -962,6 +1014,7 @@ fn validate_skill_payloads(
 }
 
 fn read_skill_files_from_dir(
+    root: &Path,
     directory: &Path,
     manifest: &PluginManifest,
 ) -> PluginResult<BTreeMap<String, Vec<u8>>> {
@@ -969,39 +1022,21 @@ fn read_skill_files_from_dir(
     let mut total = 0u64;
     for path in &manifest.skills {
         validate_skill_path(path)?;
-        let mut current = directory.to_path_buf();
-        let components: Vec<&str> = path.split('/').collect();
-        for (index, component) in components.iter().enumerate() {
-            current.push(*component);
-            let metadata = match fs::symlink_metadata(&current) {
-                Ok(metadata) => metadata,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    return Err(PluginError::NotFound(format!(
-                        "plugin skill file `{path}` is missing"
-                    )));
+        let file_path = directory.join(path.as_str());
+        let bytes = fsutil::read_contained_file_bounded(root, &file_path, MAX_SKILL_FILE_BYTES)
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => PluginError::NotFound(format!(
+                    "plugin skill file `{path}` is missing"
+                )),
+                io::ErrorKind::InvalidInput => {
+                    PluginError::UnsafePath(format!("{}: {error}", file_path.display()))
                 }
-                Err(error) => return Err(PluginError::Io(error)),
-            };
-            if metadata.file_type().is_symlink() {
-                return Err(PluginError::UnsafePath(format!(
-                    "plugin skill path contains a symlink: {}",
-                    current.display()
-                )));
-            }
-            if index + 1 < components.len() {
-                if !metadata.is_dir() {
-                    return Err(PluginError::invalid(format!(
-                        "plugin skill path `{path}` parent is not a directory"
-                    )));
-                }
-            } else if !metadata.is_file() {
-                return Err(PluginError::invalid(format!(
-                    "plugin skill path `{path}` is not a regular file"
-                )));
-            }
-        }
-        let bytes = read_source_file(&directory.join(path.as_str()), MAX_SKILL_FILE_BYTES, true)?
-            .ok_or_else(|| PluginError::invalid(format!("missing skill file `{path}`")))?;
+                io::ErrorKind::InvalidData => PluginError::invalid(format!(
+                    "`{}` exceeds the {MAX_SKILL_FILE_BYTES} byte limit",
+                    file_path.display()
+                )),
+                _ => PluginError::Io(error),
+            })?;
         validate_skill_bytes(path, &bytes)?;
         total = total.checked_add(bytes.len() as u64).ok_or_else(|| {
             PluginError::invalid("plugin-shipped skill files exceed the total size limit")
@@ -1132,53 +1167,21 @@ fn package_join(directory: &Path, relative: &str) -> PathBuf {
     path
 }
 
-fn read_asset_file(directory: &Path, relative: &str) -> PluginResult<Vec<u8>> {
+fn read_asset_file(root: &Path, directory: &Path, relative: &str) -> PluginResult<Vec<u8>> {
     validate_ncx_asset_path(relative)?;
-    let components: Vec<&str> = relative.split('/').collect();
-    let mut current = directory.to_path_buf();
-    for (index, component) in components.iter().enumerate() {
-        current.push(*component);
-        let metadata = match fs::symlink_metadata(&current) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(PluginError::NotFound(format!(
-                    "package asset `{relative}` is missing"
-                )));
-            }
-            Err(error) => return Err(PluginError::Io(error)),
-        };
-        if metadata.file_type().is_symlink() {
-            return Err(PluginError::UnsafePath(format!(
-                "package asset path contains a symlink: {}",
-                current.display()
-            )));
-        }
-        if index + 1 < components.len() {
-            if !metadata.is_dir() {
-                return Err(PluginError::invalid(format!(
-                    "package asset path `{relative}` parent is not a directory"
-                )));
-            }
-        } else if !metadata.is_file() {
-            return Err(PluginError::invalid(format!(
-                "package asset path `{relative}` is not a regular file"
-            )));
-        }
-    }
-    fsutil::read_regular_file_bounded(&current, MAX_NCX_ASSET_FILE_BYTES)
-        .map_err(|error| map_read_error(&current, error))
+    let path = package_join(directory, relative);
+    fsutil::read_contained_file_bounded(root, &path, MAX_NCX_ASSET_FILE_BYTES)
+        .map_err(|error| map_read_error(&path, error))
 }
 
-fn validate_installed_assets(directory: &Path, expected: &[String]) -> PluginResult<()> {
+fn validate_installed_assets(
+    root: &Path,
+    directory: &Path,
+    expected: &[String],
+) -> PluginResult<()> {
     let assets_root = directory.join("assets");
-    match fs::symlink_metadata(&assets_root) {
+    match fsutil::validate_contained_existing(root, &assets_root) {
         Ok(metadata) => {
-            if metadata.file_type().is_symlink() {
-                return Err(PluginError::UnsafePath(format!(
-                    "installed package assets directory is a symlink: {}",
-                    assets_root.display()
-                )));
-            }
             if !metadata.is_dir() {
                 return Err(PluginError::invalid(format!(
                     "installed package assets path is not a directory: {}",
@@ -1195,11 +1198,11 @@ fn validate_installed_assets(directory: &Path, expected: &[String]) -> PluginRes
                 assets_root.display()
             )));
         }
-        Err(error) => return Err(PluginError::Io(error)),
+        Err(error) => return Err(map_fs_error(error)),
     }
     let mut actual = Vec::new();
     let mut total = 0u64;
-    collect_installed_assets(&assets_root, "assets", &mut actual, &mut total)?;
+    collect_installed_assets(root, &assets_root, "assets", &mut actual, &mut total)?;
     actual.sort();
     let mut expected_sorted = expected.to_vec();
     expected_sorted.sort();
@@ -1212,6 +1215,7 @@ fn validate_installed_assets(directory: &Path, expected: &[String]) -> PluginRes
 }
 
 fn collect_installed_assets(
+    root: &Path,
     directory: &Path,
     prefix: &str,
     files: &mut Vec<String>,
@@ -1226,15 +1230,19 @@ fn collect_installed_assets(
             .map_err(|_| PluginError::invalid("installed asset file name is not UTF-8"))?;
         let relative = format!("{prefix}/{file_name}");
         validate_ncx_asset_path(&relative)?;
-        let metadata = fs::symlink_metadata(entry.path())?;
-        if metadata.file_type().is_symlink() {
-            return Err(PluginError::UnsafePath(format!(
-                "installed asset path contains a symlink: {}",
-                entry.path().display()
-            )));
-        }
+        let path = entry.path();
+        let metadata = fsutil::validate_contained_existing(root, &path).map_err(|error| {
+            if error.kind() == io::ErrorKind::InvalidInput {
+                PluginError::UnsafePath(format!(
+                    "installed asset path contains a symbolic link, junction, or reparse point: {}: {error}",
+                    path.display()
+                ))
+            } else {
+                map_fs_error(error)
+            }
+        })?;
         if metadata.is_dir() {
-            collect_installed_assets(&entry.path(), &relative, files, total)?;
+            collect_installed_assets(root, &path, &relative, files, total)?;
         } else if metadata.is_file() {
             if files.len() >= MAX_NCX_ENTRIES {
                 return Err(PluginError::PackageLimit(format!(
@@ -1270,6 +1278,7 @@ fn collect_installed_assets(
 }
 
 fn write_package(
+    root: &Path,
     directory: &Path,
     manifest: &PluginManifest,
     wasm: &[u8],
@@ -1278,38 +1287,46 @@ fn write_package(
     assets: &BTreeMap<String, Vec<u8>>,
     record: &InstalledRecord,
 ) -> PluginResult<()> {
-    fs::create_dir_all(directory)?;
+    fsutil::ensure_contained_dir(root, directory).map_err(map_fs_error)?;
     let metadata_json = serde_json::to_vec_pretty(manifest).map_err(|error| {
         PluginError::invalid(format!("cannot serialize marketplace.json: {error}"))
     })?;
-    fsutil::write_atomic(&directory.join(METADATA_FILE), &metadata_json)?;
-    fsutil::write_atomic(&directory.join(PLUGIN_WASM_FILE), wasm)?;
+    fsutil::write_atomic_contained(root, &directory.join(METADATA_FILE), &metadata_json)
+        .map_err(map_fs_error)?;
+    fsutil::write_atomic_contained(root, &directory.join(PLUGIN_WASM_FILE), wasm)
+        .map_err(map_fs_error)?;
     if let Some(readme) = readme {
-        fsutil::write_atomic(&directory.join(README_FILE), readme)?;
+        fsutil::write_atomic_contained(root, &directory.join(README_FILE), readme)
+            .map_err(map_fs_error)?;
     }
     for path in &manifest.skills {
         let bytes = skills.get(path).ok_or_else(|| {
             PluginError::invalid(format!("missing plugin-shipped skill file `{path}`"))
         })?;
-        fsutil::write_atomic(&package_join(directory, path), bytes)?;
+        let target = package_join(directory, path);
+        fsutil::write_atomic_contained(root, &target, bytes).map_err(map_fs_error)?;
     }
     for (path, bytes) in assets {
         validate_ncx_asset_path(path)?;
-        fsutil::write_atomic(&package_join(directory, path), bytes)?;
+        let target = package_join(directory, path);
+        fsutil::write_atomic_contained(root, &target, bytes).map_err(map_fs_error)?;
     }
     let record_json = serde_json::to_vec_pretty(record).map_err(|error| {
         PluginError::invalid(format!("cannot serialize installed record: {error}"))
     })?;
-    fsutil::write_atomic(&directory.join(RECORD_FILE), &record_json)?;
+    fsutil::write_atomic_contained(root, &directory.join(RECORD_FILE), &record_json)
+        .map_err(map_fs_error)?;
     Ok(())
 }
 
 fn read_installed_metadata(
+    root: &Path,
     path: &Path,
     expected_id: &str,
 ) -> PluginResult<(InstalledRecord, PluginManifest)> {
-    let metadata_bytes = fsutil::read_regular_file_bounded(&path.join(METADATA_FILE), MAX_METADATA_BYTES)
-        .map_err(|error| map_read_error(&path.join(METADATA_FILE), error))?;
+    let metadata_path = path.join(METADATA_FILE);
+    let metadata_bytes = fsutil::read_contained_file_bounded(root, &metadata_path, MAX_METADATA_BYTES)
+        .map_err(|error| map_read_error(&metadata_path, error))?;
     let metadata_text = String::from_utf8(metadata_bytes).map_err(|error| {
         PluginError::invalid(format!("installed marketplace.json is not UTF-8: {error}"))
     })?;
@@ -1320,8 +1337,9 @@ fn read_installed_metadata(
             manifest.id
         )));
     }
-    let record_bytes = fsutil::read_regular_file_bounded(&path.join(RECORD_FILE), MAX_RECORD_BYTES)
-        .map_err(|error| map_read_error(&path.join(RECORD_FILE), error))?;
+    let record_path = path.join(RECORD_FILE);
+    let record_bytes = fsutil::read_contained_file_bounded(root, &record_path, MAX_RECORD_BYTES)
+        .map_err(|error| map_read_error(&record_path, error))?;
     let record: InstalledRecord = serde_json::from_slice(&record_bytes)
         .map_err(|error| PluginError::invalid(format!("invalid installed record JSON: {error}")))?;
     if record.id != manifest.id {
@@ -1351,18 +1369,23 @@ fn read_installed_metadata(
     Ok((record, manifest))
 }
 
-fn read_installed_plugin(path: &Path, expected_id: &str) -> PluginResult<InstalledPlugin> {
-    let (record, manifest) = read_installed_metadata(path, expected_id)?;
+fn read_installed_plugin(
+    root: &Path,
+    path: &Path,
+    expected_id: &str,
+) -> PluginResult<InstalledPlugin> {
+    let (record, manifest) = read_installed_metadata(root, path, expected_id)?;
     if let Some(package) = &record.package {
-        validate_installed_assets(path, &package.assets)?;
+        validate_installed_assets(root, path, &package.assets)?;
     }
-    let _ = read_skill_files_from_dir(path, &manifest)?;
+    let _ = read_skill_files_from_dir(root, path, &manifest)?;
     if let Some(asset) = &record.asset {
         validate_asset_filename(asset)?;
     }
     validate_version(&record.version)?;
-    let wasm = fsutil::read_regular_file_bounded(&path.join(PLUGIN_WASM_FILE), MAX_PLUGIN_WASM_BYTES)
-        .map_err(|error| map_read_error(&path.join(PLUGIN_WASM_FILE), error))?;
+    let wasm_path = path.join(PLUGIN_WASM_FILE);
+    let wasm = fsutil::read_contained_file_bounded(root, &wasm_path, MAX_PLUGIN_WASM_BYTES)
+        .map_err(|error| map_read_error(&wasm_path, error))?;
     validate_wasm_header(&wasm)?;
     let actual = blake3_hex(&wasm);
     if !actual.eq_ignore_ascii_case(&record.checksum) {
@@ -1378,8 +1401,12 @@ fn read_installed_plugin(path: &Path, expected_id: &str) -> PluginResult<Install
     })
 }
 
-fn read_installed_metadata_only(path: &Path, expected_id: &str) -> PluginResult<InstalledPlugin> {
-    let (record, manifest) = read_installed_metadata(path, expected_id)?;
+fn read_installed_metadata_only(
+    root: &Path,
+    path: &Path,
+    expected_id: &str,
+) -> PluginResult<InstalledPlugin> {
+    let (record, manifest) = read_installed_metadata(root, path, expected_id)?;
     if let Some(asset) = &record.asset {
         validate_asset_filename(asset)?;
     }
@@ -1392,7 +1419,7 @@ fn read_installed_metadata_only(path: &Path, expected_id: &str) -> PluginResult<
         )));
     }
     let wasm_path = path.join(PLUGIN_WASM_FILE);
-    let _ = fsutil::regular_file_metadata_bounded(&wasm_path, MAX_PLUGIN_WASM_BYTES)
+    let _ = fsutil::regular_contained_file_metadata_bounded(root, &wasm_path, MAX_PLUGIN_WASM_BYTES)
         .map_err(|error| map_read_error(&wasm_path, error))?;
     Ok(InstalledPlugin {
         record,
