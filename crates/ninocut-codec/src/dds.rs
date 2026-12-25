@@ -30,12 +30,23 @@
 //!   `B8G8R8X8_UNORM` (88), `B8G8R8A8_UNORM_SRGB` (91),
 //!   `B8G8R8X8_UNORM_SRGB` (93), `BC1_UNORM` (71), `BC1_UNORM_SRGB` (72),
 //!   `BC2_UNORM` (74), `BC2_UNORM_SRGB` (75), `BC3_UNORM` (77),
-//!   `BC3_UNORM_SRGB` (78), `BC4_UNORM` (80), and `BC5_UNORM` (83). Signed
-//!   `BC4_SNORM` (81) and `BC5_SNORM` (84) are rejected as unsupported.
-//!   DX10 resource dimension must be `TEXTURE2D` (3), array size must be 1,
-//!   cubemaps are rejected, and alpha mode `OPAQUE` forces output alpha 255
-//!   for uncompressed formats and BC1/BC2/BC3 block formats (BC4/BC5 are
-//!   already opaque).
+//!   `BC3_UNORM_SRGB` (78), `BC4_UNORM` (80), `BC5_UNORM` (83),
+//!   `BC6H_UF16` (95), `BC6H_SF16` (96), `BC7_UNORM` (98), and
+//!   `BC7_UNORM_SRGB` (99). Signed `BC4_SNORM` (81) and `BC5_SNORM` (84) are
+//!   rejected as unsupported. DX10 resource dimension must be `TEXTURE2D`
+//!   (3), array size must be 1, cubemaps are rejected, and alpha mode
+//!   `OPAQUE` forces output alpha 255 for uncompressed formats and
+//!   BC1/BC2/BC3/BC7 block formats (BC4/BC5/BC6H are already opaque).
+//!
+//! BC7 supports all eight modes (1/2/3-subset partitions, P-bits, component
+//! rotation, mode 4 index selection) and decodes to straight-alpha RGBA8;
+//! the reserved all-zero mode decodes to transparent black. BC6H supports
+//! all fourteen endpoint modes (2-subset modes with the 32 partition sets,
+//! 1-subset modes 11-14), UF16/SF16 delta sign extension, inverse transforms,
+//! unquantization, and 3/4-bit index interpolation; decoded half-float RGB
+//! converts linearly to sRGB RGBA8 with values <= 0/NaN clipped to 0 and
+//! values >= 1/infinity clipped to 255, alpha 255, and reserved modes decode
+//! to opaque black.
 //!
 //! Encoding writes a deterministic uncompressed 128-byte-header DDS with
 //! A8R8G8B8 masks (R 0x00FF0000, G 0x0000FF00, B 0x000000FF, A 0xFF000000),
@@ -271,20 +282,23 @@ pub(crate) enum DdsBlockCodec {
     Bc3,
     Bc4,
     Bc5,
+    Bc6hUf16,
+    Bc6hSf16,
+    Bc7,
 }
 
 impl DdsBlockCodec {
     pub(crate) const fn block_bytes(self) -> usize {
         match self {
             Self::Bc1 | Self::Bc1Opaque | Self::Bc4 => 8,
-            Self::Bc2 | Self::Bc3 | Self::Bc5 => 16,
+            Self::Bc2 | Self::Bc3 | Self::Bc5 | Self::Bc6hUf16 | Self::Bc6hSf16 | Self::Bc7 => 16,
         }
     }
 
     pub(crate) const fn bits_per_pixel(self) -> u16 {
         match self {
             Self::Bc1 | Self::Bc1Opaque | Self::Bc4 => 4,
-            Self::Bc2 | Self::Bc3 | Self::Bc5 => 8,
+            Self::Bc2 | Self::Bc3 | Self::Bc5 | Self::Bc6hUf16 | Self::Bc6hSf16 | Self::Bc7 => 8,
         }
     }
 
@@ -295,6 +309,8 @@ impl DdsBlockCodec {
             Self::Bc3 => "bc3",
             Self::Bc4 => "bc4",
             Self::Bc5 => "bc5",
+            Self::Bc6hUf16 | Self::Bc6hSf16 => "bc6h",
+            Self::Bc7 => "bc7",
         }
     }
 }
@@ -600,6 +616,38 @@ fn parse_dx10_format(
                     .to_string(),
             ));
         }
+        95 => (
+            DdsPixelFormat::Blocks {
+                codec: DdsBlockCodec::Bc6hUf16,
+                force_opaque: true,
+            },
+            8,
+            "BC6H_UF16",
+        ),
+        96 => (
+            DdsPixelFormat::Blocks {
+                codec: DdsBlockCodec::Bc6hSf16,
+                force_opaque: true,
+            },
+            8,
+            "BC6H_SF16",
+        ),
+        98 => (
+            DdsPixelFormat::Blocks {
+                codec: DdsBlockCodec::Bc7,
+                force_opaque,
+            },
+            8,
+            "BC7_UNORM",
+        ),
+        99 => (
+            DdsPixelFormat::Blocks {
+                codec: DdsBlockCodec::Bc7,
+                force_opaque,
+            },
+            8,
+            "BC7_UNORM_SRGB",
+        ),
         87 | 91 => (
             DdsPixelFormat::Uncompressed(DdsRgbFormat {
                 r_mask: 0x00FF_0000,
@@ -1176,6 +1224,9 @@ fn decode_block(codec: DdsBlockCodec, block: &[u8], out: &mut [[u8; 4]; 16]) {
         DdsBlockCodec::Bc3 => decode_dxt5_block(block, out),
         DdsBlockCodec::Bc4 => decode_bc4_block(block, out),
         DdsBlockCodec::Bc5 => decode_bc5_block(block, out),
+        DdsBlockCodec::Bc6hUf16 => crate::bc67::decode_bc6h_block(block, false, out),
+        DdsBlockCodec::Bc6hSf16 => crate::bc67::decode_bc6h_block(block, true, out),
+        DdsBlockCodec::Bc7 => crate::bc67::decode_bc7_block(block, out),
     }
 }
 
@@ -1541,6 +1592,9 @@ mod tests {
             DdsBlockCodec::Bc3,
             DdsBlockCodec::Bc4,
             DdsBlockCodec::Bc5,
+            DdsBlockCodec::Bc6hUf16,
+            DdsBlockCodec::Bc6hSf16,
+            DdsBlockCodec::Bc7,
         ];
         let sizes = [(1usize, 1usize), (4, 4), (5, 3), (8, 8), (9, 9), (13, 7)];
         for codec in codecs {

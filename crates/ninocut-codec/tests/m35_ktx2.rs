@@ -170,6 +170,10 @@ fn format_spec(vk_format: u32) -> FormatSpec {
         138 => compressed_format(138, 16, 130, &[(0, 64, 15), (64, 64, 0)], true),
         139 => compressed_format(139, 8, 131, &[(0, 64, 0)], false),
         141 => compressed_format(141, 16, 132, &[(0, 64, 0), (64, 64, 1)], false),
+        143 => compressed_format(143, 16, 133, &[(0, 128, 0)], false),
+        144 => compressed_format(144, 16, 133, &[(0, 128, 0)], false),
+        145 => compressed_format(145, 16, 134, &[(0, 128, 0)], false),
+        146 => compressed_format(146, 16, 134, &[(0, 128, 0)], true),
         _ => panic!("unsupported test vkFormat {vk_format}"),
     }
 }
@@ -341,6 +345,14 @@ fn bc4_block(alpha0: u8, alpha1: u8, indices: &[u8; 16]) -> Vec<u8> {
     out.push(alpha1);
     out.extend_from_slice(&bits.to_le_bytes()[..6]);
     out
+}
+
+fn from_hex(hex: &str) -> Vec<u8> {
+    assert!(hex.len() % 2 == 0, "hex string must have even length");
+    (0..hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).expect("valid hex"))
+        .collect()
 }
 
 fn expect_decode<T>(result: Result<T, CodecError>, fragment: &str) {
@@ -1098,6 +1110,157 @@ fn ktx2_decodes_bc3_bc4_and_bc5_blocks() {
 }
 
 #[test]
+fn ktx2_decodes_bc6h_and_bc7_blocks_and_validation() {
+    let gradient_block = from_hex("032dbe20c38d34e67e77777777777777");
+    let gradient_expected = from_hex(
+        "656788ff656788ff656788ff656788ff656788ff656788ff656788ff656788ff\
+         656788ff656788ff656788ff656788ff656788ff656788ff656788ff656788ff",
+    );
+    let sf16_block = from_hex("83256420630919c89299999999999999");
+    let sf16_expected = from_hex(
+        "ff69ffffff69ffffff69ffffff69ffffff69ffffff69ffffff69ffffff69ffff\
+         ff69ffffff69ffffff69ffffff69ffffff69ffffff69ffffff69ffffff69ffff",
+    );
+    let bc7_block = from_hex("4020f95f60e0075a1132547698badcfe");
+    let bc7_expected = from_hex(
+        "80fe180685ef26118adc371f8fcd442a93bd523498ae5f3f9e9b704da28c7e58\
+         a77d8b63ab6e996eb15baa7cb64cb787ba3cc591bf2dd29cc41ae3aac90bf1b5",
+    );
+
+    let cases: [(u32, &[u8], &[u8], &str, &str); 4] = [
+        (143, &gradient_block, &gradient_expected, "BC6H_UFLOAT", "bc6h"),
+        (144, &sf16_block, &sf16_expected, "BC6H_SFLOAT", "bc6h"),
+        (145, &bc7_block, &bc7_expected, "BC7_UNORM", "bc7"),
+        (146, &bc7_block, &bc7_expected, "BC7_SRGB", "bc7"),
+    ];
+    for (vk_format, block, expected, label, compression) in cases {
+        let fixture = build_ktx2(vk_format, 4, 4, block);
+        let frame = decode_ktx2(&fixture)
+            .unwrap_or_else(|error| panic!("decode vkFormat {vk_format}: {error:?}"));
+        assert_eq!(frame.rgba(), expected, "vkFormat {vk_format}");
+        assert_eq!(decode_ktx2(&fixture).unwrap(), frame, "deterministic");
+        let info = probe_media(&fixture).unwrap();
+        assert_eq!(info.container, ContainerFormat::Ktx2);
+        assert_eq!(info.image_vk_format, Some(vk_format));
+        assert_eq!(info.image_type_size, Some(1));
+        assert_eq!(info.image_mip_levels, Some(1));
+        assert_eq!(info.video_bits_per_pixel, Some(8));
+        assert_eq!(info.video_pixel_format.as_deref(), Some(label));
+        assert_eq!(info.image_compression.as_deref(), Some(compression));
+    }
+
+    // BC7_SRGB returns the stored bytes unchanged, like the other sRGB formats.
+    assert_eq!(
+        decode_ktx2(&build_ktx2(146, 4, 4, &bc7_block)).unwrap(),
+        decode_ktx2(&build_ktx2(145, 4, 4, &bc7_block)).unwrap()
+    );
+
+    // Odd 5x3 grids crop partial blocks for both 16-byte block formats.
+    let solid_mid_block = from_hex("03400001041040007f77777777777777");
+    let solid_mid_expected = from_hex(
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\
+         ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    );
+    let bc7_mode0_block = from_hex("6b5c1eedb22b9cc974c54aa33e0c7697");
+    let bc7_mode0_expected = from_hex(
+        "4c79b5ff667fa3ff80a383ff29de6bffba906dffd4965bfff752a5ff29de6bff\
+         d4965bff3173c6ff749063ff6fad4dff818492ffef9c4aff805291ff805291ff",
+    );
+    let mut bc7_grid = bc7_block.clone();
+    bc7_grid.extend_from_slice(&bc7_mode0_block);
+    let frame = decode_ktx2(&build_ktx2(145, 5, 3, &bc7_grid)).unwrap();
+    assert_eq!((frame.width(), frame.height()), (5, 3));
+    for y in 0..3usize {
+        for x in 0..5usize {
+            let source = if x < 4 {
+                &bc7_expected
+            } else {
+                &bc7_mode0_expected
+            };
+            let source_index = (y * 4 + x % 4) * 4;
+            let offset = (y * 5 + x) * 4;
+            assert_eq!(
+                &frame.rgba()[offset..offset + 4],
+                &source[source_index..source_index + 4],
+                "BC7 pixel ({x},{y})"
+            );
+        }
+    }
+    let mut bc6h_grid = gradient_block.clone();
+    bc6h_grid.extend_from_slice(&solid_mid_block);
+    let frame = decode_ktx2(&build_ktx2(143, 5, 3, &bc6h_grid)).unwrap();
+    assert_eq!((frame.width(), frame.height()), (5, 3));
+    for y in 0..3usize {
+        for x in 0..5usize {
+            let source = if x < 4 {
+                &gradient_expected
+            } else {
+                &solid_mid_expected
+            };
+            let source_index = (y * 4 + x % 4) * 4;
+            let offset = (y * 5 + x) * 4;
+            assert_eq!(
+                &frame.rgba()[offset..offset + 4],
+                &source[source_index..source_index + 4],
+                "BC6H pixel ({x},{y})"
+            );
+        }
+    }
+
+    // BC6H and BC7 DFD validation mirrors the other block formats.
+    let bc6h = build_ktx2(143, 4, 4, &gradient_block);
+    assert!(decode_ktx2(&bc6h).is_ok());
+    let mut bad = bc6h.clone();
+    bad[OFF_DFD_WORD2] = 134;
+    expect_decode(decode_ktx2(&bad), "color model");
+
+    let bc7_unorm = build_ktx2(145, 4, 4, &bc7_block);
+    assert!(decode_ktx2(&bc7_unorm).is_ok());
+    let mut bad = bc7_unorm.clone();
+    bad[OFF_DFD_WORD2] = 133;
+    expect_decode(decode_ktx2(&bad), "color model");
+    let mut bad = bc7_unorm.clone();
+    bad[OFF_DFD_WORD2 + 2] = 2;
+    expect_decode(decode_ktx2(&bad), "transfer function");
+    let mut bad = bc7_unorm.clone();
+    bad[OFF_DFD_SAMPLE0 + 2] = 63;
+    expect_decode(decode_ktx2(&bad), "bit length");
+    let mut bad = bc7_unorm.clone();
+    bad[OFF_DFD_SAMPLE0 + 3] = 1;
+    expect_decode(decode_ktx2(&bad), "channel");
+    let mut bad = bc7_unorm.clone();
+    bad[OFF_DFD_SAMPLE0 + 1] = 1;
+    expect_decode(decode_ktx2(&bad), "bit offset");
+    let mut bad = bc7_unorm.clone();
+    bad[OFF_DFD_SAMPLE0 + 4] = 1;
+    expect_decode(decode_ktx2(&bad), "sample positions");
+    let mut bad = bc7_unorm.clone();
+    bad[OFF_DFD_SAMPLE0 + 8] = 1;
+    expect_decode(decode_ktx2(&bad), "range");
+    let mut bad = bc7_unorm.clone();
+    bad[OFF_DFD_SAMPLE0 + 12] = 255;
+    expect_decode(decode_ktx2(&bad), "range");
+    let mut bad = bc7_unorm.clone();
+    put_u32(&mut bad, OFF_DFD_WORD4, 8);
+    expect_decode(decode_ktx2(&bad), "bytesplane");
+    let mut bad = bc7_unorm.clone();
+    put_u32(&mut bad, OFF_DFD_WORD1, 2 | (56 << 16));
+    expect_decode(decode_ktx2(&bad), "sample count");
+    let mut bad = bc7_unorm.clone();
+    put_u64(&mut bad, OFF_LEVEL0_LENGTH, 8);
+    put_u64(&mut bad, OFF_LEVEL0_UNCOMPRESSED, 8);
+    expect_decode(decode_ktx2(&bad), "multiple of the 16-byte block size");
+
+    let bc7_srgb = build_ktx2(146, 4, 4, &bc7_block);
+    let mut bad = bc7_srgb.clone();
+    bad[OFF_DFD_WORD2 + 2] = 1;
+    expect_decode(decode_ktx2(&bad), "transfer function");
+    let mut bad = bc7_srgb.clone();
+    bad[OFF_DFD_SAMPLE0 + 3] = 0x10;
+    expect_decode(decode_ktx2(&bad), "qualifiers");
+}
+
+#[test]
 fn ktx2_rejects_compressed_dfd_and_level_index_errors() {
     let bc1 = bc1_block(0x001F, 0xF800, &[0; 16]);
     let valid = build_ktx2(133, 4, 4, &bc1);
@@ -1237,7 +1400,7 @@ fn ktx2_rejects_compressed_dfd_and_level_index_errors() {
 fn ktx2_rejects_unsupported_compressed_formats() {
     let bc1 = bc1_block(0x001F, 0xF800, &[0; 16]);
     let valid = build_ktx2(133, 4, 4, &bc1);
-    for vk_format in [135u32, 136, 140, 142, 143, 144, 145, 146, 147, 157] {
+    for vk_format in [135u32, 136, 140, 142, 147, 157] {
         let mut bytes = valid.clone();
         put_u32(&mut bytes, OFF_VK_FORMAT, vk_format);
         expect_unsupported(

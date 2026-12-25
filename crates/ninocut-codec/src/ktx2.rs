@@ -9,17 +9,22 @@
 //! (30/36), `R8G8B8A8_UNORM`/`SRGB` (37/43), and `B8G8R8A8_UNORM`/`SRGB`
 //! (44/50). Block-compressed formats are `BC1_RGB_UNORM`/`SRGB` (131/132),
 //! `BC1_RGBA_UNORM`/`SRGB` (133/134), `BC3_UNORM`/`SRGB` (137/138),
-//! `BC4_UNORM` (139), and `BC5_UNORM` (141); BC4/BC5 SNORM (140/142),
-//! BC6H/BC7, ETC, ASTC, and other formats are unsupported. `typeSize` must be
-//! 1 (as required for unpacked 8-bit and `_BLOCK` formats), the DFD must be
-//! the Khronos basic block matching the format's color model, texel block
-//! dimensions, bytesPlane, and samples (straight alpha), and sRGB vkFormats
-//! require the SRGB transfer function with LINEAR-qualified alpha samples.
-//! BC blocks reuse the DDS decoders: BC1_RGB's special value is opaque black
-//! while BC1_RGBA's is transparent; BC3 decodes color and interpolated alpha;
-//! BC4 outputs `[r,0,0,255]`; BC5 outputs `[r,g,0,255]`. Non-multiple-of-4
-//! dimensions crop partial blocks. sRGB bytes are returned as-is in RGBA8
-//! without linearization. Only level 0 (the base mip) is decoded into the
+//! `BC4_UNORM` (139), `BC5_UNORM` (141), `BC6H_UFLOAT`/`SFLOAT` (143/144),
+//! and `BC7_UNORM`/`SRGB` (145/146); BC4/BC5 SNORM (140/142), ETC, ASTC, and
+//! other formats are unsupported. `typeSize` must be 1 (as required for
+//! unpacked 8-bit and `_BLOCK` formats), the DFD must be the Khronos basic
+//! block matching the format's color model (BC6H model 133, BC7 model 134),
+//! texel block dimensions, bytesPlane, and samples (straight alpha), and sRGB
+//! vkFormats require the SRGB transfer function (with LINEAR-qualified alpha
+//! samples for formats whose DFD carries an alpha sample; the single
+//! BC6H/BC7 block sample is channel 0 with no qualifier). BC blocks reuse the DDS decoders: BC1_RGB's special value is
+//! opaque black while BC1_RGBA's is transparent; BC3 decodes color and
+//! interpolated alpha; BC4 outputs `[r,0,0,255]`; BC5 outputs `[r,g,0,255]`;
+//! BC7 decodes all eight modes to straight-alpha RGBA8; BC6H decodes all
+//! fourteen modes to opaque RGBA8 through bounded half-float linear-to-sRGB
+//! conversion (values <= 0/NaN clip to 0, values >= 1/infinity clip to 255).
+//! Non-multiple-of-4 dimensions crop partial blocks. sRGB bytes are returned
+//! as-is in RGBA8 without linearization. Only level 0 (the base mip) is decoded into the
 //! output frame; trailing mip entries are still validated for expected level
 //! dimensions and sizes (exact texel bytes for uncompressed formats,
 //! block-multiple sizes for block-compressed formats using clamped
@@ -95,6 +100,8 @@ const KHR_DF_MODEL_BC1A: u8 = 128;
 const KHR_DF_MODEL_BC3: u8 = 130;
 const KHR_DF_MODEL_BC4: u8 = 131;
 const KHR_DF_MODEL_BC5: u8 = 132;
+const KHR_DF_MODEL_BC6H: u8 = 133;
+const KHR_DF_MODEL_BC7: u8 = 134;
 const KHR_DF_TRANSFER_UNSPECIFIED: u8 = 0;
 const KHR_DF_TRANSFER_LINEAR: u8 = 1;
 const KHR_DF_TRANSFER_SRGB: u8 = 2;
@@ -228,6 +235,18 @@ static KTX2_BC5_SAMPLES: [Ktx2ExpectedSample; 2] = [
         sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
     },
 ];
+static KTX2_BC6H_SAMPLES: [Ktx2ExpectedSample; 1] = [Ktx2ExpectedSample {
+    bit_offset: 0,
+    bit_length: 128,
+    channel: KHR_DF_CHANNEL_RED,
+    sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
+}];
+static KTX2_BC7_SAMPLES: [Ktx2ExpectedSample; 1] = [Ktx2ExpectedSample {
+    bit_offset: 0,
+    bit_length: 128,
+    channel: KHR_DF_CHANNEL_RED,
+    sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
+}];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Ktx2Format {
@@ -280,6 +299,8 @@ impl Ktx2Format {
             VK_FORMAT_BC3_UNORM_BLOCK | VK_FORMAT_BC3_SRGB_BLOCK => KHR_DF_MODEL_BC3,
             VK_FORMAT_BC4_UNORM_BLOCK => KHR_DF_MODEL_BC4,
             VK_FORMAT_BC5_UNORM_BLOCK => KHR_DF_MODEL_BC5,
+            VK_FORMAT_BC6H_UFLOAT_BLOCK | VK_FORMAT_BC6H_SFLOAT_BLOCK => KHR_DF_MODEL_BC6H,
+            VK_FORMAT_BC7_UNORM_BLOCK | VK_FORMAT_BC7_SRGB_BLOCK => KHR_DF_MODEL_BC7,
             _ => KHR_DF_MODEL_RGBSDA,
         }
     }
@@ -303,6 +324,10 @@ impl Ktx2Format {
             VK_FORMAT_BC3_UNORM_BLOCK | VK_FORMAT_BC3_SRGB_BLOCK => &KTX2_BC3_SAMPLES[..],
             VK_FORMAT_BC4_UNORM_BLOCK => &KTX2_BC4_SAMPLES[..],
             VK_FORMAT_BC5_UNORM_BLOCK => &KTX2_BC5_SAMPLES[..],
+            VK_FORMAT_BC6H_UFLOAT_BLOCK | VK_FORMAT_BC6H_SFLOAT_BLOCK => {
+                &KTX2_BC6H_SAMPLES[..]
+            }
+            VK_FORMAT_BC7_UNORM_BLOCK | VK_FORMAT_BC7_SRGB_BLOCK => &KTX2_BC7_SAMPLES[..],
             _ => &[],
         }
     }
@@ -466,16 +491,34 @@ fn map_vk_format(vk_format: u32) -> Result<Ktx2Format, CodecError> {
                     .to_string(),
             ));
         }
-        VK_FORMAT_BC6H_UFLOAT_BLOCK | VK_FORMAT_BC6H_SFLOAT_BLOCK => {
-            return Err(CodecError::Unsupported(format!(
-                "KTX2 vkFormat {vk_format} (BC6H) is not supported; supported formats are R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50), BC1_RGB_UNORM/SRGB (131/132), BC1_RGBA_UNORM/SRGB (133/134), BC3_UNORM/SRGB (137/138), BC4_UNORM (139), and BC5_UNORM (141)"
-            )));
-        }
-        VK_FORMAT_BC7_UNORM_BLOCK | VK_FORMAT_BC7_SRGB_BLOCK => {
-            return Err(CodecError::Unsupported(format!(
-                "KTX2 vkFormat {vk_format} (BC7) is not supported; supported formats are R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50), BC1_RGB_UNORM/SRGB (131/132), BC1_RGBA_UNORM/SRGB (133/134), BC3_UNORM/SRGB (137/138), BC4_UNORM (139), and BC5_UNORM (141)"
-            )));
-        }
+        VK_FORMAT_BC6H_UFLOAT_BLOCK => Ktx2Format {
+            vk_format,
+            name: "BC6H_UFLOAT",
+            pixels: Ktx2Pixels::Blocks(DdsBlockCodec::Bc6hUf16),
+            texel_size: 16,
+            srgb: false,
+        },
+        VK_FORMAT_BC6H_SFLOAT_BLOCK => Ktx2Format {
+            vk_format,
+            name: "BC6H_SFLOAT",
+            pixels: Ktx2Pixels::Blocks(DdsBlockCodec::Bc6hSf16),
+            texel_size: 16,
+            srgb: false,
+        },
+        VK_FORMAT_BC7_UNORM_BLOCK => Ktx2Format {
+            vk_format,
+            name: "BC7_UNORM",
+            pixels: Ktx2Pixels::Blocks(DdsBlockCodec::Bc7),
+            texel_size: 16,
+            srgb: false,
+        },
+        VK_FORMAT_BC7_SRGB_BLOCK => Ktx2Format {
+            vk_format,
+            name: "BC7_SRGB",
+            pixels: Ktx2Pixels::Blocks(DdsBlockCodec::Bc7),
+            texel_size: 16,
+            srgb: true,
+        },
         0 => {
             return Err(CodecError::Unsupported(
                 "KTX2 vkFormat 0 (VK_FORMAT_UNDEFINED) is not supported without a supported supercompression scheme"
@@ -484,7 +527,7 @@ fn map_vk_format(vk_format: u32) -> Result<Ktx2Format, CodecError> {
         }
         other => {
             return Err(CodecError::Unsupported(format!(
-                "KTX2 vkFormat {other} is not supported; supported formats are R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50), BC1_RGB_UNORM/SRGB (131/132), BC1_RGBA_UNORM/SRGB (133/134), BC3_UNORM/SRGB (137/138), BC4_UNORM (139), and BC5_UNORM (141)"
+                "KTX2 vkFormat {other} is not supported; supported formats are R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50), BC1_RGB_UNORM/SRGB (131/132), BC1_RGBA_UNORM/SRGB (133/134), BC3_UNORM/SRGB (137/138), BC4_UNORM (139), BC5_UNORM (141), BC6H_UFLOAT/SFLOAT (143/144), and BC7_UNORM/SRGB (145/146)"
             )));
         }
     };
@@ -676,7 +719,7 @@ fn parse_dfd(dfd: &[u8], format: Ktx2Format) -> Result<(), CodecError> {
                 || (transfer != KHR_DF_TRANSFER_LINEAR && transfer != KHR_DF_TRANSFER_UNSPECIFIED)
             {
                 return Err(CodecError::Decode(format!(
-                    "KTX2 DFD transfer function {transfer} does not match UNORM vkFormat {} ({})",
+                    "KTX2 DFD transfer function {transfer} does not match non-sRGB vkFormat {} ({})",
                     format.vk_format, format.name
                 )));
             }
@@ -1203,9 +1246,10 @@ fn parse_ktx2_with_len(bytes: &[u8], total_len: usize) -> Result<Ktx2Header, Cod
 /// Trailing mip levels are validated for their expected dimensions and byte
 /// sizes (exact size for uncompressed formats, block-multiple sizes for
 /// block-compressed formats), alignment, file bounds, and non-overlap, then
-/// ignored. Block-compressed BC1/BC3/BC4/BC5 level 0 crops partial blocks for
-/// dimensions not divisible by four; sRGB variants return their stored
-/// encoded bytes unchanged.
+/// ignored. Block-compressed BC1/BC3/BC4/BC5/BC6H/BC7 level 0 crops partial
+/// blocks for dimensions not divisible by four; sRGB variants return their
+/// stored encoded bytes unchanged, and BC6H converts half-float RGB to opaque
+/// sRGB RGBA8 with clipping.
 /// Supercompression schemes, unsupported formats, cubemaps, arrays, 3D/1D
 /// textures, premultiplied alpha, and resource limit violations return
 /// `CodecError::Unsupported`. Malformed or truncated input returns
