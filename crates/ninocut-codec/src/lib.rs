@@ -59,7 +59,11 @@
 //! single-element Luma/RGB/RGBA/ABGR raw data with packed and filled 10-bit
 //! packings, deterministic 10-bit RGB filled Method A big-endian encode),
 //! Cineon (.cin big-endian 1024-byte header, 10-bit RGB three-samples-per-word
-//! 32-bit big-endian packing to opaque RGBA8, deterministic 10-bit RGB encode), QOI
+//! 32-bit big-endian packing to opaque RGBA8, deterministic 10-bit RGB encode),
+//! EMF/WMF (Windows Enhanced/Metafile little-endian record streams with a
+//! bounded raster-record subset composited onto opaque white RGBA8, typed
+//! Unsupported errors for vector/text/other records, deterministic
+//! STRETCHDIBITS/STRETCHDIB encode), QOI
 //! (lossless RGB/RGBA straight-alpha decode/encode), Netpbm (P1-P7
 //! PBM/PGM/PPM/PAM decode, deterministic P6 PPM encode), PSD (v1 composite
 //! RGB/Grayscale/CMYK 8/16-bit Raw/RLE decode, deterministic minimal RGB8/RGBA8
@@ -96,6 +100,8 @@ mod cineon;
 mod dpx;
 mod caf;
 mod dds;
+mod dib;
+mod emf;
 mod flac;
 mod flv;
 mod frame;
@@ -139,6 +145,7 @@ mod vp9;
 mod wav;
 mod webm;
 mod webp;
+mod wmf;
 mod xbm;
 mod xpm;
 mod xwd;
@@ -305,6 +312,14 @@ pub use xpm::{
 pub use cineon::{
     MAX_CINEON_DIMENSION, MAX_CINEON_INPUT_BYTES, MAX_CINEON_OUTPUT_BYTES, MAX_CINEON_PIXELS,
     MAX_CINEON_WORKING_BYTES, decode_cineon, encode_cineon,
+};
+pub use emf::{
+    MAX_EMF_DIMENSION, MAX_EMF_INPUT_BYTES, MAX_EMF_OUTPUT_BYTES, MAX_EMF_PIXELS,
+    MAX_EMF_WORKING_BYTES, decode_emf, encode_emf,
+};
+pub use wmf::{
+    MAX_WMF_DIMENSION, MAX_WMF_INPUT_BYTES, MAX_WMF_OUTPUT_BYTES, MAX_WMF_PIXELS,
+    MAX_WMF_WORKING_BYTES, decode_wmf, encode_wmf,
 };
 pub use dpx::{
     MAX_DPX_DIMENSION, MAX_DPX_INPUT_BYTES, MAX_DPX_OUTPUT_BYTES, MAX_DPX_PIXELS,

@@ -37,6 +37,8 @@ pub enum ContainerFormat {
     Xwd,
     Dpx,
     Cineon,
+    Emf,
+    Wmf,
     Psd,
     Avi,
     Mp4,
@@ -193,6 +195,10 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         ContainerFormat::Dpx
     } else if crate::cineon::looks_like_cineon(prefix) {
         ContainerFormat::Cineon
+    } else if crate::emf::looks_like_emf(prefix) {
+        ContainerFormat::Emf
+    } else if crate::wmf::looks_like_wmf(prefix) {
+        ContainerFormat::Wmf
     } else {
         ContainerFormat::Unknown
     }
