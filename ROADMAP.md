@@ -2445,6 +2445,21 @@ Seven read-only audits on M37–M40 work and four fix branches landed:
   padded copy when row pitch is already 256-byte aligned. Tests cover all LUT
   entries, clipped image parity, and aligned/padded GPU parity (Linux Lavapipe
   GPU + Windows green).
+- **Codec/AssetMap performance + correctness (implemented, branch CI
+  51737901429):** 65536-entry sRGB16-to-linear LUT built from the exact
+  conversion for HDR PNG decode; single-frame 8-bit RGBA PNG moves validated
+  output directly into Frame without a second full copy (non-RGBA row-wise
+  preallocated, APNG validation retained); YUV encode/decode hoists
+  matrix/range branches, uses const-generic specialized loops with 2x2 chroma
+  blocks/row-wise processing and exact original integer formulas (odd/strided
+  dimensions covered). AssetMap::remove now clears images/animated images,
+  video frames, models, model paths and model digests; is_empty checks all
+  caches; content_hash_hex keeps legacy path format for path-loaded models and
+  adds canonical BLAKE3 digest entries for insert_model (non-finite bits
+  distinguished, cached per model, propagated through alias and cleared on
+  remove/load_model). Tests cover exhaustive LUT equality, PNG color/APNG/
+  truncation paths, YUV parity, removal/emptiness/hash invalidation and alias
+  behavior. Linux+Windows CI green.
 
 ## 11. Status and change policy
 

@@ -401,6 +401,17 @@ may contain breaking changes.
 
 ### Fixed
 
+- **Codec/AssetMap performance + correctness hardening (branch CI
+  51737901429):** PNG HDR decode uses a bit-identical 65536-entry sRGB16→linear
+  LUT and single-frame 8-bit RGBA PNGs move validated output directly into a
+  Frame without a redundant full-buffer copy; YUV encode/decode hoists
+  matrix/range selection into exact specialized 2x2-block/row-wise loops
+  (odd/strided dimensions preserved); AssetMap::remove clears all image/video/
+  model caches and content digests, is_empty checks every cache, and
+  content_hash_hex includes deterministic canonical BLAKE3 digests for
+  inserted models (legacy path format preserved, alias propagation and
+  non-finite bits covered). Docs/roadmap/tests updated.
+
 - **Render performance hardening (branch CI 51733324839):** sRGB8-to-linear
   conversion now uses a bit-identical 256-entry lookup table (no per-channel
   `powf`), CPU image layers compute bounds/culling before LinearImage
