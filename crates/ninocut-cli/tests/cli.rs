@@ -234,6 +234,17 @@ fn plugin_registry_commands_work_end_to_end() {
             .expect("run ninocut")
     };
 
+    let registry_root = root.join("registry");
+    let empty_list = run_with_registry(&["plugin", "list", "--json"]);
+    assert!(empty_list.status.success(), "list failed: {:?}", empty_list);
+    let empty_listed = serde_json::from_slice::<serde_json::Value>(&empty_list.stdout).unwrap();
+    assert_eq!(empty_listed["ok"], true);
+    assert_eq!(empty_listed["data"].as_array().unwrap().len(), 0);
+    assert!(
+        !registry_root.exists(),
+        "plugin list must not create registry directories"
+    );
+
     let install = run_with_registry(&[
         "plugin",
         "install",

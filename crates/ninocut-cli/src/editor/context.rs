@@ -2,8 +2,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ninocut_anim::{AnimationClip, TrackKind};
 use ninocut_core::{AssetId, ErrorCode, ErrorInfo, NodeId, PrecompId, Rect, Time};
@@ -11,9 +10,11 @@ use ninocut_engine::Project;
 use ninocut_plugins::{InstalledPlugin, PluginError, PluginRegistry};
 use ninocut_scene::{Affine2, Node, NodeKind, PrecompDefinition, Scene};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
-use crate::editor::asset::asset_kind;
+use crate::editor::asset::{
+    asset_kind, AssetHashCache, AssetHashOutcome, MAX_ASSET_HASH_BYTES,
+    MAX_ASSET_HASH_TOTAL_BYTES,
+};
 use crate::editor::common::{
     engine_error, parse_node_id, read_project_json_string, scene_error, MAX_PROJECT_JSON_BYTES,
     ProjectArg,
@@ -41,8 +42,6 @@ const MAX_CONTEXT_CLIPS_PER_TRACK: usize = 200;
 const MAX_CONTEXT_MARKERS: usize = 500;
 const MAX_CONTEXT_PLUGINS: usize = 256;
 const MAX_CONTEXT_DIAGNOSTICS: usize = 500;
-const MAX_CONTEXT_HASH_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_CONTEXT_HASH_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_CONTEXT_ASSET_REFERENCES: usize = 100;
 const MAX_CONTEXT_FONT_NODES: usize = 100;
 const MAX_CONTEXT_PLUGIN_USES: usize = 500;
@@ -80,8 +79,8 @@ fn limits_value() -> Value {
         "max_markers": MAX_CONTEXT_MARKERS,
         "max_plugins": MAX_CONTEXT_PLUGINS,
         "max_diagnostics": MAX_CONTEXT_DIAGNOSTICS,
-        "max_asset_hash_bytes": MAX_CONTEXT_HASH_BYTES,
-        "max_asset_hash_total_bytes": MAX_CONTEXT_HASH_TOTAL_BYTES,
+        "max_asset_hash_bytes": MAX_ASSET_HASH_BYTES,
+        "max_asset_hash_total_bytes": MAX_ASSET_HASH_TOTAL_BYTES,
         "max_asset_references": MAX_CONTEXT_ASSET_REFERENCES,
         "max_unused_assets": MAX_CONTEXT_ASSETS,
         "max_missing_assets": MAX_CONTEXT_ASSETS,
@@ -501,86 +500,6 @@ fn scene_section(project: &Project) -> Result<Value, ErrorInfo> {
         "precomps": precomps,
         "precomps_truncated": precomps_truncated,
     }))
-}
-
-fn sha256_file_capped(path: &Path, max_bytes: u64) -> Option<(String, u64)> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut reader = file.take(max_bytes.saturating_add(1));
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    let mut total = 0u64;
-    loop {
-        let read = reader.read(&mut buffer).ok()?;
-        if read == 0 {
-            break;
-        }
-        total += read as u64;
-        if total > max_bytes {
-            return None;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{byte:02x}");
-    }
-    Some((hex, total))
-}
-
-#[derive(Clone)]
-enum AssetHashOutcome {
-    Hashed(String),
-    SkippedSize,
-    SkippedBudget,
-    Unreadable,
-}
-
-struct AssetHashCache {
-    remaining: u64,
-    cache: BTreeMap<PathBuf, AssetHashOutcome>,
-    canonical_paths: BTreeMap<PathBuf, PathBuf>,
-}
-
-impl AssetHashCache {
-    fn new() -> Self {
-        Self {
-            remaining: MAX_CONTEXT_HASH_TOTAL_BYTES,
-            cache: BTreeMap::new(),
-            canonical_paths: BTreeMap::new(),
-        }
-    }
-
-    fn hash(&mut self, path: &Path, size: u64) -> AssetHashOutcome {
-        let key = if let Some(cached) = self.canonical_paths.get(path) {
-            cached.clone()
-        } else {
-            let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-            self.canonical_paths
-                .insert(path.to_path_buf(), canonical.clone());
-            canonical
-        };
-        if let Some(cached) = self.cache.get(&key) {
-            return cached.clone();
-        }
-        let outcome = if size > MAX_CONTEXT_HASH_BYTES {
-            AssetHashOutcome::SkippedSize
-        } else if size > self.remaining {
-            AssetHashOutcome::SkippedBudget
-        } else {
-            let cap = self.remaining.min(MAX_CONTEXT_HASH_BYTES);
-            match sha256_file_capped(path, cap) {
-                Some((hash, bytes)) => {
-                    self.remaining = self.remaining.saturating_sub(bytes);
-                    AssetHashOutcome::Hashed(hash)
-                }
-                None => AssetHashOutcome::Unreadable,
-            }
-        };
-        self.cache.insert(key, outcome.clone());
-        outcome
-    }
 }
 
 #[derive(Clone, Default)]

@@ -2362,7 +2362,12 @@ audio assets for timeline mixing, `timeline audio`, and `audio analyze`. Matrosk
 in `project validate`.
 
 - `asset list` — entries with `id`, `path`, `absolute_path`, `kind`,
-  `exists`, `size_bytes`, `sha256`, and `references`.
+  `exists`, `size_bytes`, `sha256`, and `references`. SHA-256 hashing uses
+  the same bounded per-file (64 MiB) and aggregate (512 MiB) budgets as
+  project context, deduplicated by canonical file path; files skipped by the
+  per-file limit report `sha256: null` plus `sha256_skipped_size_limit: true`,
+  and files skipped by the aggregate budget report
+  `sha256_skipped_byte_budget: true` (never partial hashes).
 - `asset import SOURCE --id ID [--filename NAME] [--overwrite]` — SOURCE
   must be inside the active session folder. Copies bytes into
   `<project>/assets/<name>` with a temporary file and rename. Default name is

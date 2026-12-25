@@ -9472,8 +9472,8 @@ fn dispatch_plugin(command: PluginCommand, output: Output) -> Result<(), ErrorIn
             }
         }
         PluginCommand::List => {
-            let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
-            let plugins = registry.list().map_err(plugin_error)?;
+            let registry = PluginRegistry::read_only(plugin_root());
+            let plugins = registry.list_metadata().map_err(plugin_error)?;
             if output.is_json() {
                 output.success("plugin.list", &plugins)
             } else {
