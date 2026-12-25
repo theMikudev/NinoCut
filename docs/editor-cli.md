@@ -100,9 +100,14 @@ ninocut project create "Demo" --session-id <ID> --json
   `--commands-file`, and output files (`project export-html --output`, render
   outputs, audio synth outputs, inspect reports/sheets/evidence) must stay
   inside the active session folder.
-- Project writes go through atomic `Project::save` (temp sibling + fsync +
-  rename) and notify the session watcher. Asset copies use a temporary file +
-  rename.
+- Shared editor project saves (`save_project`/`save_project_prepared`) go
+  through atomic saves (temp sibling + fsync + rename), validate the active
+  session before writing, and notify the session watcher. If session validation
+  or watcher notification fails, changed project files are rolled back to the
+  exact original bytes (or original absence) while the file still matches the
+  bytes written; concurrent external edits are preserved and
+  rollback/notification failures are reported in the typed error. Asset copies
+  use a temporary file + rename.
 - A hidden per-session watcher autosaves dirty folder state about every 3
   seconds and on explicit flush/shutdown. `session show/list` report
   `status: "watcher_dead"` if the watcher was killed. Run `session stop --id
@@ -1926,7 +1931,7 @@ linear `{r,g,b,a}`):
   counts (missing, unused), inactive/effective visibility counts, and
   per-frame active node counts when a timeline exists; diagnostics
   errors/warnings are included.
-- `project save` - validates and re-saves atomically; notifies the watcher.
+- `project save` - validates the project and active session, re-saves atomically, and notifies the watcher; watcher-notification failure rolls back to the exact original bytes (or original absence) while the file still matches the bytes written, preserving concurrent external edits and reporting rollback/notification failures in the typed error.
 - `project patch apply FILE [--dry-run] [--expected-revision REV] [--project FILE]`
   validates and applies a bounded `ninocut.patch/v1` JSON patch atomically
   (`FILE` is session-contained, max 4 MiB; max 1000 operations; schema
