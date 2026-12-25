@@ -2310,10 +2310,11 @@ PNG/JPEG/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/Sun Raster (.ras/.sun)/SGI RGB (.s
 GIF/WebP are still images (HDR uses the documented clamp + sRGB OETF conversion;
 ICNS selects one entry deterministically; DDS stills report asset kind `image_dds`
 and decode the documented legacy/DXT1/DXT3/DXT5/ATI1/BC4U/ATI2/BC5U/DX10
-(including BC4_UNORM) top-level-mip subset with odd-dimension crop; KTX2 stills
-report asset kind `image_ktx2` and decode the documented uncompressed
-R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB plus BC1_RGB/BC1_RGBA/BC3/BC4/BC5
-block-compressed top-level-mip subset with partial-block crop; AVIF is a still `av01` item with optional
+(including BC4_UNORM, BC6H_UF16/SF16, and BC7_UNORM/SRGB) top-level-mip subset
+with odd-dimension crop; KTX2 stills report asset kind `image_ktx2` and decode
+the documented uncompressed R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB plus
+BC1_RGB/BC1_RGBA/BC3/BC4/BC5/BC6H/BC7 block-compressed top-level-mip subset
+with partial-block crop; AVIF is a still `av01` item with optional
 alpha auxiliary item and rejects animated `avis`/HEIF/10-bit/HDR typed; `.heic`/`.heif` assets report kind `image_heic`/`image_heif` and decode one opaque `hvc1`/`hev1` HEVC Main 8-bit 4:2:0 still item and reject alpha auxiliary items/sequences/10-bit/HDR typed; `.cur` assets report kind `image_cur` and decode CUR (type 2; entry hotspots validated inside image bounds and ignored for rendering); `.xbm` assets report kind `image_xbm` and decode strict XBM text (bit 1 = opaque black, bit 0 = transparent); `.xpm` assets report kind `image_xpm` and decode the strict XPM3 palette subset to straight-alpha RGBA8; `.pcx` assets report kind `image_pcx` and decode ZSoft PCX versions 0/2/3/4/5 raw/per-plane-row RLE (16/256-color indexed, 8-bit 3-plane RGB, 8-bit 4-plane straight RGBA; unsupported layouts typed unsupported); `.ras`/`.sun` assets report kind `image_sunraster` and decode Sun Raster types 0/1/2/3, depths 1/8/24/32, equal-RGB colormaps and grayscale/black-and-white defaults to opaque RGBA8 (TIFF/IFF/experimental types, raw colormaps, truecolor colormaps, and other depths typed unsupported); `.sgi`/`.rgb`/`.bw`/`.rgba` assets report kind `image_sgi` and decode SGI RGB verbatim/strict RLE dimension 1/2/3 1..=4-channel 8-bit images (bottom-to-top planar rows, grayscale/grayscale+straight alpha/RGB/straight RGBA, bpc=2/zsize>4/colormap IDs 1..=3/limits typed unsupported); `.xwd` assets report kind `image_xwd` and decode XWD v7 always-big-endian headers/tables, ZPixmap 1/8/16/24/32 TrueColor masks/indexed/grayscale (optional TrueColor tables accepted), XYBitmap, and Xlib-packed XYPixmap with xoffset/bitmap_unit/bitmap_pad/bit_order/stride validation to opaque RGBA8 (DirectColor/unsupported formats/bpp/visuals/>256-entry indexed/grayscale tables/>65,536-entry TrueColor tables/>8-bit gray tables/limits typed unsupported); `.dpx` assets report kind `image_dpx` and decode single-element big/little-endian DPX Luma/RGB/RGBA/ABGR 8/10/16-bit raw packed/filled images to straight RGBA8 (multi-element/orientation/RLE/unsupported descriptors/packing/limits typed unsupported); `.cin` assets report kind `image_cineon` and decode strict big-endian 1024-byte headers with 3-channel 10-bit RGB big-endian 32-bit words and validated eol/eoi padding to opaque RGBA8 without log conversion (other bit sizes/channels/packing/interleave/sign/sense/limits typed unsupported); `.qoi` assets report kind `image_qoi` and decode lossless straight-alpha QOI to RGBA8; `.pnm`/`.ppm`/`.pgm`/`.pbm`/`.pam` assets report kind `image_netpbm` and decode P1-P7 Netpbm to RGBA8, with MAXVAL >255/16-bit and unknown PAM tuple types typed unsupported; `.psd` assets report kind `image_psd` and decode flattened PSD v1 composite images (RGB/Grayscale/CMYK, 8/16-bit depth, Raw/RLE PackBits) to straight-alpha RGBA8, with PSB version 2/ZIP/bitmap/indexed/duotone/Lab/multichannel typed unsupported). Multi-frame GIF and WebP
 assets are decoded into all composited RGBA frames with per-frame millisecond
 delays and loop metadata; `image` nodes select the frame at the render
@@ -3411,12 +3412,14 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   additive `audio_bits_per_sample` (FLAC-in-MP4/M4A STREAMINFO bit depth or ALAC-in-MP4/M4A `bitDepth`);
   additive Ogg `stream_count`; optional `video_codec`/`audio_codec` labels;
   DDS adds additive `video_bits_per_pixel`, `video_pixel_format` (for
-  example `32`/`A8R8G8B8`, `4`/`DXT1`, `ATI1`, `BC4U`, or `BC4_UNORM`), and
-  `image_compression` (`raw` or `bc1`..`bc5`); KTX2 adds additive `image_vk_format`,
+  example `32`/`A8R8G8B8`, `4`/`DXT1`, `ATI1`, `BC4U`, `BC4_UNORM`,
+  `BC6H_UF16`, or `BC7_UNORM_SRGB`), and `image_compression` (`raw`, `bc1`..`bc5`,
+  `bc6h`, or `bc7`); KTX2 adds additive `image_vk_format`,
   `image_type_size`, `image_mip_levels` (`max(1, levelCount)`),
   `video_bits_per_pixel`, `video_pixel_format` (for example
-  `R8G8B8A8_UNORM` or `BC1_RGB_UNORM`), and `image_compression` (`raw` or
-  `bc1`..`bc5`) (or format/container label `ktx2`); QOI, Netpbm,
+  `R8G8B8A8_UNORM`, `BC1_RGB_UNORM`, `BC6H_UFLOAT`, or `BC7_SRGB`), and
+  `image_compression` (`raw`, `bc1`, `bc3`, `bc4`, `bc5`, `bc6h`, or `bc7`) (or
+  format/container label `ktx2`); QOI, Netpbm,
   PSD, PCX, Sun Raster, SGI RGB, XWD, DPX, and Cineon add `image_channels` (QOI 3|4; Netpbm source component count;
   PSD header channel count; PCX 1 indexed/3 rgb/4 rgba; Sun Raster 1 for 1/8-bit, 3 for 24-bit, 4 for 32-bit; SGI RGB 1/2/3/4; XWD 3 rgb/1 indexed-grayscale; DPX 1 Luma/3 RGB/4 RGBA-ABGR; Cineon 3 RGB), QOI adds `image_colorspace` (`srgb`|`linear`;
   null for other formats), PSD adds `image_color_mode` (`rgb`/`grayscale`/
@@ -3595,21 +3598,27 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   decode and deterministic 32-bit BGRA encode; DDS decodes legacy uncompressed
   bitmask formats (A8R8G8B8/X8R8G8B8/A8B8G8R8/X8B8G8R8, 24-bit RGB, 16-bit
   R5G6B5/A1R5G5B5/A4R4G4B4, generic contiguous masks, L8, A8), DXT1/BC1,
-  DXT3/BC2, DXT5/BC3, ATI1/BC4U, ATI2/BC5U, and basic DX10 formats including
-  BC4_UNORM (top-level mip only, strict block bounds, odd crop) and encodes
-  deterministic uncompressed A8R8G8B8 BGRA preserving straight alpha
-  (signed BC4S/BC4_SNORM/BC5_SNORM, cubemaps/volume/arrays/DX10
-  1D/3D/premultiplied/unsupported formats typed `unsupported`); KTX2 decodes
+  DXT3/BC2, DXT5/BC3, ATI1/BC4U, ATI2/BC5U, and DX10 formats including
+  BC4_UNORM, BC6H_UF16 (95), BC6H_SF16 (96), BC7_UNORM (98), and
+  BC7_UNORM_SRGB (99) (top-level mip only, strict block bounds, odd crop;
+  BC7 decodes all eight BPTC modes to straight-alpha RGBA8 with the reserved
+  all-zero mode transparent black and DX10 OPAQUE forcing alpha 255; BC6H
+  decodes all fourteen endpoint modes to opaque RGBA8 through bounded
+  half-float linear-to-sRGB conversion with clamped values and opaque-black
+  reserved modes) and encodes deterministic uncompressed A8R8G8B8 BGRA
+  preserving straight alpha (signed BC4S/BC4_SNORM/BC5_SNORM,
+  cubemaps/volume/arrays/DX10 1D/3D/premultiplied/unsupported formats typed
+  `unsupported`); KTX2 decodes
   2D 8-bit uncompressed R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB `vkFormat` values
   (9/16/23/29/30/36/37/43/44/50) and block-compressed BC1_RGB/BC1_RGBA/BC3/
-  BC4/BC5 UNORM/SRGB (131/132/133/134/137/138/139/141) with strict
-  identifier/header/level-index/DFD/KVD validation, BC1A/BC3/BC4/BC5 DFD
-  models, 4x4x1 blocks, block-aligned level 0, partial-block crop, straight
-  alpha, and level 0 only, and encodes deterministic uncompressed
-  VK_FORMAT_R8G8B8A8_UNORM (37) preserving straight alpha
-  (BasisLZ/Zstandard/ZLIB/other supercompression, VK_FORMAT_UNDEFINED, other
-  vkFormat values including BC4_SNORM/BC5_SNORM/BC6H/BC7/ETC/ASTC,
-  premultiplied alpha, 1D/3D/array/cubemaps typed `unsupported`); TGA decodes uncompressed/RLE
+  BC4/BC5/BC6H/BC7 UNORM/SRGB (131/132/133/134/137/138/139/141/143/144/145/146)
+  with strict identifier/header/level-index/DFD/KVD validation,
+  BC1A/BC3/BC4/BC5/BC6H/BC7 DFD models, 4x4x1 blocks, block-aligned level 0,
+  partial-block crop, straight alpha (BC7) / opaque alpha (BC6H), and level 0
+  only, and encodes deterministic uncompressed VK_FORMAT_R8G8B8A8_UNORM (37)
+  preserving straight alpha (BasisLZ/Zstandard/ZLIB/other supercompression,
+  VK_FORMAT_UNDEFINED, other vkFormat values including BC4_SNORM/BC5_SNORM/
+  ETC/ASTC, premultiplied alpha, 1D/3D/array/cubemaps typed `unsupported`); TGA decodes uncompressed/RLE
   true-color (24/32-bit), 8-bit grayscale, and 8-bit color-mapped images with
   all four origins and encodes deterministic top-left 24-bit (opaque) or 32-bit
   BGRA (alpha preserved) TGA; ICO decodes type-1 multi-entry PNG/BMP-DIB icons

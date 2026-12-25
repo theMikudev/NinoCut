@@ -52,9 +52,11 @@ fn compressed_ktx2_dfd(vk_format: u32) -> Vec<u8> {
         137 | 138 => (16, 130, &[(0, 64, 15), (64, 64, 0)]),
         139 => (8, 131, &[(0, 64, 0)]),
         141 => (16, 132, &[(0, 64, 0), (64, 64, 1)]),
+        143 | 144 => (16, 133, &[(0, 128, 0)]),
+        145 | 146 => (16, 134, &[(0, 128, 0)]),
         _ => panic!("unsupported test vkFormat {vk_format}"),
     };
-    let srgb = matches!(vk_format, 132 | 134 | 138);
+    let srgb = matches!(vk_format, 132 | 134 | 138 | 146);
     let transfer = if srgb { 2u32 } else { 1u32 };
     let block = 24 + 16 * samples.len();
     let mut dfd = Vec::new();
@@ -88,7 +90,7 @@ fn compressed_ktx2_dfd(vk_format: u32) -> Vec<u8> {
 }
 
 fn build_compressed_ktx2(vk_format: u32, width: u32, height: u32, level0: &[u8]) -> Vec<u8> {
-    let block_bytes = if matches!(vk_format, 137 | 138 | 141) {
+    let block_bytes = if matches!(vk_format, 137 | 138 | 141 | 143 | 144 | 145 | 146) {
         16usize
     } else {
         8usize
@@ -127,6 +129,14 @@ fn build_compressed_ktx2(vk_format: u32, width: u32, height: u32, level0: &[u8])
     }
     bytes.extend_from_slice(level0);
     bytes
+}
+
+fn from_hex(hex: &str) -> Vec<u8> {
+    assert!(hex.len() % 2 == 0, "hex string must have even length");
+    (0..hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).expect("valid hex"))
+        .collect()
 }
 
 fn session_output(session: &TestSession, args: &[&str]) -> Output {
@@ -691,4 +701,81 @@ fn codec_ktx2_probe_convert_frames_assets_and_capabilities() {
         "KTX2 asset must validate cleanly: {diagnostics:?}"
     );
     assert_capability(&session, "ktx2", json!(["ktx2"]));
+}
+
+#[test]
+fn codec_ktx2_probe_convert_frames_bc6h_bc7() {
+    let session = TestSession::new("m35-ktx2-bc67");
+    let root = session.root.clone();
+
+    let bc7_block = from_hex("4020f95f60e0075a1132547698badcfe");
+    let bc7_expected = from_hex(
+        "80fe180685ef26118adc371f8fcd442a93bd523498ae5f3f9e9b704da28c7e58\
+         a77d8b63ab6e996eb15baa7cb64cb787ba3cc591bf2dd29cc41ae3aac90bf1b5",
+    );
+    let gradient_block = from_hex("032dbe20c38d34e67e77777777777777");
+    let gradient_expected = from_hex(
+        "656788ff656788ff656788ff656788ff656788ff656788ff656788ff656788ff\
+         656788ff656788ff656788ff656788ff656788ff656788ff656788ff656788ff",
+    );
+    let sf16_block = from_hex("83256420630919c89299999999999999");
+    let sf16_expected = from_hex(
+        "ff69ffffff69ffffff69ffffff69ffffff69ffffff69ffffff69ffffff69ffff\
+         ff69ffffff69ffffff69ffffff69ffffff69ffffff69ffffff69ffffff69ffff",
+    );
+
+    let cases = [
+        ("bc6h_uf16.ktx2", 143u32, "BC6H_UFLOAT", "bc6h", &gradient_block, &gradient_expected),
+        ("bc6h_sf16.ktx2", 144, "BC6H_SFLOAT", "bc6h", &sf16_block, &sf16_expected),
+        ("bc7.ktx2", 145, "BC7_UNORM", "bc7", &bc7_block, &bc7_expected),
+        ("bc7_srgb.ktx2", 146, "BC7_SRGB", "bc7", &bc7_block, &bc7_expected),
+    ];
+    for (file_name, vk_format, label, compression, block, expected) in cases {
+        let path = root.join(file_name);
+        std::fs::write(&path, build_compressed_ktx2(vk_format, 4, 4, block)).unwrap();
+        let probed = ok(&session, &["codec", "probe", &path_str(&path)]);
+        assert_eq!(probed["format"], "ktx2");
+        assert_eq!(probed["info"]["width"], 4);
+        assert_eq!(probed["info"]["height"], 4);
+        assert_eq!(probed["info"]["video_codec"], "ktx2");
+        assert_eq!(probed["info"]["image_vk_format"], vk_format);
+        assert_eq!(probed["info"]["image_type_size"], 1);
+        assert_eq!(probed["info"]["image_mip_levels"], 1);
+        assert_eq!(probed["info"]["video_bits_per_pixel"], 8);
+        assert_eq!(probed["info"]["video_pixel_format"], label);
+        assert_eq!(probed["info"]["image_compression"], compression);
+
+        let png_path = root.join(format!("{file_name}.png"));
+        let converted = ok(
+            &session,
+            &["codec", "convert", &path_str(&path), &path_str(&png_path)],
+        );
+        assert_eq!(converted["input_format"], "ktx2");
+        assert_eq!(converted["output_format"], "png");
+        assert_eq!(converted["width"], 4);
+        assert_eq!(converted["height"], 4);
+        let decoded = ninocut_codec::decode_png(&std::fs::read(&png_path).unwrap()).unwrap();
+        assert_eq!(decoded.rgba(), expected.as_slice(), "{file_name}");
+
+        let frames_out = root.join(format!("{file_name}-frames"));
+        let extracted = ok(
+            &session,
+            &["codec", "frames", &path_str(&path), &path_str(&frames_out)],
+        );
+        assert_eq!(extracted["format"], "ktx2");
+        assert_eq!(extracted["frames"], 1);
+        let frame = ninocut_codec::decode_png(
+            &std::fs::read(frames_out.join("frame-000000.png")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(frame.rgba(), expected.as_slice(), "{file_name} frame");
+    }
+
+    // BC7_SRGB returns the same stored bytes as BC7_UNORM.
+    let unorm_png = root.join("bc7.ktx2.png");
+    let srgb_png = root.join("bc7_srgb.ktx2.png");
+    assert_eq!(
+        ninocut_codec::decode_png(&std::fs::read(&unorm_png).unwrap()).unwrap(),
+        ninocut_codec::decode_png(&std::fs::read(&srgb_png).unwrap()).unwrap()
+    );
 }

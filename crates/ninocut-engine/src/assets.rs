@@ -2580,4 +2580,128 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(root);
     }
+    fn push_u32(out: &mut Vec<u8>, value: u32) {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn compressed_dds_4x4(dxgi_format: u32, block: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(164);
+        out.extend_from_slice(b"DDS ");
+        let fields: [u32; 31] = [
+            124, 0x0000_1007, 4, 4, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 0x4,
+            u32::from_le_bytes(*b"DX10"), 0, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0,
+        ];
+        for value in fields {
+            push_u32(&mut out, value);
+        }
+        push_u32(&mut out, dxgi_format);
+        push_u32(&mut out, 3);
+        push_u32(&mut out, 0);
+        push_u32(&mut out, 1);
+        push_u32(&mut out, 0);
+        out.extend_from_slice(block);
+        out
+    }
+
+    fn compressed_ktx2_4x4(vk_format: u32, color_model: u8, block: &[u8]) -> Vec<u8> {
+        const IDENTIFIER: [u8; 12] = [
+            0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A,
+        ];
+        let mut dfd = Vec::new();
+        push_u32(&mut dfd, 44);
+        push_u32(&mut dfd, 0);
+        push_u32(&mut dfd, 2 | (40 << 16));
+        push_u32(&mut dfd, u32::from(color_model) | (1 << 8) | (1 << 16));
+        push_u32(&mut dfd, 0x0000_0303);
+        push_u32(&mut dfd, 16);
+        push_u32(&mut dfd, 0);
+        push_u32(&mut dfd, 127 << 16);
+        push_u32(&mut dfd, 0);
+        push_u32(&mut dfd, 0);
+        push_u32(&mut dfd, u32::MAX);
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&IDENTIFIER);
+        push_u32(&mut bytes, vk_format);
+        push_u32(&mut bytes, 1);
+        push_u32(&mut bytes, 4);
+        push_u32(&mut bytes, 4);
+        push_u32(&mut bytes, 0);
+        push_u32(&mut bytes, 0);
+        push_u32(&mut bytes, 1);
+        push_u32(&mut bytes, 1);
+        push_u32(&mut bytes, 0);
+        push_u32(&mut bytes, 104);
+        push_u32(&mut bytes, dfd.len() as u32);
+        push_u32(&mut bytes, 0);
+        push_u32(&mut bytes, 0);
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(&160u64.to_le_bytes());
+        bytes.extend_from_slice(&16u64.to_le_bytes());
+        bytes.extend_from_slice(&16u64.to_le_bytes());
+        bytes.extend_from_slice(&dfd);
+        assert_eq!(bytes.len(), 148);
+        while bytes.len() < 160 {
+            bytes.push(0);
+        }
+        bytes.extend_from_slice(block);
+        bytes
+    }
+
+    #[test]
+    fn loads_bc7_dds_and_bc6h_ktx2_image_assets() {
+        let root = temp_root("bc67-assets");
+        let bc7_block: [u8; 16] = [
+        0x40, 0x20, 0xf9, 0x5f, 0x60, 0xe0, 0x07, 0x5a, 0x11, 0x32, 0x54, 0x76,
+        0x98, 0xba, 0xdc, 0xfe,
+      ];
+        let bc7_expected: [u8; 64] = [
+        0x80, 0xfe, 0x18, 0x06, 0x85, 0xef, 0x26, 0x11, 0x8a, 0xdc, 0x37, 0x1f,
+        0x8f, 0xcd, 0x44, 0x2a, 0x93, 0xbd, 0x52, 0x34, 0x98, 0xae, 0x5f, 0x3f,
+        0x9e, 0x9b, 0x70, 0x4d, 0xa2, 0x8c, 0x7e, 0x58, 0xa7, 0x7d, 0x8b, 0x63,
+        0xab, 0x6e, 0x99, 0x6e, 0xb1, 0x5b, 0xaa, 0x7c, 0xb6, 0x4c, 0xb7, 0x87,
+        0xba, 0x3c, 0xc5, 0x91, 0xbf, 0x2d, 0xd2, 0x9c, 0xc4, 0x1a, 0xe3, 0xaa,
+        0xc9, 0x0b, 0xf1, 0xb5,
+      ];
+        let dds_path = root.join("bc7.dds");
+        std::fs::write(&dds_path, compressed_dds_4x4(98, &bc7_block)).unwrap();
+
+        let bc6h_block: [u8; 16] = [
+        0x03, 0x2d, 0xbe, 0x20, 0xc3, 0x8d, 0x34, 0xe6, 0x7e, 0x77, 0x77, 0x77,
+        0x77, 0x77, 0x77, 0x77,
+      ];
+        let ktx2_path = root.join("bc6h.ktx2");
+        std::fs::write(&ktx2_path, compressed_ktx2_4x4(143, 133, &bc6h_block)).unwrap();
+
+        let mut assets = AssetMap::new();
+        let dds = assets
+            .load_image(AssetId::new("bc7-dds").unwrap(), &dds_path)
+            .unwrap();
+        assert_eq!((dds.width(), dds.height()), (4, 4));
+        for index in 0..16usize {
+            let expected = [
+                bc7_expected[index * 4],
+                bc7_expected[index * 4 + 1],
+                bc7_expected[index * 4 + 2],
+                bc7_expected[index * 4 + 3],
+            ];
+            assert_eq!(
+                dds.pixel((index % 4) as u32, (index / 4) as u32),
+                Some(expected),
+                "BC7 pixel {index}"
+            );
+        }
+
+        let ktx2 = assets
+            .load_image(AssetId::new("bc6h-ktx2").unwrap(), &ktx2_path)
+            .unwrap();
+        assert_eq!((ktx2.width(), ktx2.height()), (4, 4));
+        for y in 0..4u32 {
+            for x in 0..4u32 {
+                assert_eq!(ktx2.pixel(x, y), Some([0x65, 0x67, 0x88, 255]), "BC6H pixel ({x},{y})");
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

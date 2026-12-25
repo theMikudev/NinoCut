@@ -34,7 +34,7 @@ pub struct MediaInfo {
     /// `grayscale`, or `cmyk`).
     pub image_color_mode: Option<String>,
     /// Image data compression when declared by metadata (for example PSD
-    /// `raw` or `rle`; DDS/KTX2 `raw` or `bc1`..`bc5`).
+    /// `raw` or `rle`; DDS/KTX2 `raw`, `bc1`..`bc5`, `bc6h`, or `bc7`).
     pub image_compression: Option<String>,
     /// Image channel/component count when declared by metadata (for example
     /// QOI 3 or 4, or Netpbm PBM/PGM 1, PPM 3, and PAM depth).

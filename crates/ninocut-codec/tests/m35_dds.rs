@@ -1,5 +1,5 @@
 //! M35 DDS codec coverage: strict header validation, uncompressed bitmask
-//! formats, DXT1/DXT3/DXT5/ATI2 block decoding, DX10 basics, encode round-trip
+//! formats, DXT1/DXT3/DXT5/ATI2 block decoding, DX10 formats, encode round-trip
 //! determinism, alpha handling, probe metadata, and malformed/unsupported
 //! rejection with resource bounds.
 
@@ -185,6 +185,14 @@ fn dxt3_block(alphas: &[u8; 16], color: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&packed);
     out.extend_from_slice(color);
     out
+}
+
+fn from_hex(hex: &str) -> Vec<u8> {
+    assert!(hex.len() % 2 == 0, "hex string must have even length");
+    (0..hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).expect("valid hex"))
+        .collect()
 }
 
 fn varied_frame(width: u32, height: u32) -> Frame {
@@ -1012,6 +1020,118 @@ fn dds_decodes_dx10_basic_formats() {
 }
 
 #[test]
+fn dds_decodes_dx10_bc6h_and_bc7_blocks() {
+    let bc7_mode6_block = from_hex("4020f95f60e0075a1132547698badcfe");
+    let bc7_mode6_expected = from_hex(
+        "80fe180685ef26118adc371f8fcd442a93bd523498ae5f3f9e9b704da28c7e58\
+         a77d8b63ab6e996eb15baa7cb64cb787ba3cc591bf2dd29cc41ae3aac90bf1b5",
+    );
+
+    let bc7_unorm = dx10_dds(4, 4, 98, 3, 0, 1, 0, &bc7_mode6_block);
+    assert_eq!(
+        decode_dds(&bc7_unorm).unwrap().rgba(),
+        bc7_mode6_expected.as_slice()
+    );
+    let info = probe_media(&bc7_unorm).unwrap();
+    assert_eq!(info.container, ContainerFormat::Dds);
+    assert_eq!(info.video_pixel_format.as_deref(), Some("BC7_UNORM"));
+    assert_eq!(info.video_bits_per_pixel, Some(8));
+    assert_eq!(info.image_compression.as_deref(), Some("bc7"));
+
+    let bc7_srgb = dx10_dds(4, 4, 99, 3, 0, 1, 0, &bc7_mode6_block);
+    assert_eq!(
+        decode_dds(&bc7_srgb).unwrap().rgba(),
+        bc7_mode6_expected.as_slice()
+    );
+    let info = probe_media(&bc7_srgb).unwrap();
+    assert_eq!(info.video_pixel_format.as_deref(), Some("BC7_UNORM_SRGB"));
+    assert_eq!(info.video_bits_per_pixel, Some(8));
+    assert_eq!(info.image_compression.as_deref(), Some("bc7"));
+
+    let gradient_block = from_hex("032dbe20c38d34e67e77777777777777");
+    let gradient_expected = from_hex(
+        "656788ff656788ff656788ff656788ff656788ff656788ff656788ff656788ff\
+         656788ff656788ff656788ff656788ff656788ff656788ff656788ff656788ff",
+    );
+    let bc6h_uf16 = dx10_dds(4, 4, 95, 3, 0, 1, 0, &gradient_block);
+    assert_eq!(
+        decode_dds(&bc6h_uf16).unwrap().rgba(),
+        gradient_expected.as_slice()
+    );
+    let info = probe_media(&bc6h_uf16).unwrap();
+    assert_eq!(info.video_pixel_format.as_deref(), Some("BC6H_UF16"));
+    assert_eq!(info.video_bits_per_pixel, Some(8));
+    assert_eq!(info.image_compression.as_deref(), Some("bc6h"));
+
+    let sf16_negative_block = from_hex("83256420630919c89299999999999999");
+    let sf16_negative_expected = from_hex(
+        "ff69ffffff69ffffff69ffffff69ffffff69ffffff69ffffff69ffffff69ffff\
+         ff69ffffff69ffffff69ffffff69ffffff69ffffff69ffffff69ffffff69ffff",
+    );
+    let bc6h_sf16 = dx10_dds(4, 4, 96, 3, 0, 1, 0, &sf16_negative_block);
+    assert_eq!(
+        decode_dds(&bc6h_sf16).unwrap().rgba(),
+        sf16_negative_expected.as_slice()
+    );
+    let info = probe_media(&bc6h_sf16).unwrap();
+    assert_eq!(info.video_pixel_format.as_deref(), Some("BC6H_SF16"));
+    assert_eq!(info.video_bits_per_pixel, Some(8));
+    assert_eq!(info.image_compression.as_deref(), Some("bc6h"));
+
+    // Highlights above 1.0 clamp to opaque white for BC6H.
+    let solid_mid = dx10_dds(
+        4,
+        4,
+        95,
+        3,
+        0,
+        1,
+        0,
+        &from_hex("03400001041040007f77777777777777"),
+    );
+    let frame = decode_dds(&solid_mid).unwrap();
+    assert!(frame.rgba().iter().all(|&byte| byte == 255));
+
+    // Two horizontal BC7 blocks: a 5x3 image crops the partial second block.
+    let bc7_mode0_block = from_hex("6b5c1eedb22b9cc974c54aa33e0c7697");
+    let bc7_mode0_expected = from_hex(
+        "4c79b5ff667fa3ff80a383ff29de6bffba906dffd4965bfff752a5ff29de6bff\
+         d4965bff3173c6ff749063ff6fad4dff818492ffef9c4aff805291ff805291ff",
+    );
+    let mut grid = bc7_mode6_block.clone();
+    grid.extend_from_slice(&bc7_mode0_block);
+    let odd = dx10_dds(5, 3, 98, 3, 0, 1, 0, &grid);
+    let frame = decode_dds(&odd).unwrap();
+    assert_eq!((frame.width(), frame.height()), (5, 3));
+    for y in 0..3usize {
+        for x in 0..5usize {
+            let source = if x < 4 {
+                &bc7_mode6_expected
+            } else {
+                &bc7_mode0_expected
+            };
+            let source_index = (y * 4 + x % 4) * 4;
+            let offset = (y * 5 + x) * 4;
+            assert_eq!(
+                &frame.rgba()[offset..offset + 4],
+                &source[source_index..source_index + 4],
+                "pixel ({x},{y})"
+            );
+        }
+    }
+
+    // Bounds and linear-size validation apply to the 16-byte block formats.
+    let truncated = dx10_dds(4, 4, 98, 3, 0, 1, 0, &bc7_mode6_block[..15]);
+    expect_decode(decode_dds(&truncated), "truncated");
+    let mut linear = dx10_dds(4, 4, 98, 3, 0, 1, 0, &bc7_mode6_block);
+    put_u32(&mut linear, OFF_FLAGS, 0x0000_1007 | DDSD_LINEARSIZE);
+    put_u32(&mut linear, OFF_PITCH, 16);
+    assert!(decode_dds(&linear).is_ok());
+    put_u32(&mut linear, OFF_PITCH, 8);
+    expect_decode(decode_dds(&linear), "linear size");
+}
+
+#[test]
 fn dds_dx10_opaque_alpha_mode_forces_block_alpha() {
     // BC1 3-color mode selector 3 is transparent by default; OPAQUE forces
     // alpha 255 while default and straight alpha modes preserve transparency.
@@ -1050,6 +1170,29 @@ fn dds_dx10_opaque_alpha_mode_forces_block_alpha() {
     let opaque = decode_dds(&bc3_opaque).unwrap();
     for index in 0..16usize {
         assert_eq!(opaque.rgba()[index * 4 + 3], 255, "BC3 OPAQUE alpha");
+    }
+
+    // BC7 preserves straight alpha by default and becomes 255 under OPAQUE.
+    let bc7_block = from_hex("108c62253dc0cb1be53638e574c72a87");
+    let bc7_expected = from_hex(
+        "63c6940079a0b4f38f78d78ca552f74479a0b4d1a552f72263c694af8f78d767\
+         8f78d7f363c69400a552f76779a0b4afa552f7448f78d7d179a0b42263c6948c",
+    );
+    let bc7_default = dx10_dds(4, 4, 98, 3, 0, 1, 0, &bc7_block);
+    let bc7_opaque = dx10_dds(4, 4, 98, 3, 0, 1, 3, &bc7_block);
+    assert_eq!(
+        decode_dds(&bc7_default).unwrap().rgba(),
+        bc7_expected.as_slice()
+    );
+    let opaque = decode_dds(&bc7_opaque).unwrap();
+    for index in 0..16usize {
+        let offset = index * 4;
+        assert_eq!(
+            &opaque.rgba()[offset..offset + 3],
+            &bc7_expected[offset..offset + 3],
+            "BC7 OPAQUE RGB"
+        );
+        assert_eq!(opaque.rgba()[offset + 3], 255, "BC7 OPAQUE alpha");
     }
 }
 
@@ -1238,8 +1381,8 @@ fn dds_rejects_malformed_truncated_unsupported_and_oversized_inputs() {
     assert!(decode_dds(&dx10).is_ok());
     expect_decode(decode_dds(&dx10[..140]), "truncated dds dx10 header");
 
-    let bad_dx10 = dx10_dds(1, 1, 98, 3, 0, 1, 0, &[0; 4]);
-    expect_unsupported(decode_dds(&bad_dx10), "dxgi format 98");
+    let bad_dx10 = dx10_dds(1, 1, 97, 3, 0, 1, 0, &[0; 4]);
+    expect_unsupported(decode_dds(&bad_dx10), "dxgi format 97");
     let bad_dx10 = dx10_dds(1, 1, 28, 2, 0, 1, 0, &[0; 4]);
     expect_unsupported(decode_dds(&bad_dx10), "1d");
     let bad_dx10 = dx10_dds(1, 1, 28, 4, 0, 1, 0, &[0; 4]);

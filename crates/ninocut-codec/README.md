@@ -44,16 +44,21 @@ documented in `docs/codecs.md`.
   formats (A8R8G8B8, X8R8G8B8, A8B8G8R8, X8B8G8R8, R8G8B8, B8G8R8, R5G6B5,
   A1R5G5B5, X1R5G5B5, A4R4G4B4, X4R4G4B4, generic masks), L8 opaque gray, A8
   `[0,0,0,a]` (A mask 0xFF or all-zero masks); FourCC DXT1/BC1, DXT3/BC2, DXT5/BC3, ATI1/BC4U (BC4 UNORM
-  R only), ATI2/BC5U; DX10 basics (R8G8B8A8/B8G8R8A8/B8G8R8X8 UNORM/SRGB,
-  BC1/BC2/BC3 UNORM/SRGB, BC4_UNORM, BC5_UNORM, TEXTURE2D/arraySize 1
-  validation, OPAQUE alpha mode forcing output alpha 255 for uncompressed and
-  BC1/BC2/BC3 block formats); top-level mip only; strict block bounds and
-  odd-dimension crop; cubemaps/volume/array textures, DX10 1D/3D/premultiplied,
-  DXT2/DXT4, signed BC4S/BC4_SNORM/BC5_SNORM, BC6/BC7, YUV, luminance-alpha,
-  and unsupported formats typed unsupported; deterministic uncompressed
-  A8R8G8B8 encode preserving straight alpha; <=16,384 side, 64 Mi pixels,
-  256 MiB input/output. Probe adds `video_bits_per_pixel`,
-  `video_pixel_format`, and `image_compression` for DDS.
+  R only), ATI2/BC5U; DX10 (R8G8B8A8/B8G8R8A8/B8G8R8X8 UNORM/SRGB,
+  BC1/BC2/BC3 UNORM/SRGB, BC4_UNORM, BC5_UNORM, BC6H_UF16/SF16 (95/96),
+  BC7_UNORM/SRGB (98/99), TEXTURE2D/arraySize 1 validation, OPAQUE alpha
+  mode forcing output alpha 255 for uncompressed and BC1/BC2/BC3/BC7 block
+  formats; BC7 decodes all eight BPTC modes to straight-alpha RGBA8 with the
+  reserved all-zero mode transparent black; BC6H decodes all fourteen endpoint
+  modes to opaque RGBA8 through bounded half-float linear-to-sRGB conversion
+  with clamped values and opaque-black reserved modes); top-level mip only;
+  strict block bounds and odd-dimension crop; cubemaps/volume/array textures,
+  DX10 1D/3D/premultiplied, DXT2/DXT4, signed BC4S/BC4_SNORM/BC5_SNORM, YUV,
+  luminance-alpha, and unsupported formats typed unsupported; deterministic
+  uncompressed A8R8G8B8 encode preserving straight alpha; <=16,384 side,
+  64 Mi pixels, 256 MiB input/output. Probe adds `video_bits_per_pixel`,
+  `video_pixel_format`, and `image_compression` (raw, bc1..bc5, bc6h, bc7)
+  for DDS.
 - KTX2 (Khronos Texture 2.0) stills with no new dependency: strict bounded
   identifier/80-byte header/level index/DFD/KVD/level-data validation before
   allocation; uncompressed (`supercompressionScheme == 0`) 2D single-face
@@ -62,20 +67,26 @@ documented in `docs/codecs.md`.
   R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB
   (37/43), B8G8R8A8_UNORM/SRGB (44/50), plus block-compressed
   BC1_RGB_UNORM/SRGB (131/132), BC1_RGBA_UNORM/SRGB (133/134),
-  BC3_UNORM/SRGB (137/138), BC4_UNORM (139), and BC5_UNORM (141); matching
-  Khronos basic DFD color models (RGBSDA/BC1A/BC3/BC4/BC5), 1x1x1x1 or
-  4x4x1 texel blocks, bytesPlane, 8/64-bit sample descriptors, SRGB transfer +
-  LINEAR alpha validation, straight alpha only, per-level expected sizes for
-  dimensions max(1, base >> level), block-aligned levels and partial-block
-  crop, level 0 decoded and trailing mips validated for dimensions, exact
-  sizes, alignment, bounds, and non-overlap then ignored; BasisLZ, Zstandard, ZLIB/vendor supercompression,
-  VK_FORMAT_UNDEFINED, other vkFormat values (BC4_SNORM/BC5_SNORM/BC6H/BC7/
-  ETC/ASTC), premultiplied alpha, 1D/3D/array/cubemaps typed unsupported;
+  BC3_UNORM/SRGB (137/138), BC4_UNORM (139), BC5_UNORM (141),
+  BC6H_UFLOAT/SFLOAT (143/144), and BC7_UNORM/SRGB (145/146); matching
+  Khronos basic DFD color models (RGBSDA/BC1A/BC3/BC4/BC5/BC6H/BC7), 1x1x1x1
+  or 4x4x1 texel blocks, bytesPlane, 8/64-bit sample descriptors (single
+  128-bit channel-0 sample with no LINEAR qualifier for BC6H/BC7), SRGB
+  transfer + LINEAR alpha validation where an alpha sample exists, straight
+  alpha only, per-level expected sizes for dimensions max(1, base >> level),
+  block-aligned levels and partial-block crop, level 0 decoded and trailing
+  mips validated for dimensions, exact sizes, alignment, bounds, and
+  non-overlap then ignored; BC7 all eight BPTC modes to straight-alpha RGBA8
+  (reserved all-zero mode transparent black), BC6H all fourteen endpoint
+  modes to opaque RGBA8 through bounded linear-to-sRGB conversion (clamped
+  values, reserved modes opaque black); BasisLZ, Zstandard, ZLIB/vendor supercompression,
+  VK_FORMAT_UNDEFINED, other vkFormat values (BC4_SNORM/BC5_SNORM/ETC/ASTC),
+  premultiplied alpha, 1D/3D/array/cubemaps typed unsupported;
   deterministic minimal uncompressed VK_FORMAT_R8G8B8A8_UNORM encode (no
   KVD/SGD, 92-byte basic DFD, levelCount 1, straight RGBA); <=16,384 side,
   64 Mi pixels, 256 MiB input/output. Probe reports `image_vk_format`,
   `image_type_size`, `image_mip_levels`, `video_bits_per_pixel`,
-  `video_pixel_format`, and `image_compression`.
+  `video_pixel_format`, and `image_compression` (raw, bc1, bc3, bc4, bc5, bc6h, bc7).
 - XWD (X Window Dump, `.xwd`) stills with no new dependency: strict always-big-endian 100-byte version 7 XWDFileHeader and XWDColor tables (byte_order at offset 28 only selects LSBFirst 0/MSBFirst 1 pixel data word/bit order; other values are typed decode errors), header_size/window-name bounds, exact color table + data length, ZPixmap 1/8/16/24/32 TrueColor masks, optional TrueColor XWDColor tables up to 65,536 entries validated and ignored, 1/8-bit indexed XWDColor tables up to 256 entries, grayscale ramps/tables, 1-bit XYBitmap, and XYPixmap MSB-first 1-bit planes depth 1..=32 with Xlib xoffset/bitmap_unit/bitmap_pad/bit_order/byte_order normalization and rounded stride validation to opaque RGBA8 (alpha 255; no XWD alpha), deterministic big-endian header + byte_order 0 (LSBFirst pixel words) ZPixmap TrueColor 32 bpp depth 24 encode dropping alpha; bounded 16,384 side/64 Mi pixels/256 MiB input/output/256 MiB image data; DirectColor and unsupported variants typed unsupported; probe label `xwd`.
 - DPX (Digital Picture Exchange, `.dpx`) stills with no new dependency: big-endian `SDPX` or little-endian `XPDS` 768-byte file header + 640-byte image header at offset 768 with V1.0/V2.0 version, generic >=1408 and generic+industry+user bounds inside input, image offset >= header end, encryption key 0/0xFFFFFFFF only, metadata/transfer/colorimetric ignored safely; single element, orientation 0 only, descriptors Luma 6/RGB 50/RGBA 51/ABGR 52, 8/10/16-bit raw encoding with 8/16-bit packing 0 rows and 10-bit packed/filled Method A/B (round-to-nearest 10/16->8 scaling to straight RGBA8); element data_offset 0/0xFFFFFFFF/equal and eol/eoa padding validated in exact span, truncation/trailing typed decode, multi-element/RLE/unsupported variants/limits typed unsupported; deterministic big-endian `SDPX` V2.0 10-bit RGB filled Method A raw encode at offset 2048 (drop alpha opaque, exact 8-bit roundtrip); bounded 16,384 side/64 Mi pixels/256 Mi input/output/256 MiB image data; probe label `dpx`.
 - Cineon (Kodak `.cin`) stills with no new dependency: strict big-endian 1024-byte generic header (magic `0x802A5FD7`, generic >=1024, generic+industry+user header lengths bounds-checked inside input, image offset >= header end and within input, metadata/channel metric-descriptor/transfer hints/chromaticity/gamma/origination/industry/user payloads ignored safely), orientation 0 only, exactly 3-channel RGB, all channels 10-bit and agreeing dimensions, pixel interleave 0, 32-bit left-justified packing 5, unsigned positive sense; bounds 16,384 side/64 Mi pixels/256 MiB input/output/working; three big-endian 10-bit samples per 32-bit word (R bits 31..22, G 21..12, B 11..2, bits 1..0 ignored), row payload width*4 bytes plus validated end-of-line/image padding in the exact span, round-to-nearest `(v*255+511)/1023` to opaque RGBA8 without log-to-linear conversion; no alpha, multi-image/animation, other bit sizes/channels/packing/interleave/sign/sense; truncation/trailing/offset mismatches typed decode, unsupported variants/limits typed unsupported; deterministic big-endian V4.5 encode at offset 2048 (generic 1024/industry 1024/user 0, zeroed metadata, 10-bit RGB words `(R<<22)|(G<<12)|(B<<2)` from `(v*1023+127)/255`, drop alpha opaque, exact 8-bit roundtrip); probe label `cineon`.

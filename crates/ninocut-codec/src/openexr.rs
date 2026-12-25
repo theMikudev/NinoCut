@@ -411,7 +411,7 @@ pub(crate) fn srgb8_to_linear(byte: u8) -> f32 {
     linear as f32
 }
 
-fn linear_to_srgb8(value: f32) -> u8 {
+pub(crate) fn linear_to_srgb8(value: f32) -> u8 {
     if value.is_nan() || value <= 0.0 {
         return 0;
     }
