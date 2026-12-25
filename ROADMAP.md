@@ -2558,6 +2558,19 @@ Seven read-only audits on M37–M40 work and four fix branches landed:
   `NINOCUT_WATCHER_TOKEN` environment variable and `--token` argv is rejected
   without echoing values. Security docs/ADR 0016/editor-cli/audit notes and
   integration tests updated. Linux+Windows CI green.
+- **Installer/updater/uninstaller containment (implemented, branch CI
+  51752176898):** shared containment helpers in ninocut-install validate a
+  real canonical installation root and reject existing symlink/junction/
+  reparse-point components below it before creating, writing, deleting or
+  renaming (Windows reparse points and Unix symlinks covered). Payload entries
+  and update destinations must be regular files/dirs; metadata/file writes
+  use unique create_new temp files with fsync/readback/rename; manifest scans
+  skip nested links and refuse linked root children without recording targets;
+  uninstall deletes only manifest-listed paths and refuses linked parents/
+  files/manifest instead of following; update staging/apply/rollback/recover/
+  version cleanup stay inside the validated root and remove nested directory
+  trees safely. Docs/security.md and Linux/Windows containment tests updated.
+  Linux+Windows CI green (plugin-registry containment handled separately).
 
 ## 11. Status and change policy
 

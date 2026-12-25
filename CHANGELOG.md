@@ -401,6 +401,13 @@ may contain breaking changes.
 
 ### Fixed
 
+- **Installer/updater/uninstaller containment (branch CI 51752176898):**
+  installation, update staging/apply/rollback/cleanup/uninstall and manifest
+  scans now enforce a canonical root and reject/follow no symlink, junction,
+  or reparse-point components below it (payload and destinations must be
+  regular files/dirs; unique create_new temp writes; linked roots/parents/
+  manifests refused). Docs and Linux/Windows containment tests updated.
+
 - **Session watcher and metadata security hardening (branch CI 51752959085):**
   `.ninocut` metadata paths reject symlinks/junctions and non-regular files
   before access (including Windows verbatim path normalization), watcher
