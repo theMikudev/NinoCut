@@ -1549,8 +1549,17 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   decoder, SRGB raw bytes/straight alpha, probe video_pixel_format+
   image_compression; encoder stays uncompressed RGBA8; BC6H/BC7/ETC/ASTC/
   signed/SNORM/Basis/Zstd/ZLIB/other supercompression/cubemaps/arrays/3D/
-  premultiplied/mipmaps remain unsupported), remaining DDS/KTX2 compressed
-  formats (BC6H/BC7/Basis/Zstd),
+  premultiplied/mipmaps remain unsupported), **BC6H/BC7 decode implemented**
+  (branch CI 51834814161; pure-Rust no-deps 16-byte block decoders, BC7 modes
+  0-7 with P-bits/rotation/index selection/1-3 subsets/anchor fixup/straight
+  alpha and reserved transparent-black block, BC6H all 14 endpoint modes
+  UF16/SF16 with 32 partitions/3-4-bit indices/reserved opaque black and
+  clipped linear-to-sRGB RGBA8; DDS DX10 95/96/98/99 and KTX2 vkFormat
+  143-146 with validated BC6H/BC7 DFD models, alignment, partial-block crop
+  and SRGB; probe labels/image_compression; encoder stays uncompressed RGBA8;
+  BC6H/BC7 encode, ETC/ASTC/Basis/Zstd/ZLIB/other supercompression/cubemaps/
+  arrays/3D/premultiplied/mipmaps remain unsupported), remaining DDS/KTX2 compressed
+  formats (Basis/Zstd),
   newly identified missing classic raster codecs (codec search 2026-12-23):
   **PCX implemented** (branch CI 51456305261; pure-Rust no deps, header
   versions 0/2/3/4/5, encoding 0 raw/1 strict per-plane-row byte-run RLE,
@@ -2474,6 +2483,13 @@ Seven read-only audits on M37–M40 work and four fix branches landed:
 
 ### Post-M40 audit hardening (in progress 2026-12-25)
 
+- **Scene approximate text size with letter-spacing (implemented, branch CI
+  51808841343):** `approximate_text_size` includes
+  `TextStyle.letter_spacing` per glyph on the widest line (including the
+  trailing glyph, matching native shaping), clamps negative widths to 0, and
+  keeps the zero-spacing path byte-identical; unit tests cover
+  positive/negative/zero spacing, multiline, empty text and auto-size node
+  bounds.
 - **Render performance (implemented, branch CI 51733324839):** 256-entry
   sRGB8-to-linear lookup table built from the exact existing conversion
   (bit-identical, alpha unchanged); CPU image bounds/culling before

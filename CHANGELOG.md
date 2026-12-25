@@ -9,6 +9,18 @@ may contain breaking changes.
 
 ### Added
 
+- **BC6H and BC7 decode for DDS/KTX2 (M35, branch CI 51834814161):**
+  pure-Rust no-dependency deterministic block decoders: BC7 modes 0-7
+  (P-bits, rotation, index selection, 1-3 subsets, anchor fixup, straight
+  alpha, reserved mode transparent black) and BC6H all 14 endpoint modes
+  (UF16/SF16, 32 partitions, 3/4-bit indices, reserved mode opaque black,
+  clipped linear-to-sRGB RGBA8). DDS DX10 formats 95/96/98/99 and KTX2
+  vkFormat 143-146 with validated BC6H/BC7 DFD models, alignment,
+  partial-block cropping and SRGB; probe labels/image_compression; encoder
+  stays uncompressed RGBA8. Limits: no BC6H/BC7 encode, ETC/ASTC/Basis/Zstd
+  or other supercompression, cubemaps/arrays/3D/premultiplied/mipmaps.
+  Docs/skills/tests updated; bcdec attribution recorded.
+
 - **ALAC and ALAC-in-MP4/M4A codec (M35, branch CI 51795046298):**
   pure-Rust deterministic bounded ALAC decoder/encoder (mono/stereo 16/24-bit
   8-192 kHz, canonical ALACSpecificConfig/magic-cookie validation, SCE/CPE
@@ -421,6 +433,13 @@ may contain breaking changes.
   skills/tests updated. Branch CI 50905280196 Linux+Windows green.
 
 ### Fixed
+
+- **Scene approximate text size with letter-spacing (branch CI 51808841343):**
+  `approximate_text_size` now accounts for `TextStyle.letter_spacing` per
+  glyph on the widest line (including the trailing glyph, matching native
+  shaping), clamps negative widths to 0, and keeps zero-spacing byte-identical;
+  tests cover positive/negative/zero spacing, multiline, empty text and
+  auto-size node bounds.
 
 - **Plugin registry path containment hardening (branch CI 51751978693):**
   plugin registry paths are validated component-by-component against symlinks,
