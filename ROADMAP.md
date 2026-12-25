@@ -2503,6 +2503,20 @@ Seven read-only audits on M37–M40 work and four fix branches landed:
   Docs/skills/warning tables and regression tests updated (bounded TreeSink
   parsing and plugin 10 GiB metadata cap remain follow-ups). Linux+Windows CI
   green.
+- **Network and editor-save safety (implemented, branch CI 51744367726):**
+  HuggingFace endpoint validation sends `HF_TOKEN` only over HTTPS to
+  non-loopback hosts (loopback HTTP allowed), rejects invalid schemes/host/
+  port/userinfo/query/fragment/whitespace/backslashes and control-character
+  tokens before any request. Marketplace URL policy enforces strict HTTPS
+  (loopback HTTP only for localhost/127.0.0.1/[::1]), validates configured API/
+  raw bases plus download_url/browser_download_url, disables automatic ureq
+  redirects in favor of a bounded 10-hop manual loop validating every
+  Location and rejecting HTTPS-to-HTTP downgrades. Editor save_project/
+  save_project_prepared validate the active session before writing, snapshot
+  original content, write atomically, and atomically restore original bytes
+  (or remove a newly created file only if unchanged) when watcher notification
+  fails, preserving external edits and typed rollback error context. Docs and
+  tests updated. Linux+Windows CI green.
 
 ## 11. Status and change policy
 

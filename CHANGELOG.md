@@ -401,6 +401,15 @@ may contain breaking changes.
 
 ### Fixed
 
+- **Network and editor-save safety hardening (branch CI 51744367726):**
+  `HF_TOKEN` is only sent over HTTPS to non-loopback HuggingFace endpoints
+  with strict endpoint/token validation; marketplace API/raw bases and
+  download URLs enforce HTTPS (loopback HTTP limited to explicit localhost
+  use), automatic redirects are replaced by a bounded validated redirect loop
+  rejecting HTTPS-to-HTTP downgrades, and editor project saves validate the
+  session first and roll back atomically to original bytes when watcher
+  notification fails. Docs/tests updated.
+
 - **HTML/CSS parser security hardening (branch CI 51741859251):** parser
   resource-limit cleanup now iteratively tears down in-progress/unprocessed
   subtrees (no recursive-drop stack overflow); selector matching is bounded
