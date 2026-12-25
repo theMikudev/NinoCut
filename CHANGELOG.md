@@ -401,6 +401,15 @@ may contain breaking changes.
 
 ### Fixed
 
+- **HTML/CSS parser security hardening (branch CI 51741859251):** parser
+  resource-limit cleanup now iteratively tears down in-progress/unprocessed
+  subtrees (no recursive-drop stack overflow); selector matching is bounded
+  (prelude bytes, compound/simple selector counts, iterative worklist steps)
+  with `html_complexity_limit` diagnostics and safe non-matching fallback;
+  `var()` expansion has level/step/component/payload budgets with typed
+  fallback; `:nth-child` An+B arithmetic uses i128 to avoid overflow. Docs,
+  skills, warning tables and regression tests updated.
+
 - **HTML CSS background clip/repeat edge-case fixes (branch CI 51740793648):**
   background-color now respects background-clip in painting, materialization
   and semantic export (including color-only non-default clips), space/round

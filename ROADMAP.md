@@ -2488,6 +2488,21 @@ Seven read-only audits on M37–M40 work and four fix branches landed:
   with identical fields/order/diagnostics. Tests cover cache reuse/invalidation/
   tamper rejection/unsigned non-caching, metadata parity/skipped reads/no-dir
   creation, and repeated effect rendering. Linux+Windows CI green.
+- **HTML/CSS parser security hardening (implemented, branch CI 51741859251):**
+  resource-limit parser cleanup iteratively drains in-progress and unprocessed
+  TreeSink subtrees (no recursive-drop stack overflow on deeply nested
+  untrusted HTML, 80k-nesting regression). CSS selector matching is bounded:
+  4096-byte selector preludes, 64 compound parts and 128 simple selectors per
+  complex selector, iterative nearest-first matching worklist capped at 2048
+  steps per element/selector; over-limit selectors are skipped and budget
+  exhaustion reports `html_complexity_limit` (with selector/location/element
+  where available) and treats the selector as non-matching. `var()` expansion
+  is bounded to 16 levels, 16384 work steps, 4096 expanded components and
+  64 KiB payload per declaration with typed fallback/diagnostics. `:nth-child`
+  An+B arithmetic widened to i128 to avoid overflow on extreme coefficients.
+  Docs/skills/warning tables and regression tests updated (bounded TreeSink
+  parsing and plugin 10 GiB metadata cap remain follow-ups). Linux+Windows CI
+  green.
 
 ## 11. Status and change policy
 
