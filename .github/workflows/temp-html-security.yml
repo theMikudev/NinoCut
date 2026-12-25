@@ -21,6 +21,11 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    env:
+      NINOCUT_REQUIRE_GPU: "1"
+      # Match ci.yml: lavapipe/llvmpipe GPU contexts are not reliably safe
+      # when tests create devices concurrently.
+      RUST_TEST_THREADS: "1"
     steps:
       - uses: actions/checkout@v4
 
