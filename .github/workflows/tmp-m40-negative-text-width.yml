@@ -1,0 +1,100 @@
+name: Temporary M40 negative text width verification
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  linux-check-and-test:
+    name: Linux check and targeted tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      NINOCUT_REQUIRE_GPU: "1"
+      RUST_TEST_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Install software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+          ls -l /usr/share/vulkan/icd.d
+          vulkaninfo --summary
+
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+
+      - name: Test HTML crate
+        run: cargo test --locked -p ninocut-html
+
+      - name: Test affected engine HTML spacing tests
+        run: cargo test --locked -p ninocut-engine --test m40_html_letter_spacing --test m40_html_word_spacing
+
+      - name: Test affected CLI HTML state tests
+        run: cargo test --locked -p ninocut-cli --test editor_cli html
+
+      - name: Test affected CLI HTML frame export tests
+        run: cargo test --locked -p ninocut-cli --test html_frame_export
+
+      - name: Test CLI materialize-html tests
+        run: cargo test --locked -p ninocut-cli --test cli html
+
+      - name: Test CLI editor materialize-html tests
+        run: cargo test --locked -p ninocut-cli --test editor_cli_m21 html
+
+  windows-check-and-test:
+    name: Windows check and targeted tests
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Show toolchain
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+
+      - name: Test HTML crate
+        run: cargo test --locked -p ninocut-html
+
+      - name: Test affected engine HTML spacing tests
+        run: cargo test --locked -p ninocut-engine --test m40_html_letter_spacing --test m40_html_word_spacing
+
+      - name: Test affected CLI HTML state tests
+        run: cargo test --locked -p ninocut-cli --test editor_cli html
+
+      - name: Test affected CLI HTML frame export tests
+        run: cargo test --locked -p ninocut-cli --test html_frame_export
+
+      - name: Test CLI materialize-html tests
+        run: cargo test --locked -p ninocut-cli --test cli html
+
+      - name: Test CLI editor materialize-html tests
+        run: cargo test --locked -p ninocut-cli --test editor_cli_m21 html
