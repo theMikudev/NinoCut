@@ -714,9 +714,10 @@ fn xwd_header_always_big_endian_and_pixel_words_follow_byte_order() {
 
     // With byte_order 0, the same bytes are byte-swapped pixel words.
     let mut swapped = header.clone();
-    swapped.extend_from_slice(&[0x00, 0x12, 0x34, 0x56]);
+    swapped.extend_from_slice(&[0x00, 0x12, 0x34, 0x56, 0x00, 0xAB, 0xCD, 0xEF]);
     let frame = decode_xwd(&swapped).expect("byte_order 0 swaps multi-byte pixel words");
     assert_pixel(&frame, 0, 0, [0x34, 0x12, 0x00, 255]);
+    assert_pixel(&frame, 1, 0, [0xCD, 0xAB, 0x00, 255]);
 
     // A legacy little-endian header is not a valid v7 header.
     let mut le_header = Vec::new();
@@ -761,11 +762,11 @@ fn xwd_truecolor_color_table_accepts_and_validates_bounded_entries() {
     assert_eq!(probe_media(&bytes).unwrap().width, Some(2));
 
     // 65,536 entries (documented cap) are accepted and ignored.
-    let one_pixel = [0x56u8, 0x34, 0x12, 0];
+    let one_row = [0x56u8, 0x34, 0x12, 0, 0, 0, 0, 0];
     let large = build(
         MAX_XWD_TRUECOLOR_COLORS as u32,
         MAX_XWD_TRUECOLOR_COLORS as u32,
-        &one_pixel,
+        &one_row,
     );
     let frame = decode_xwd(&large).expect("TrueColor 65,536-entry color table");
     assert_pixel(&frame, 0, 0, [0x12, 0x34, 0x56, 255]);
