@@ -550,13 +550,12 @@ fn codec_alac_m4a_convert_probe_decode_and_capabilities() {
             .clone()
     };
     let convert_command = find("codec.convert");
+    let codec_flag = flag(convert_command, "codec");
     assert_eq!(
-        flag(convert_command, "codec")["possible_values"],
+        codec_flag["possible_values"],
         json!(["opus", "vorbis", "flac", "alac"])
     );
-    let convert_help = flag(convert_command, "codec")["help"]
-        .as_str()
-        .unwrap_or("");
+    let convert_help = codec_flag["help"].as_str().unwrap_or("");
     assert!(convert_help.contains("FLAC-in-MP4"));
     assert!(convert_help.contains("ALAC-in-MP4"));
     let alac_summary = find("codec.alac")["summary"].as_str().unwrap_or("");

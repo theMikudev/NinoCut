@@ -214,10 +214,6 @@ fn cookie_config_offset(bytes: &[u8]) -> usize {
     chain[chain.len() - 1].0 + 12
 }
 
-fn entry_start(bytes: &[u8]) -> usize {
-    alac_chain(bytes)[6].0
-}
-
 struct TestBits {
     bytes: Vec<u8>,
     bit_len: usize,
@@ -1288,6 +1284,7 @@ fn alac_m4a_rejects_malformed_cookies_entries_tables_and_frames() {
     let (moov_start, _) = chain[0];
     let (entry_start, entry_end) = chain[6];
     let (cookie_start, cookie_end) = chain[7];
+    assert_eq!(cookie_end - cookie_start, 12 + 28);
     let (stbl_start, stbl_end) = chain[4];
     let (stsz_start, _) = box_span(&good, stbl_start + 8, stbl_end, b"stsz");
     let (stco_start, _) = box_span(&good, stbl_start + 8, stbl_end, b"stco");
