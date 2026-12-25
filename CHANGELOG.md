@@ -401,6 +401,14 @@ may contain breaking changes.
 
 ### Fixed
 
+- **Session watcher and metadata security hardening (branch CI 51752959085):**
+  `.ninocut` metadata paths reject symlinks/junctions and non-regular files
+  before access (including Windows verbatim path normalization), watcher
+  liveness/ownership and stop handling prevent live-watcher takeover or
+  orphans, watcher requests are bounded with a total read deadline and early
+  constant-time token auth, and the watcher token moves from `--token` argv to
+  `NINOCUT_WATCHER_TOKEN`. Docs/ADR/tests updated.
+
 - **XWD codec endianness, TrueColor and XY decoding (branch CI 51750516385):**
   XWD v7 headers and color tables are always big-endian with byte_order only
   controlling pixel word order, standard Xorg TrueColor visuals with bounded

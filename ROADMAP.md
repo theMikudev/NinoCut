@@ -2546,6 +2546,18 @@ Seven read-only audits on M37–M40 work and four fix branches landed:
   bytes_per_line against the bitmap_pad-rounded stride for width+xoffset,
   rejecting unsupported combos/undersized strides with typed errors. Docs/
   codecs.md and tests updated; Linux+Windows CI green.
+- **Session watcher and metadata security (implemented, branch CI
+  51752959085):** `.ninocut`/snapshots metadata paths reject symlink/
+  junction components on Linux and Windows (verbatim `\\?\` normalization)
+  and non-regular metadata files before reads/writes/deletes. Watcher liveness
+  and ownership use probe-based health instead of a single 750 ms ping, verify
+  watcher termination and lock/endpoint ownership, handle zombies/dead PIDs,
+  and prevent live-watcher takeover or orphaned watchers. Watcher requests
+  use a bounded total read deadline/size limit with early constant-time token
+  authentication before full parsing; watcher token is passed via
+  `NINOCUT_WATCHER_TOKEN` environment variable and `--token` argv is rejected
+  without echoing values. Security docs/ADR 0016/editor-cli/audit notes and
+  integration tests updated. Linux+Windows CI green.
 
 ## 11. Status and change policy
 
