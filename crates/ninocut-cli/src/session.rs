@@ -542,7 +542,10 @@ fn resolve_dir_within(
     create: bool,
 ) -> Result<Option<PathBuf>, ErrorInfo> {
     let folder = canonical_folder(folder)?;
-    let normalized = normalize_lexically(directory)?;
+    // Windows callers (notably the watcher) may pass verbatim `\\?\` paths.
+    // Normalize the candidate the same way as the canonical folder before
+    // comparing lexically so a verbatim prefix cannot look like an escape.
+    let normalized = display_path(&normalize_lexically(directory)?);
     let relative = relative_in_folder_lexical(&folder, &normalized)?;
     let mut current = folder.clone();
     for component in relative.components() {
