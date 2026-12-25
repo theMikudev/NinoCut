@@ -1048,7 +1048,7 @@ fn repeat_round_and_space_stay_bounded_and_warn_when_capped() {
     let markup = box_markup(
         64,
         64,
-        "background-image:linear-gradient(#ff0000,#ff0000);background-size:0.5px 0.5px;background-repeat:round;background-position:left top",
+        "background-image:linear-gradient(#ff0000,#ff0000);background-size:2px 2px;background-repeat:round;background-position:left top",
     );
     let rendered = render_markup("bg-round-cap", &markup, Vec2::new(64.0, 64.0));
     assert!(
@@ -1059,8 +1059,8 @@ fn repeat_round_and_space_stay_bounded_and_warn_when_capped() {
         "{:?}",
         rendered.warnings
     );
-    // 64 / 0.5 = 128 round tiles per axis is far past the cap, so the render
-    // stays bounded and only the first tiles near the origin paint.
+    // 64 / 2 = 32 round tiles per axis (1024 tiles) is past the cap, so the
+    // render stays bounded and only the first tiles near the origin paint.
     assert_eq!(
         rendered
             .warnings
@@ -1071,7 +1071,9 @@ fn repeat_round_and_space_stay_bounded_and_warn_when_capped() {
         "{:?}",
         rendered.warnings
     );
-    assert_pixel_near(&rendered.frame, 1, 1, RED, 4, "round capped tile paints near origin");
+    // 2px round tiles paint the first 256 tiles (32 columns x 8 rows).
+    assert_pixel_near(&rendered.frame, 0, 0, RED, 4, "round capped tile paints near origin");
+    assert_pixel_near(&rendered.frame, 60, 60, BLACK, 2, "round capped tiles beyond the cap");
 
     // space with many small tiles across two axes is capped and warns once.
     let markup = box_markup(
