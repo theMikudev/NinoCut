@@ -401,6 +401,14 @@ may contain breaking changes.
 
 ### Fixed
 
+- **XWD codec endianness, TrueColor and XY decoding (branch CI 51750516385):**
+  XWD v7 headers and color tables are always big-endian with byte_order only
+  controlling pixel word order, standard Xorg TrueColor visuals with bounded
+  color tables decode correctly while indexed palettes stay strict, and XY
+  bitmap/pixmap decoding honors xoffset/bitmap_unit/bit order with validated
+  rounded-up row strides. Encoder emits conforming big-endian headers/tables.
+  Docs/tests updated.
+
 - **Daemon job lifecycle and session containment (branch CI 51746873946):**
   daemon render jobs now enforce single active execution with deterministic
   stop→start handoff, monotonic job IDs, stale-worker-safe finalization,

@@ -2534,6 +2534,18 @@ Seven read-only audits on M37–M40 work and four fix branches landed:
   Human daemon start prints the actual daemon PID from status; docs/tests
   updated (read-only CLI session files; TOCTOU remains outside a real
   sandbox). Linux+Windows CI green.
+- **XWD codec correctness (implemented, branch CI 51750516385):** XWD v7
+  header and XWDColor table always read/written big-endian (network order)
+  regardless of byte_order; byte_order only selects pixel word bit order and
+  encoder writes matching LSBFirst/MSBFirst pixel bytes with big-endian header
+  and table. TrueColor visuals accept and length-validate bounded big-endian
+  color tables (Xorg xwd writes map_entries entries such as 256; indexed
+  palettes stay strict) and ignore them for mask-based RGB extraction. XY
+  bitmap/pixmap decoding honors xoffset, bitmap_unit and byte_order vs
+  bitmap_bit_order normalization per Xlib XYINDEX/XYNORMALIZE, and validates
+  bytes_per_line against the bitmap_pad-rounded stride for width+xoffset,
+  rejecting unsupported combos/undersized strides with typed errors. Docs/
+  codecs.md and tests updated; Linux+Windows CI green.
 
 ## 11. Status and change policy
 
