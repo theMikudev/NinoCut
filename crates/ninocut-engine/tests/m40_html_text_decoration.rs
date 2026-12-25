@@ -11,7 +11,7 @@ use ninocut_engine::{
     HtmlStates, InteractionState, RenderOptions, RenderedFrame, SceneRenderer,
 };
 use ninocut_html::layout::{
-    BoxKind, LayoutBox, TextLine, TextMeasurer, TextMetrics,
+    BoxKind, TextLine, TextMeasurer, TextMetrics,
 };
 use ninocut_html::style::TextStyle as HtmlTextStyle;
 use ninocut_html::{
@@ -247,7 +247,9 @@ fn assert_rect_outside_above_and_below(
 ) {
     let x = probe_x(rect);
     let above = (rect.y - 1.0).floor().max(0.0) as u32;
-    let below = (rect.y + rect.height + 0.5).floor().max(0.0) as u32;
+    // Pixel centers are at +0.5; coverage antialiases 0.5px beyond the band.
+    // The first fully uncovered row below a fractional band bottom is its ceil.
+    let below = (rect.y + rect.height).ceil().max(0.0) as u32;
     assert_pixel_near(frame, x, above, [0, 0, 0, 255], 1, &format!("{label} above band"));
     assert_pixel_near(frame, x, below, [0, 0, 0, 255], 1, &format!("{label} below band"));
 }
