@@ -459,6 +459,12 @@ may contain breaking changes.
 
 ### Fixed
 
+- **HTML text width clamping for negative/non-finite metrics (branch CI 51858120675):** HTML layout, intrinsic sizing and inline measurement now clamp all measured text widths to finite values `>= 0` (non-finite to 0) via shared helpers, preventing negative/non-finite box and fragment rects under extreme negative `letter-spacing`/`word-spacing`; default/zero-spacing behavior is unchanged and tests cover white-space modes, auto/absolute/inline-block/flex/grid/inline fragments and non-finite measurers.
+
+- **CLI asset/plugin performance hardening (branch CI 51861961877):** `asset list` now uses a shared bounded/deduplicated `AssetHashCache` (64 MiB per-file / 512 MiB total, canonical-path dedup, no partial hashes) and builds the reference map once instead of reparsing per asset; `plugin list` uses read-only metadata listing without creating registry directories or loading WASM; the plugin host caches verified WASM entries per `(plugin id, checksum, entrypoint)` with file-metadata fingerprint validation so repeat attachments validate once while tampering still invalidates. Docs and tests updated.
+
+- **Codec hot-path performance (branch CI 51861718683):** MP3 gapless trim trims in place via `copy_within`/`truncate`; DDS full 4x4 blocks copy four 16-byte rows instead of 16 pixels; EXR/HDR sRGB8-to-linear uses an exact 256-entry bit-identical LUT; DIB raster composition has a 1:1 non-blend row-copy fast path preserving clipping, mirroring, strides and blending. Tests cover all LUT entries, block layouts and DIB parity.
+
 - **Scene approximate text size with letter-spacing (branch CI 51808841343):**
   `approximate_text_size` now accounts for `TextStyle.letter_spacing` per
   glyph on the widest line (including the trailing glyph, matching native

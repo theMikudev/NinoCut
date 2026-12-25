@@ -2548,9 +2548,10 @@ Seven read-only audits on M37–M40 work and four fix branches landed:
   51740875888):** WasmHost caches compiled wasmtime modules per
   (plugin id, lowercase checksum) within one host lifetime only after
   size/checksum/header/import/memory validation succeeds; failed/unsigned/
-  blank-checksum plugins are never cached, each attachment still re-reads and
-  verifies on-disk bytes and creates fresh Store/Instance/state, and fresh hosts
-  recompile. CliPluginHost::load memoizes registry.get per plugin id for one
+  blank-checksum plugins are never cached; each attachment creates fresh
+  Store/Instance/state and fresh hosts recompile (post-M40 CLI/plugin hardening
+  below adds a verified-entry cache keyed by plugin id, lowercase checksum and
+  entrypoint with file-metadata fingerprint validation). CliPluginHost::load memoizes registry.get per plugin id for one
   load while retaining per-attachment params/padding/media/fuel checks.
   PluginRegistry gains read_only construction (no directory creation),
   list_metadata and get_metadata sharing manifest/record/filename/version/
@@ -2657,6 +2658,11 @@ Seven read-only audits on M37–M40 work and four fix branches landed:
   (linked root/plugins/plugin/entrypoint still rejected). Docs/security.md and
   Linux/Windows tests updated; not a kernel TOCTOU guarantee (no new deps).
   Linux+Windows CI green.
+
+- **HTML negative/non-finite text width clamping (implemented, branch CI 51858120675):** shared `clamped_measured_width`/`clamped_text_metrics` helpers clamp measured, intrinsic and inline text widths to finite `>= 0` (non-finite -> 0) across normal/nowrap/pre/pre-wrap/break-spaces, auto/absolute/inline-block/flex/grid and inline fragments; default/zero-spacing rendering unchanged; tests cover extreme negative `letter-spacing`/`word-spacing` and non-finite measurers.
+- **CLI asset/plugin performance hardening (implemented, branch CI 51861961877):** shared bounded `AssetHashCache` (64 MiB per-file / 512 MiB total, canonical-path dedup, no partial hashes) reused by `asset list` (with single-pass reference map) and project context; `asset import` keeps full hashing. `plugin list` uses `PluginRegistry::read_only` + `list_metadata` (no registry dir creation, no WASM/skills reads). WasmHost caches verified entries keyed by `(plugin id, lowercase checksum, entrypoint)` with file-metadata fingerprint validation (length, timestamps, Unix dev/ino/ctime, Windows attributes) so repeat attachments validate once while tampering re-verifies; unsigned/invalid modules still uncached. Tests/docs updated.
+- **Codec hot-path performance (implemented, branch CI 51861718683):** MP3 gapless trim in place (`copy_within` + `truncate`); DDS full 4x4 blocks copy four 16-byte rows via `as_flattened`/`copy_from_slice` (edge blocks unchanged); EXR `srgb8_to_linear` uses a `OnceLock<[f32;256]>` LUT with the exact f64 formula (all 256 entries bit-identical; `linear_to_srgb8` intentionally unchanged); DIB composition gets a 1:1 non-blend row-copy fast path preserving clipping/mirroring/strides/blend/general scaling. Tests cover LUT entries, block layouts and DIB parity.
+- **Project context determinism test (implemented, branch CI 51855182637):** `project_context_reports_sections_deterministically` flushes pending watcher session state with `session update --label` before capturing two read-only `project context` outputs, eliminating the Windows flake from asynchronous watcher `seq` advancement between calls (issues #31/#32; no product behavior change).
 
 ## 11. Status and change policy
 
