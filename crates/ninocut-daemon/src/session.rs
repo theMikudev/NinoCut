@@ -130,7 +130,7 @@ impl SessionScope {
         })
     }
 
-    fn workspace() -> DaemonResult<Self> {
+    pub(crate) fn workspace() -> DaemonResult<Self> {
         let current = std::env::current_dir().map_err(|error| {
             DaemonError::invalid(format!("resolve daemon workspace directory: {error}"))
         })?;
