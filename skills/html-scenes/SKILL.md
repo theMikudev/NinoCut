@@ -153,7 +153,9 @@ leftover space evenly across the N-1 gaps (gaps remain fractional, so a gap can
 straddle a pixel edge); `round` rescales the tile to `area / N` with
 `N = round(area/image)` (nearest integer, ties away from zero, minimum one).
 An image larger than the area paints one `space` image or one full-area
-`round` tile. At most 256 tiles per element are painted in deterministic
+`round` tile. `space`/`round` fit the tile grid to the `background-origin` box
+only; when the clip box is larger, tiles are not extrapolated past the origin
+box. At most 256 tiles per element are painted in deterministic
 row-major order from the top-left of the clip box; larger tile counts emit
 `html_background_repeat_capped` and paint only those first 256 tiles (use a
 larger `background-size`). `round`/`space` counts are clamped so a sub-pixel

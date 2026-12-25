@@ -802,7 +802,9 @@ pivot:
   fractional, so a gap may straddle a pixel boundary); `round` rescales the
   tile to `area / N` with `N = round(area/image)` (nearest integer, ties away
   from zero, minimum one tile). A tile larger than the area yields one `space`
-  image or one full-area `round` tile. Tiles are clipped to the
+  image or one full-area `round` tile. `space`/`round` fit the tile grid to the
+  background-origin box only; when the clip box is larger than the origin box,
+  tiles are not extrapolated past the origin box. Tiles are clipped to the
   `background-clip` box; `border-box` clipping follows `border-radius`
   (uniform circular radius from the top-left radius), `padding-box` and
   `content-box` clip square. At most 256 tiles per element are painted in
