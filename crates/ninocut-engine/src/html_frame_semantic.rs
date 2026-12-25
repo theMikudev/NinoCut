@@ -518,7 +518,15 @@ fn emit_text_line(
         },
     );
     css.push("line-height", &px(style.line_height.max(0.01)));
-    css.push("letter-spacing", "0px");
+    css.push("letter-spacing", &px(style.letter_spacing));
+    if style.letter_spacing != 0.0 {
+        add_feature(
+            features,
+            "html.letter_spacing",
+            HtmlParity::Approximate,
+            "letter-spacing is emitted from computed style on flattened text lines; NinoCut adds the spacing to every shaped glyph advance (including the final glyph) and uses it for layout and wrapping, while browser shaping, kerning, and trailing spacing may differ",
+        );
+    }
     css.push("color", &css_color(style.color));
     css.push("text-align", text_align_css(style.text_align));
     css.push("white-space", "pre");

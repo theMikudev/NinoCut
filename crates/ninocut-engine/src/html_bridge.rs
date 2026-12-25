@@ -134,7 +134,9 @@ impl TextMeasurer for HtmlMeasurer<'_> {
                 }
             }
             Err(_) => TextMetrics {
-                width: (text.chars().count() as f32 * style.font_size * 0.6).max(1.0),
+                width: (text.chars().count() as f32
+                    * (style.font_size * 0.6 + finite_or_zero(style.letter_spacing)))
+                    .max(1.0),
                 height: (style.font_size * 1.2).max(1.0),
                 ascent: style.font_size * 0.8,
                 descent: style.font_size * 0.2,
@@ -601,7 +603,12 @@ fn scene_text_style(style: &HtmlTextStyle, width: f32) -> SceneTextStyle {
         },
         color: style.color,
         line_height: (style.line_height / style.font_size).max(0.01),
-        letter_spacing: 0.0,
+        // Native scene text passes this pixel value to cosmic-text, which adds
+        // it to every shaped glyph advance, including the final glyph and each
+        // glyph in a multi-glyph cluster. HTML layout measures through
+        // `HtmlMeasurer` with the same native style, so materialized text keeps
+        // the compiled HTML line widths.
+        letter_spacing: finite_or_zero(style.letter_spacing),
         align: match style.text_align {
             HtmlTextAlign::Left => SceneTextAlign::Left,
             HtmlTextAlign::Center => SceneTextAlign::Center,
@@ -2484,7 +2491,10 @@ fn native_style(style: &HtmlTextStyle, max_width: Option<f32>) -> TextStyle {
         },
         color: style.color,
         line_height: (line_height_px / style.font_size).max(0.01),
-        letter_spacing: 0.0,
+        // Native shaping adds letter_spacing to every shaped glyph advance,
+        // including the final glyph of a line; HTML layout and wrapping use
+        // that same native measurement so the two paths stay deterministic.
+        letter_spacing: finite_or_zero(style.letter_spacing),
         align: match style.text_align {
             HtmlTextAlign::Left => TextAlign::Left,
             HtmlTextAlign::Center => TextAlign::Center,
