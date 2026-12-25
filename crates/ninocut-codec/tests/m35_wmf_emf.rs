@@ -3251,9 +3251,9 @@ fn wmf_raster_record_errors_unsupported_and_validation() {
     );
     for (dest_w, dest_h, src_w, src_h) in [
         (0i16, 1i16, 1i16, 1i16),
-        (1, -1, 1, 1),
+        (1, 0, 1, 1),
         (1, 1, 0, 1),
-        (1, 1, 1, -2),
+        (1, 1, 1, 0),
     ] {
         let record =
             wmf_stretchdib_record(SRCCOPY, 0, 0, 0, dest_w, dest_h, 0, 0, src_w, src_h, &dib1);
