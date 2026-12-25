@@ -390,18 +390,31 @@ fn materialize_box(
 
     if let Some(style) = style {
         if style.background_color.a > 0.0 {
-            let background_id = unique_id(scene, &format!("{group_id}:bg"))?;
-            let mut background = Node::rect(
-                background_id.clone(),
-                Vec2::new(border.width, border.height),
-            );
-            background.material.fill = Some(style.background_color);
-            if let NodeKind::Rect { corner_radii, .. } = &mut background.kind {
-                *corner_radii = CornerRadii::uniform(html_radius(style, border));
+            let clip_rect = background_box_rect(layout_box, style.background_clip.as_box());
+            if clip_rect.width > 0.0 && clip_rect.height > 0.0 {
+                let background_id = unique_id(scene, &format!("{group_id}:bg"))?;
+                let mut background = Node::rect(
+                    background_id.clone(),
+                    Vec2::new(clip_rect.width, clip_rect.height),
+                );
+                background.transform.position = Vec3::new(
+                    clip_rect.x - border.x,
+                    clip_rect.y - border.y,
+                    0.0,
+                );
+                background.material.fill = Some(style.background_color);
+                if let NodeKind::Rect { corner_radii, .. } = &mut background.kind {
+                    let radius = if style.background_clip == BackgroundClip::BorderBox {
+                        html_radius(style, border)
+                    } else {
+                        0.0
+                    };
+                    *corner_radii = CornerRadii::uniform(radius);
+                }
+                scene.add_node(background)?;
+                scene.reparent(&background_id, Some(&group_id), None)?;
+                created.push(background_id);
             }
-            scene.add_node(background)?;
-            scene.reparent(&background_id, Some(&group_id), None)?;
-            created.push(background_id);
         }
         materialize_border(scene, &group_id, layout_box, style, created, warnings)?;
     }
@@ -779,22 +792,29 @@ fn paint_box(
         );
         if style.background_color.a > 0.0 {
             let border = layout_box.border_box();
-            let radius = html_radius(style, border);
-            let layer_id = layer_id(layout_box, html_node, "bg");
-            let layer = Layer::rounded(
-                layer_id,
-                Rect::new(
-                    origin.x + border.x,
-                    origin.y + border.y,
-                    border.width,
-                    border.height,
-                ),
-                style.background_color,
-                radius,
-            )
-            .with_affine(world)
-            .with_clip(clip);
-            display.push(layer);
+            let clip_rect = background_box_rect(layout_box, style.background_clip.as_box());
+            if clip_rect.width > 0.0 && clip_rect.height > 0.0 {
+                let radius = if style.background_clip == BackgroundClip::BorderBox {
+                    html_radius(style, border)
+                } else {
+                    0.0
+                };
+                let layer_id = layer_id(layout_box, html_node, "bg");
+                let layer = Layer::rounded(
+                    layer_id,
+                    Rect::new(
+                        origin.x + clip_rect.x,
+                        origin.y + clip_rect.y,
+                        clip_rect.width,
+                        clip_rect.height,
+                    ),
+                    style.background_color,
+                    radius,
+                )
+                .with_affine(world)
+                .with_clip(clip);
+                display.push(layer);
+            }
         }
         // CSS paints the background image over the background color.
         paint_background_gradient(
@@ -1936,17 +1956,97 @@ impl BackgroundAxisPlan {
 /// Minimum resolved tile extent; smaller tiles are treated as empty.
 const MIN_BACKGROUND_TILE_SIZE: f32 = 1.0e-4;
 
+/// Snap a quotient within f32 rounding noise of an integer so exact tile
+/// boundaries do not gain or lose a sliver tile.
+fn snap_near_integer(value: f64) -> f64 {
+    let nearest = value.round();
+    let tolerance = (value.abs() * 1.0e-7).clamp(1.0e-5, 1.0e-3);
+    if (value - nearest).abs() <= tolerance {
+        nearest
+    } else {
+        value
+    }
+}
+
+fn background_single_plan(
+    image_start: f32,
+    image_size: f32,
+    paint_start: f32,
+    paint_end: f32,
+) -> BackgroundAxisPlan {
+    let start = f64::from(image_start);
+    let end = start + f64::from(image_size);
+    if end > f64::from(paint_start) && start < f64::from(paint_end) {
+        BackgroundAxisPlan::Single {
+            start: image_start,
+            size: image_size,
+        }
+    } else {
+        BackgroundAxisPlan::Empty
+    }
+}
+
+/// Turn an origin-relative tile grid into the series intersecting the
+/// painting (clip) box, preserving the grid phase in f64.
+fn background_series_plan(
+    base_start: f64,
+    tile_size: f64,
+    step: f64,
+    paint_start: f64,
+    paint_end: f64,
+) -> BackgroundAxisPlan {
+    if !base_start.is_finite()
+        || !tile_size.is_finite()
+        || !step.is_finite()
+        || !(tile_size > 0.0)
+        || !(step > 0.0)
+        || !paint_start.is_finite()
+        || !paint_end.is_finite()
+        || !(paint_end > paint_start)
+    {
+        return BackgroundAxisPlan::Empty;
+    }
+    let q_start = (paint_start - base_start - tile_size) / step;
+    let q_end = (paint_end - base_start) / step;
+    if !q_start.is_finite() || !q_end.is_finite() {
+        return BackgroundAxisPlan::Empty;
+    }
+    let first = snap_near_integer(q_start).floor() + 1.0;
+    let last = snap_near_integer(q_end).ceil() - 1.0;
+    if !first.is_finite() || !last.is_finite() || last < first {
+        return BackgroundAxisPlan::Empty;
+    }
+    let start = (base_start + first * step) as f32;
+    let tile_size = tile_size as f32;
+    let step = step as f32;
+    if !start.is_finite()
+        || !tile_size.is_finite()
+        || !step.is_finite()
+        || !(tile_size > 0.0)
+        || !(step > 0.0)
+    {
+        return BackgroundAxisPlan::Empty;
+    }
+    BackgroundAxisPlan::Series {
+        start,
+        size: tile_size,
+        step,
+        count: last - first + 1.0,
+    }
+}
+
 /// Resolve one repeat axis into a tile grid.
 ///
 /// `repeat` tiles are anchored at the image position and cover the painting
-/// (clip) box. `space` and `round` fit tiles to the positioning (origin) box:
-/// `space` keeps the image size, pins the first and last tile to the origin
-/// box edges and distributes the leftover space evenly between tiles (N-1
-/// gaps, fractional gaps stay fractional); `round` rescales the tile to
-/// `area / N` with `N = round(area / image)` (nearest integer, ties away
-/// from zero) and a minimum of one tile. When the image is larger than the
-/// positioning area, `space` paints one image at its position and `round`
-/// scales it down to exactly one tile.
+/// (clip) box, wrapping the tile phase near the clip box for large finite
+/// background positions. `space` and `round` fit tiles to the positioning
+/// (origin) box: `space` keeps the image size, pins the first and last tile
+/// to the origin box edges and distributes the leftover space evenly between
+/// tiles (N-1 gaps, fractional gaps stay fractional) when at least two tiles
+/// fit, otherwise paints one image at its background position; `round`
+/// rescales the tile to `area / N` with `N = round(area / image)` (nearest
+/// integer, ties away from zero) and a minimum of one tile. Both `space` and
+/// `round` extend the origin-box pattern across a larger painting (clip) box.
 #[allow(clippy::too_many_arguments)]
 fn background_axis_plan(
     axis: BackgroundRepeatAxis,
@@ -1971,58 +2071,67 @@ fn background_axis_plan(
     }
     match axis {
         BackgroundRepeatAxis::NoRepeat => {
-            if image_start + image_size > paint_start && image_start < paint_end {
-                BackgroundAxisPlan::Single {
-                    start: image_start,
-                    size: image_size,
-                }
-            } else {
-                BackgroundAxisPlan::Empty
-            }
+            background_single_plan(image_start, image_size, paint_start, paint_end)
         }
         BackgroundRepeatAxis::Repeat => {
-            let start =
-                ((f64::from(paint_start) - f64::from(image_start)) / f64::from(image_size)).floor();
-            let end =
-                ((f64::from(paint_end) - f64::from(image_start)) / f64::from(image_size)).ceil()
-                    - 1.0;
-            if !start.is_finite() || !end.is_finite() || end < start {
+            let size = f64::from(image_size);
+            let paint_start = f64::from(paint_start);
+            let paint_end = f64::from(paint_end);
+            let delta = paint_start - f64::from(image_start);
+            if !delta.is_finite() {
                 return BackgroundAxisPlan::Empty;
             }
-            // Clamp far-out indices so the tile origin stays finite; the tile
-            // cap already bounds how many are painted.
-            let start = start.clamp(-1.0e9, 1.0e9);
-            let end = end.clamp(-1.0e9, 1.0e9);
-            if end < start {
+            let mut phase = delta.rem_euclid(size);
+            if !phase.is_finite() {
+                return BackgroundAxisPlan::Empty;
+            }
+            if phase >= size || phase < 0.0 {
+                phase = 0.0;
+            }
+            let start = paint_start - phase;
+            let quotient = (paint_end - start) / size;
+            if !quotient.is_finite() {
+                return BackgroundAxisPlan::Empty;
+            }
+            let count = snap_near_integer(quotient).ceil();
+            if !count.is_finite() || !(count > 0.0) {
+                return BackgroundAxisPlan::Empty;
+            }
+            let start = start as f32;
+            if !start.is_finite() {
                 return BackgroundAxisPlan::Empty;
             }
             BackgroundAxisPlan::Series {
-                start: (f64::from(image_start) + start * f64::from(image_size)) as f32,
+                start,
                 size: image_size,
                 step: image_size,
-                count: end - start + 1.0,
+                count,
             }
         }
         BackgroundRepeatAxis::Space => {
-            let fit = (f64::from(area_size) / f64::from(image_size)).floor();
-            if fit < 1.0 {
-                return BackgroundAxisPlan::Single {
-                    start: image_start,
-                    size: image_size,
-                };
+            let image_size_f64 = f64::from(image_size);
+            let area_size_f64 = f64::from(area_size);
+            let fit = (area_size_f64 / image_size_f64).floor();
+            if fit < 2.0 {
+                return background_single_plan(image_start, image_size, paint_start, paint_end);
             }
             let count = fit.min(1.0e9);
             let gap = if count > 1.0 {
-                (f64::from(area_size) - count * f64::from(image_size)) / (count - 1.0)
+                ((area_size_f64 - count * image_size_f64) / (count - 1.0)).max(0.0)
             } else {
                 0.0
             };
-            BackgroundAxisPlan::Series {
-                start: area_start,
-                size: image_size,
-                step: (f64::from(image_size) + gap) as f32,
-                count,
+            let step = (image_size_f64 + gap) as f32;
+            if !step.is_finite() || !(step > 0.0) {
+                return BackgroundAxisPlan::Empty;
             }
+            background_series_plan(
+                f64::from(area_start),
+                image_size_f64,
+                f64::from(step),
+                f64::from(paint_start),
+                f64::from(paint_end),
+            )
         }
         BackgroundRepeatAxis::Round => {
             let fit = (f64::from(area_size) / f64::from(image_size))
@@ -2033,12 +2142,13 @@ fn background_axis_plan(
             if !size.is_finite() || !(size > MIN_BACKGROUND_TILE_SIZE) {
                 return BackgroundAxisPlan::Empty;
             }
-            BackgroundAxisPlan::Series {
-                start: area_start,
-                size,
-                step: size,
-                count: fit,
-            }
+            background_series_plan(
+                f64::from(area_start),
+                f64::from(size),
+                f64::from(size),
+                f64::from(paint_start),
+                f64::from(paint_end),
+            )
         }
     }
 }

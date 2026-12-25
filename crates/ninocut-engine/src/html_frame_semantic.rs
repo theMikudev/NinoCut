@@ -10,8 +10,9 @@ use std::fmt::Write as _;
 use ninocut_core::{Rect, Vec2};
 use ninocut_html::layout::{BoxId, BoxKind};
 use ninocut_html::style::{
-    BackgroundEdge, BackgroundImage, BackgroundPosition, BackgroundPositionComponent,
-    BackgroundSize, BorderStyle, Dimension, FontStyle as HtmlFontStyle,
+    BackgroundClip, BackgroundEdge, BackgroundImage, BackgroundPosition,
+    BackgroundPositionComponent, BackgroundSize, BorderStyle, Dimension,
+    FontStyle as HtmlFontStyle,
     GradientStop as HtmlGradientStop, LinearGradient, OutlineStyle, OverflowWrap, RadialGradient,
     RadialShape as HtmlRadialShape, TextAlign as HtmlTextAlign, TextDecoration,
     TextDecorationLine, TextStyle as HtmlTextStyle, WordBreak,
@@ -211,7 +212,9 @@ fn emit_element(
         );
     }
 
-    if style.background_color.a > 0.0 {
+    let has_background_color = style.background_color.a > 0.0;
+    let has_background_image = !matches!(style.background_image, BackgroundImage::None);
+    if has_background_color {
         css.push("background-color", &css_color(style.background_color));
         add_feature(
             features,
@@ -249,7 +252,7 @@ fn emit_element(
             );
         }
     }
-    if !matches!(style.background_image, BackgroundImage::None) {
+    if has_background_image {
         css.push("background-origin", style.background_origin.as_str());
         css.push("background-clip", style.background_clip.as_str());
         css.push(
@@ -266,7 +269,15 @@ fn emit_element(
             features,
             "html.background_placement",
             HtmlParity::Approximate,
-            "background-position, background-size, background-repeat (one or two values including space/round), background-origin, and background-clip are emitted from computed style; emitted elements carry no padding or border of their own, so a browser resolves origin/clip boxes against the element border box while NinoCut uses the compiled padding/content box, gradient background-size uses the background-origin box as intrinsic size (cover/contain resolve to that area), space/round gaps and rescaled tiles can round differently in a browser, and NinoCut caps repeating background tiles at 256 per element with html_background_repeat_capped",
+            "background-position, background-size, background-repeat (one or two values including space/round), background-origin, and background-clip are emitted from computed style, and background-clip clips the background color layer as well; emitted elements carry no padding or border of their own, so a browser resolves origin/clip boxes against the element border box while NinoCut uses the compiled padding/content box, gradient background-size uses the background-origin box as intrinsic size (cover/contain resolve to that area), space/round gaps and rescaled tiles can round differently in a browser, and NinoCut caps repeating background tiles at 256 per element with html_background_repeat_capped",
+        );
+    } else if has_background_color && style.background_clip != BackgroundClip::BorderBox {
+        css.push("background-clip", style.background_clip.as_str());
+        add_feature(
+            features,
+            "html.background_placement",
+            HtmlParity::Approximate,
+            "background-clip is emitted for the background color layer from computed style; border-box clipping follows border-radius in both outputs, padding-box/content-box clipping is square in NinoCut, and emitted elements carry no padding or border of their own, so a browser resolves clip boxes against the element border box while NinoCut clips the compiled padding/content box",
         );
     }
 

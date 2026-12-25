@@ -1109,3 +1109,550 @@ fn background_repeat_tile_cap_warns_and_stays_bounded() {
     assert_pixel_near(&rendered.frame, 5, 2, RED, 4, "capped tile painted near origin");
     assert_pixel_near(&rendered.frame, 80, 20, BLACK, 2, "capped tile beyond 256 unpainted");
 }
+
+#[test]
+fn background_clip_boxes_limit_painted_background_color() {
+    // Border box 80x60 with a 5px transparent border, 10px padding, and a 10px
+    // border radius: border box 0,0 80x60 (rounded), padding box 5,5 70x50
+    // (square), content box 15,15 50x30 (square).
+    for clip in ["border-box", "padding-box", "content-box"] {
+        let markup = box_markup(
+            80,
+            60,
+            &format!(
+                "box-sizing:border-box;padding:10px;border:5px solid transparent;border-radius:10px;background-color:#ff0000;background-clip:{clip}"
+            ),
+        );
+        let (scene, _) = scene_with_html(
+            &format!("bg-color-clip-{clip}"),
+            &markup,
+            Vec2::new(100.0, 80.0),
+        );
+        let rendered = render_cpu(&scene);
+        assert_no_placement_diagnostics(&rendered);
+        match clip {
+            "border-box" => {
+                assert_pixel_near(&rendered.frame, 1, 1, BLACK, 2, "border-box clip rounded corner");
+                assert_pixel_near(&rendered.frame, 2, 30, RED, 2, "border-box clip paints under transparent border");
+                assert_pixel_near(&rendered.frame, 40, 30, RED, 2, "border-box clip center");
+                assert_pixel_near(&rendered.frame, 78, 30, RED, 2, "border-box clip right edge");
+            }
+            "padding-box" => {
+                assert_pixel_near(&rendered.frame, 2, 30, BLACK, 2, "padding-box clip leaves border ring unpainted");
+                assert_pixel_near(&rendered.frame, 6, 6, RED, 2, "padding-box clip is square");
+                assert_pixel_near(&rendered.frame, 10, 30, RED, 2, "padding-box clip interior");
+            }
+            _ => {
+                assert_pixel_near(&rendered.frame, 2, 30, BLACK, 2, "content-box clip leaves border ring unpainted");
+                assert_pixel_near(&rendered.frame, 10, 30, BLACK, 2, "content-box clip leaves padding ring unpainted");
+                assert_pixel_near(&rendered.frame, 16, 16, RED, 2, "content-box clip paints content corner");
+                assert_pixel_near(&rendered.frame, 64, 30, RED, 2, "content-box clip paints right edge");
+                assert_pixel_near(&rendered.frame, 68, 30, BLACK, 2, "content-box clip stops before padding");
+            }
+        }
+        assert_gpu_parity(&scene, &rendered.frame, &format!("clipped background color {clip}"));
+    }
+}
+
+#[test]
+fn background_clip_boxes_clip_color_and_gradient_together() {
+    // Padding box starts at (5,5), content box at (15,15), border box at (0,0).
+    // A 40x20 no-repeat gradient tile at left top paints (5,5)-(45,25): red
+    // half (5,5)-(25,25), blue half (25,5)-(45,25). Background color is green.
+    for clip in ["border-box", "padding-box", "content-box"] {
+        let markup = box_markup(
+            80,
+            60,
+            &format!(
+                "box-sizing:border-box;padding:10px;border:5px solid transparent;background-color:#00ff00;background-image:{HARD_GRADIENT};background-size:40px 20px;background-position:left top;background-repeat:no-repeat;background-origin:padding-box;background-clip:{clip}"
+            ),
+        );
+        let (scene, _) = scene_with_html(
+            &format!("bg-color-gradient-clip-{clip}"),
+            &markup,
+            Vec2::new(100.0, 80.0),
+        );
+        let rendered = render_cpu(&scene);
+        assert_no_placement_diagnostics(&rendered);
+        assert_pixel_near(&rendered.frame, 18, 20, RED, 6, &format!("{clip}: gradient red inside content box"));
+        assert_pixel_near(&rendered.frame, 30, 20, BLUE, 6, &format!("{clip}: gradient blue inside content box"));
+        let outside_content_gradient = if clip == "content-box" {
+            BLACK
+        } else {
+            RED
+        };
+        assert_pixel_near(
+            &rendered.frame,
+            10,
+            20,
+            outside_content_gradient,
+            6,
+            &format!("{clip}: gradient clipped at content box edge"),
+        );
+        let border_ring_color = if clip == "border-box" { [0, 255, 0, 255] } else { BLACK };
+        assert_pixel_near(
+            &rendered.frame,
+            2,
+            30,
+            border_ring_color,
+            4,
+            &format!("{clip}: color clipped at border box edge"),
+        );
+        let padding_ring_color = if clip == "content-box" { BLACK } else { [0, 255, 0, 255] };
+        assert_pixel_near(
+            &rendered.frame,
+            10,
+            30,
+            padding_ring_color,
+            4,
+            &format!("{clip}: color clipped at padding box edge"),
+        );
+        let right_ring_color = if clip == "content-box" { BLACK } else { [0, 255, 0, 255] };
+        assert_pixel_near(
+            &rendered.frame,
+            68,
+            30,
+            right_ring_color,
+            4,
+            &format!("{clip}: color clipped at right box edge"),
+        );
+        assert_pixel_near(&rendered.frame, 50, 20, [0, 255, 0, 255], 4, &format!("{clip}: color beyond gradient"));
+        assert_pixel_near(&rendered.frame, 20, 35, [0, 255, 0, 255], 4, &format!("{clip}: color below gradient"));
+        assert_gpu_parity(&scene, &rendered.frame, &format!("clipped background color and gradient {clip}"));
+    }
+}
+
+#[test]
+fn materialized_background_color_uses_selected_clip_box() {
+    let text = Mutex::new(TextRenderer::with_system_fonts());
+    let clips: [(&str, f32, f32, f32, f32, f32); 3] = [
+        ("border-box", 0.0, 0.0, 80.0, 60.0, 10.0),
+        ("padding-box", 5.0, 5.0, 70.0, 50.0, 0.0),
+        ("content-box", 15.0, 15.0, 50.0, 30.0, 0.0),
+    ];
+    for (clip, expected_x, expected_y, expected_w, expected_h, expected_radius) in clips {
+        for with_gradient in [false, true] {
+            let image = if with_gradient {
+                format!(";background-image:{HARD_GRADIENT}")
+            } else {
+                String::new()
+            };
+            let markup = format!(
+                r#"<body style="margin:0"><div id="card" style="position:absolute;left:0;top:0;width:80px;height:60px;box-sizing:border-box;padding:10px;border:5px solid transparent;border-radius:10px;background-color:#ff0000;background-clip:{clip}{image}"></div></body>"#
+            );
+            let name = format!("bg-materialize-clip-{clip}-{with_gradient}");
+            let (mut scene, host) = scene_with_html(&name, &markup, Vec2::new(100.0, 80.0));
+            let (created, warnings) =
+                materialize_html_report(&mut scene, &host, &text).expect("materialize HTML");
+            assert!(
+                created.contains(&id("html:card:bg")),
+                "{clip} gradient={with_gradient}: missing materialized background node {created:?}"
+            );
+            let gradient_warnings = warnings
+                .iter()
+                .filter(|warning| warning.code == "html_materialized_background_image_unsupported")
+                .count();
+            assert_eq!(
+                gradient_warnings,
+                if with_gradient { 1 } else { 0 },
+                "{clip} gradient={with_gradient}: {warnings:?}"
+            );
+            let background = scene
+                .node(&id("html:card:bg"))
+                .expect("materialized background node");
+            let NodeKind::Rect { size, corner_radii } = &background.kind else {
+                panic!("expected materialized background rectangle");
+            };
+            assert_eq!(background.transform.position.x, expected_x, "{clip} gradient={with_gradient}: x");
+            assert_eq!(background.transform.position.y, expected_y, "{clip} gradient={with_gradient}: y");
+            assert_eq!((size.x, size.y), (expected_w, expected_h), "{clip} gradient={with_gradient}: size");
+            assert_eq!(
+                corner_radii.top_left, expected_radius,
+                "{clip} gradient={with_gradient}: corner radius"
+            );
+            assert_eq!(
+                background.material.fill,
+                Some(Color::from_srgba8(255, 0, 0, 255)),
+                "{clip} gradient={with_gradient}: fill"
+            );
+            if clip == "content-box" && !with_gradient {
+                let rendered = render_cpu(&scene);
+                assert_pixel_near(&rendered.frame, 10, 30, BLACK, 2, "materialized content clip padding ring");
+                assert_pixel_near(&rendered.frame, 20, 30, RED, 2, "materialized content clip interior");
+                assert_gpu_parity(&scene, &rendered.frame, "materialized background color clip");
+            }
+        }
+    }
+}
+
+#[test]
+fn html_frame_semantic_export_emits_background_clip_for_color_and_gradient_layers() {
+    let renderer = SceneRenderer::new(Backend::Cpu).expect("CPU renderer");
+    for clip in ["border-box", "padding-box", "content-box"] {
+        let gradient_name = format!("bg-export-gradient-clip-{clip}");
+        let gradient_markup = format!(
+            r#"<style>#card{{position:absolute;left:0;top:0;width:80px;height:60px;background-color:#ff0000;background-image:{HARD_GRADIENT};background-clip:{clip}}}</style><body style="margin:0"><div id="card"></div></body>"#
+        );
+        let (scene, _) = scene_with_html(&gradient_name, &gradient_markup, Vec2::new(100.0, 80.0));
+        let exported = renderer
+            .export_html_frame(
+                &scene,
+                &AssetMap::new(),
+                &HtmlStates::new(),
+                &[],
+                HtmlFrameExportOptions::new(0, rate()),
+            )
+            .expect("gradient clip export");
+        assert!(exported.html.contains("background-color:"), "{clip}: {}", exported.html);
+        assert!(exported.html.contains("background-image:linear-gradient(90deg,"), "{clip}: {}", exported.html);
+        assert!(exported.html.contains("background-origin:padding-box;"), "{clip}: {}", exported.html);
+        assert!(exported.html.contains(&format!("background-clip:{clip};")), "{clip}: {}", exported.html);
+        let gradient_parity = exported
+            .report
+            .node_parity
+            .iter()
+            .find(|entry| entry.node == gradient_name.as_str())
+            .expect("gradient host parity");
+        let gradient_placement = gradient_parity
+            .features
+            .iter()
+            .find(|feature| feature.feature == "html.background_placement")
+            .expect("gradient placement feature");
+        assert_eq!(gradient_placement.parity, HtmlParity::Approximate);
+        assert!(gradient_placement.detail.contains("background-clip"), "{clip}: {}", gradient_placement.detail);
+        assert!(gradient_placement.detail.contains("background color layer"), "{clip}: {}", gradient_placement.detail);
+
+        let color_name = format!("bg-export-color-clip-{clip}");
+        let color_markup = format!(
+            r#"<style>#card{{position:absolute;left:0;top:0;width:80px;height:60px;background-color:#ff0000;background-clip:{clip}}}</style><body style="margin:0"><div id="card"></div></body>"#
+        );
+        let (scene, _) = scene_with_html(&color_name, &color_markup, Vec2::new(100.0, 80.0));
+        let exported = renderer
+            .export_html_frame(
+                &scene,
+                &AssetMap::new(),
+                &HtmlStates::new(),
+                &[],
+                HtmlFrameExportOptions::new(0, rate()),
+            )
+            .expect("color clip export");
+        assert!(exported.html.contains("background-color:"), "{clip}: {}", exported.html);
+        assert!(!exported.html.contains("background-image:"), "{clip}: {}", exported.html);
+        assert!(!exported.html.contains("background-origin:"), "{clip}: {}", exported.html);
+        assert!(!exported.html.contains("background-position:"), "{clip}: {}", exported.html);
+        let color_parity = exported
+            .report
+            .node_parity
+            .iter()
+            .find(|entry| entry.node == color_name.as_str())
+            .expect("color host parity");
+        assert!(
+            color_parity
+                .features
+                .iter()
+                .any(|feature| feature.feature == "html.background"),
+            "{clip}: missing html.background feature"
+        );
+        let placement = color_parity
+            .features
+            .iter()
+            .find(|feature| feature.feature == "html.background_placement");
+        if clip == "border-box" {
+            assert!(!exported.html.contains("background-clip"), "default color clip must not be emitted: {}", exported.html);
+            assert!(placement.is_none(), "default color-only clip must not claim placement parity");
+        } else {
+            assert!(exported.html.contains(&format!("background-clip:{clip};")), "{clip}: {}", exported.html);
+            let placement = placement.expect("color-only clip placement feature");
+            assert_eq!(placement.parity, HtmlParity::Approximate);
+            assert!(placement.detail.contains("background-clip"), "{clip}: {}", placement.detail);
+        }
+    }
+}
+
+#[test]
+fn forced_hover_state_changes_background_color_clip() {
+    let markup = r#"<style>#card{position:absolute;left:0;top:0;width:80px;height:60px;box-sizing:border-box;padding:10px;border:5px solid transparent;border-radius:10px;background-color:#ff0000;background-clip:padding-box}#card:hover{background-clip:content-box}</style><body style="margin:0"><div id="card"></div></body>"#;
+    let (scene, host) = scene_with_html("bg-color-clip-hover", markup, Vec2::new(100.0, 80.0));
+    let renderer = SceneRenderer::new(Backend::Cpu).expect("CPU renderer");
+    let default = renderer
+        .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+        .expect("default render");
+    assert_no_placement_diagnostics(&default);
+    assert_pixel_near(&default.frame, 2, 30, BLACK, 2, "default color clip border ring");
+    assert_pixel_near(&default.frame, 6, 30, RED, 2, "default color clip padding box");
+    assert_pixel_near(&default.frame, 68, 30, RED, 2, "default color clip right padding");
+
+    let mut forced = ForcedStates::new();
+    forced.insert_state("card", InteractionState::Hover);
+    let mut states = HtmlStates::new();
+    states.insert(host, forced);
+    let hovered = renderer
+        .render_with_states(
+            &scene,
+            &AssetMap::new(),
+            &states,
+            0,
+            rate(),
+            RenderOptions::default(),
+        )
+        .expect("hovered render");
+    assert_no_placement_diagnostics(&hovered);
+    assert_pixel_near(&hovered.frame, 2, 30, BLACK, 2, "hover color clip border ring");
+    assert_pixel_near(&hovered.frame, 10, 30, BLACK, 2, "hover color clip padding ring");
+    assert_pixel_near(&hovered.frame, 20, 30, RED, 2, "hover color clip content box");
+    assert_pixel_near(&hovered.frame, 68, 30, BLACK, 2, "hover color clip outside content");
+
+    let hovered_export = renderer
+        .export_html_frame(
+            &scene,
+            &AssetMap::new(),
+            &states,
+            &[],
+            HtmlFrameExportOptions::new(0, rate()),
+        )
+        .expect("hovered color clip export");
+    assert!(
+        hovered_export.html.contains("background-clip:content-box;"),
+        "{}",
+        hovered_export.html
+    );
+    assert!(
+        !hovered_export.html.contains("background-clip:padding-box;"),
+        "{}",
+        hovered_export.html
+    );
+}
+
+#[test]
+fn repeat_space_single_tile_honors_background_position() {
+    // Fewer than two tiles fit (fit == 0: 60px image in a 40px box), so space
+    // places the single image at its background-position instead of the origin.
+    for (position, x15, x25) in [
+        ("left top", RED, RED),
+        ("center", RED, BLUE),
+        ("right top", BLUE, BLUE),
+    ] {
+        let markup = box_markup(
+            40,
+            20,
+            &format!(
+                "background-image:{HARD_GRADIENT};background-size:60px 20px;background-repeat:space;background-position:{position}"
+            ),
+        );
+        let rendered = render_markup(
+            &format!("bg-space-single-{}", position.replace(' ', "-")),
+            &markup,
+            Vec2::new(40.0, 20.0),
+        );
+        assert_no_placement_diagnostics(&rendered);
+        assert_pixel_near(&rendered.frame, 15, 10, x15, 4, &format!("space {position}: x=15"));
+        assert_pixel_near(&rendered.frame, 25, 10, x25, 4, &format!("space {position}: x=25"));
+    }
+
+    // Exactly one tile fits (fit == 1: 40px image in a 60px box); right top
+    // shifts the single image to x=20..60.
+    let markup = box_markup(
+        60,
+        20,
+        &format!(
+            "background-image:{HARD_GRADIENT};background-size:40px 20px;background-repeat:space;background-position:right top"
+        ),
+    );
+    let (scene, _) = scene_with_html("bg-space-single-right", &markup, Vec2::new(60.0, 20.0));
+    let rendered = render_cpu(&scene);
+    assert_no_placement_diagnostics(&rendered);
+    assert_pixel_near(&rendered.frame, 5, 10, BLACK, 2, "space fit=1 right: left gap");
+    assert_pixel_near(&rendered.frame, 22, 10, RED, 4, "space fit=1 right: tile red");
+    assert_pixel_near(&rendered.frame, 58, 10, BLUE, 4, "space fit=1 right: tile blue");
+    assert_gpu_parity(&scene, &rendered.frame, "space single tile positioned right");
+
+    // Explicit background-position is honored for a single space image.
+    let markup = box_markup(
+        60,
+        20,
+        &format!(
+            "background-image:{HARD_GRADIENT};background-size:40px 20px;background-repeat:space;background-position:12px 0px"
+        ),
+    );
+    let rendered = render_markup("bg-space-single-explicit", &markup, Vec2::new(60.0, 20.0));
+    assert_no_placement_diagnostics(&rendered);
+    assert_pixel_near(&rendered.frame, 5, 10, BLACK, 2, "space single explicit: left gap");
+    assert_pixel_near(&rendered.frame, 14, 10, RED, 4, "space single explicit: tile red");
+    assert_pixel_near(&rendered.frame, 50, 10, BLUE, 4, "space single explicit: tile blue");
+    assert_pixel_near(&rendered.frame, 56, 10, BLACK, 2, "space single explicit: right gap");
+
+    // A single tile positioned outside the painting area paints nothing.
+    for position in ["100px 0px", "-100px 0px"] {
+        let markup = box_markup(
+            60,
+            20,
+            &format!(
+                "background-image:{HARD_GRADIENT};background-size:40px 20px;background-repeat:space;background-position:{position}"
+            ),
+        );
+        let rendered = render_markup(
+            &format!("bg-space-single-outside-{}", if position.starts_with('-') { "negative" } else { "positive" }),
+            &markup,
+            Vec2::new(60.0, 20.0),
+        );
+        assert_no_placement_diagnostics(&rendered);
+        assert_pixel_near(&rendered.frame, 5, 10, BLACK, 2, &format!("space outside {position}: left"));
+        assert_pixel_near(&rendered.frame, 30, 10, BLACK, 2, &format!("space outside {position}: center"));
+        assert_pixel_near(&rendered.frame, 55, 10, BLACK, 2, &format!("space outside {position}: right"));
+    }
+}
+
+#[test]
+fn repeat_round_and_space_extend_origin_pattern_across_larger_clip_box() {
+    // Border box 80x80 with a 10px transparent border: padding-box origin is
+    // 60x60 at (10,10), border-box clip is 80x80 at (0,0). Round with a 60px
+    // tile scales to one 60px origin tile (10..70) and repeats that pattern to
+    // cover the border box: tiles at -50..10, 10..70, 70..130.
+    let markup = box_markup(
+        80,
+        80,
+        &format!(
+            "box-sizing:border-box;border:10px solid transparent;background-image:{HARD_GRADIENT};background-size:60px 60px;background-repeat:round;background-position:left top;background-origin:padding-box;background-clip:border-box"
+        ),
+    );
+    let (scene, _) = scene_with_html("bg-round-extend-border", &markup, Vec2::new(100.0, 100.0));
+    let rendered = render_cpu(&scene);
+    assert_no_placement_diagnostics(&rendered);
+    assert_pixel_near(&rendered.frame, 20, 5, RED, 6, "round extended top border");
+    assert_pixel_near(&rendered.frame, 5, 20, BLUE, 6, "round extended left border");
+    assert_pixel_near(&rendered.frame, 75, 20, RED, 6, "round extended right border");
+    assert_pixel_near(&rendered.frame, 20, 75, RED, 6, "round extended bottom border");
+    assert_pixel_near(&rendered.frame, 45, 40, BLUE, 6, "round origin tile interior");
+    assert_pixel_near(&rendered.frame, 85, 40, BLACK, 2, "round extended tiles clipped at border box");
+    assert_pixel_near(&rendered.frame, 40, 85, BLACK, 2, "round extended tiles clipped at bottom border box");
+    assert_gpu_parity(&scene, &rendered.frame, "round extended background pattern");
+
+    // Same 80x80 origin/clip geometry with 22px space tiles in a 60x60 origin:
+    // fit=3 with 7px gaps, step=29 anchored at 10. The pattern repeats into the
+    // border box: one tile spans -19..3 on the left and 97..119 on the right.
+    let markup = box_markup(
+        100,
+        100,
+        &format!(
+            "box-sizing:border-box;border:10px solid transparent;background-image:{HARD_GRADIENT};background-size:22px 22px;background-repeat:space;background-position:left top;background-origin:padding-box;background-clip:border-box"
+        ),
+    );
+    let rendered = render_markup("bg-space-extend-border", &markup, Vec2::new(110.0, 110.0));
+    assert_no_placement_diagnostics(&rendered);
+    assert_pixel_near(&rendered.frame, 1, 20, BLUE, 6, "space extended left border");
+    assert_pixel_near(&rendered.frame, 98, 20, RED, 6, "space extended right border");
+    assert_pixel_near(&rendered.frame, 15, 1, RED, 6, "space extended top border");
+    assert_pixel_near(&rendered.frame, 15, 98, RED, 6, "space extended bottom border");
+    assert_pixel_near(&rendered.frame, 11, 20, RED, 4, "space origin tile 0");
+    assert_pixel_near(&rendered.frame, 35, 20, BLACK, 2, "space origin gap 0 stays empty");
+    assert_pixel_near(&rendered.frame, 40, 20, RED, 4, "space origin tile 1");
+    assert_pixel_near(&rendered.frame, 65, 20, BLACK, 2, "space origin gap 1 stays empty");
+    assert_pixel_near(&rendered.frame, 69, 20, RED, 4, "space origin tile 2");
+    assert_pixel_near(&rendered.frame, 85, 20, BLUE, 6, "space origin tile 2 blue half");
+    assert_pixel_near(&rendered.frame, 105, 50, BLACK, 2, "space extended tiles clipped at border box");
+
+    // Content-box origin 60x60 at (20,20) with border-box clip 100x100
+    // (10px border + 10px padding) and round 60px tiles: the origin tile
+    // 20..80 repeats at -40..20 and 80..140 to fill the border box.
+    let markup = box_markup(
+        100,
+        100,
+        &format!(
+            "box-sizing:border-box;padding:10px;border:10px solid transparent;background-image:{HARD_GRADIENT};background-size:60px 60px;background-repeat:round;background-position:left top;background-origin:content-box;background-clip:border-box"
+        ),
+    );
+    let rendered = render_markup("bg-round-extend-content", &markup, Vec2::new(110.0, 110.0));
+    assert_no_placement_diagnostics(&rendered);
+    assert_pixel_near(&rendered.frame, 5, 50, BLUE, 6, "content-origin round extended left border");
+    assert_pixel_near(&rendered.frame, 85, 50, RED, 6, "content-origin round extended right border");
+    assert_pixel_near(&rendered.frame, 30, 5, RED, 6, "content-origin round extended top border");
+    assert_pixel_near(&rendered.frame, 30, 95, RED, 6, "content-origin round extended bottom border");
+    assert_pixel_near(&rendered.frame, 25, 25, RED, 6, "content-origin round content red");
+    assert_pixel_near(&rendered.frame, 75, 25, BLUE, 6, "content-origin round content blue");
+    assert_pixel_near(&rendered.frame, 105, 50, BLACK, 2, "content-origin round clipped at border box");
+
+    // Same content-box origin/border-box clip geometry with 20px space tiles:
+    // fit=3 flush tiles anchored at 20 repeat at 0,20,40,60,80 to cover 0..100.
+    let markup = box_markup(
+        100,
+        100,
+        &format!(
+            "box-sizing:border-box;padding:10px;border:10px solid transparent;background-image:{HARD_GRADIENT};background-size:20px 20px;background-repeat:space;background-position:left top;background-origin:content-box;background-clip:border-box"
+        ),
+    );
+    let rendered = render_markup("bg-space-extend-content", &markup, Vec2::new(110.0, 110.0));
+    assert_no_placement_diagnostics(&rendered);
+    assert_pixel_near(&rendered.frame, 5, 50, RED, 6, "content-origin space extended left border");
+    assert_pixel_near(&rendered.frame, 95, 50, BLUE, 6, "content-origin space extended right border");
+    assert_pixel_near(&rendered.frame, 45, 5, RED, 6, "content-origin space extended top border");
+    assert_pixel_near(&rendered.frame, 45, 95, RED, 6, "content-origin space extended bottom border");
+    assert_pixel_near(&rendered.frame, 25, 25, RED, 6, "content-origin space content red");
+    assert_pixel_near(&rendered.frame, 75, 25, BLUE, 6, "content-origin space content blue");
+    assert_pixel_near(&rendered.frame, 105, 50, BLACK, 2, "content-origin space clipped at border box");
+}
+
+#[test]
+fn repeat_wraps_huge_finite_background_position_preserving_phase() {
+    // f32(-1e12) rounds to -999999995904, whose 10px repeat grid matches
+    // position -4px exactly (both place a tile start at x = -4).
+    let huge = box_markup(
+        100,
+        100,
+        &format!(
+            "background-image:{HARD_GRADIENT};background-size:10px 10px;background-repeat:repeat;background-position:-1000000000000px 0px"
+        ),
+    );
+    let wrapped = box_markup(
+        100,
+        100,
+        &format!(
+            "background-image:{HARD_GRADIENT};background-size:10px 10px;background-repeat:repeat;background-position:-4px 0px"
+        ),
+    );
+    let huge_rendered = render_markup("bg-repeat-huge-phase", &huge, Vec2::new(100.0, 100.0));
+    let wrapped_rendered = render_markup("bg-repeat-wrapped-phase", &wrapped, Vec2::new(100.0, 100.0));
+    assert_no_placement_diagnostics(&huge_rendered);
+    assert_no_placement_diagnostics(&wrapped_rendered);
+    assert_eq!(
+        huge_rendered.frame.pixels(),
+        wrapped_rendered.frame.pixels(),
+        "huge finite offset must wrap to the same tile phase as -4px"
+    );
+    assert_pixel_near(&huge_rendered.frame, 0, 5, RED, 4, "huge phase tile red");
+    assert_pixel_near(&huge_rendered.frame, 2, 5, BLUE, 4, "huge phase tile blue");
+
+    // The previously clamped 1px tile case still fills the clip box near the
+    // origin, warns once, and matches the left-top grid.
+    let baseline_markup = box_markup(
+        100,
+        100,
+        "background-image:linear-gradient(#ff0000,#ff0000);background-size:1px 1px;background-repeat:repeat;background-position:left top",
+    );
+    let baseline = render_markup("bg-repeat-huge-baseline", &baseline_markup, Vec2::new(100.0, 100.0));
+    for (label, position) in [
+        ("negative", "-1000000000000px 0px"),
+        ("positive", "1000000000000px 0px"),
+    ] {
+        let markup = box_markup(
+            100,
+            100,
+            &format!(
+                "background-image:linear-gradient(#ff0000,#ff0000);background-size:1px 1px;background-repeat:repeat;background-position:{position}"
+            ),
+        );
+        let rendered = render_markup(&format!("bg-repeat-huge-{label}"), &markup, Vec2::new(100.0, 100.0));
+        let cap_warnings = rendered
+            .warnings
+            .iter()
+            .filter(|warning| warning.code == "html_background_repeat_capped")
+            .count();
+        assert_eq!(cap_warnings, 1, "{label}: {:?}", rendered.warnings);
+        assert_pixel_near(&rendered.frame, 5, 1, RED, 4, &format!("{label}: 1px tiles painted near origin"));
+        assert_pixel_near(&rendered.frame, 80, 20, BLACK, 2, &format!("{label}: capped tiles beyond 256 unpainted"));
+        assert_eq!(
+            rendered.frame.pixels(),
+            baseline.frame.pixels(),
+            "{label}: huge 1px tile offset must match the left-top grid"
+        );
+    }
+}

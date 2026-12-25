@@ -148,30 +148,37 @@ dimension with `auto` preserves the positioning-area aspect ratio. Position
 percentages use the CSS formula `(positioning_area - image_size) * percent + px`;
 edge offsets resolve percentages against the positioning area. Per-axis tile
 placement is exact and deterministic: `repeat` tiles from the image position
-across the clip box; `space` keeps the image size, fits `floor(area/image)`
+across the clip box and wraps the tile phase near the clip box for large finite
+background positions; `space` keeps the image size, fits `floor(area/image)`
 tiles, pins the first and last tile to the origin-box edges and spreads the
 leftover space evenly across the N-1 gaps (gaps remain fractional, so a gap can
-straddle a pixel edge); `round` rescales the tile to `area / N` with
-`N = round(area/image)` (nearest integer, ties away from zero, minimum one).
-An image larger than the area paints one `space` image or one full-area
-`round` tile. `space`/`round` fit the tile grid to the `background-origin` box
-only; when the clip box is larger, tiles are not extrapolated past the origin
-box. At most 256 tiles per element are painted in deterministic
-row-major order from the top-left of the clip box; larger tile counts emit
+straddle a pixel edge) when at least two tiles fit; with fewer than two tiles
+fitting (including an image larger than the origin box), `space` paints a
+single image at its computed `background-position`. `round` rescales the tile
+to `area / N` with `N = round(area/image)` (nearest integer, ties away from
+zero, minimum one), so a ratio rounding to one yields one full-area tile. Both
+`space` and `round` compute the tile grid from the origin box and extend that
+pattern (same tile size or rescaling and phase) across a larger clip box.
+Background color and gradient tiles are clipped to the `background-clip` box
+with the same border-box radius vs square padding/content rule. At most 256
+tiles per element are painted in deterministic row-major order from the
+top-left of the clip box; larger tile counts emit
 `html_background_repeat_capped` and paint only those first 256 tiles (use a
 larger `background-size`). `round`/`space` counts are clamped so a sub-pixel
 tile cannot explode the grid. Default placement on an element without padding
 or border keeps the single full-area gradient fast path pixel-identical to
 earlier releases, and explicitly writing the default origin/clip/repeat is
-pixel-identical to omitting them. Placement applies to appended rendering,
-forced states, and HTML frame semantic export (emits `background-image`,
-`background-origin`, `background-clip`, `background-position`,
-`background-size`, `background-repeat` as one or two values, and approximate
-`html.background_placement` parity; browsers may resolve gradient intrinsic
-sizing, space gaps, or round rescaling differently, and NinoCut caps tiles).
-Materialized HTML still emits
-`html_materialized_background_image_unsupported` and paints neither the
-gradient nor placement properties.
+pixel-identical to omitting them. Placement and background color clipping apply
+to appended rendering, forced states, and HTML frame semantic export (emits
+`background-image`, `background-origin`, `background-clip`,
+`background-position`, `background-size`, `background-repeat` as one or two
+values, emits `background-clip` for non-default clips on color-only elements,
+and reports approximate `html.background_placement` parity; browsers may
+resolve gradient intrinsic sizing, space gaps, or round rescaling differently,
+and NinoCut caps tiles). Materialized HTML clips the background color rect to
+the computed `background-clip` box, emits
+`html_materialized_background_image_unsupported`, and does not paint gradients
+or gradient placement properties.
 
 **Box sizing / padding:** `box-sizing` is supported and defaults to CSS
 `content-box`: `width:332px; padding:24px` creates a 380px outer border box
@@ -443,9 +450,12 @@ order (same 256-segment cap); a rounded dashed/dotted outline is skipped with
 `html_materialized_outline_unsupported` (render the HTML node statically).
 Text decorations materialize as `html:<id>:text-<line>-deco-<n>` fill rects
 above each text-line node in the element group (deterministic
-underline/overline/line-through order; no warning). Gradients (with any
-background-position/size/repeat placement), text shadows, and box shadows
-(outer and inset) are not painted by materialized scene nodes and emit
+underline/overline/line-through order; no warning). The background color
+materializes as `html:<id>:bg` at the computed `background-clip` box
+(rounded only for `border-box`, square for `padding-box`/`content-box`).
+Gradients (with any background-position/size/repeat placement), text shadows,
+and box shadows (outer and inset) are not painted by materialized scene nodes
+and emit
 `html_materialized_background_image_unsupported`,
 `html_materialized_text_shadow_unsupported`, or
 `html_materialized_box_shadow_unsupported` respectively; render the HTML node
