@@ -1034,3 +1034,130 @@ fn project_context_caps_checkpoint_count_and_bytes() {
         "unexpected error: {error}"
     );
 }
+
+#[test]
+fn project_context_lists_installed_plugin_metadata_without_payload_or_skill_reads() {
+    let harness = Harness::new("context-plugin-metadata");
+    let project = harness.project("Plugin Metadata");
+    harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "rect", "--id", "card", "--size", "10,10",
+            "--fill", "#336699",
+        ],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "node", "plugin-effect", "add", "card", "--plugin", "com.example.context",
+            "--params", r#"{"amount":0.5}"#,
+        ],
+        &project,
+    ));
+
+    let source = harness.root.join("context-plugin-source");
+    std::fs::create_dir_all(&source).expect("create plugin source");
+    std::fs::write(source.join("plugin.wasm"), b"\0asm\x01\0\0\0").expect("write plugin wasm");
+    std::fs::write(
+        source.join("marketplace.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "schema": "ninocut.plugin/v2",
+            "id": "com.example.context",
+            "name": "Context Plugin",
+            "type": "effect",
+            "description": "Context metadata fixture",
+            "author": "NinoCut tests",
+            "license": "MIT",
+            "skills": ["SKILL.md"],
+            "effect": {
+                "name": "Context Effect",
+                "params": [
+                    { "name": "amount", "type": "float", "default": 0.5, "min": 0.0, "max": 1.0 }
+                ]
+            }
+        }))
+        .expect("manifest JSON"),
+    )
+    .expect("write manifest");
+    std::fs::write(source.join("SKILL.md"), "# Context skill\n").expect("write skill");
+    let registry = ninocut_plugins::PluginRegistry::new(harness.plugins.clone())
+        .expect("open plugin registry");
+    let installed = registry
+        .install_local(&source, Some("1.0.0"))
+        .expect("install context plugin");
+    // Remove skill bodies and corrupt the payload after install: strict
+    // list/get would reject, while project context only needs metadata and
+    // entrypoint file metadata.
+    std::fs::remove_file(installed.path.join("SKILL.md")).expect("remove installed skill");
+    std::fs::write(installed.path.join("plugin.wasm"), b"not a wasm payload")
+        .expect("corrupt installed wasm");
+
+    let data = harness.ok(&with_project(&["project", "context"], &project));
+    let plugins = &data["plugins"];
+    assert_eq!(plugins["registry_present"], true);
+    assert_eq!(plugins["installed_count"], 1);
+    assert_eq!(plugins["scan_error"], Value::Null);
+    let installed_entry = &plugins["installed"][0];
+    assert_eq!(installed_entry["id"], "com.example.context");
+    assert_eq!(installed_entry["version"], "1.0.0");
+    assert_eq!(installed_entry["enabled"], true);
+    assert_eq!(installed_entry["name"], "Context Plugin");
+    assert_eq!(installed_entry["effect_name"], "Context Effect");
+    assert_eq!(installed_entry["effect_media"], "image");
+    let used = &plugins["used"][0];
+    assert_eq!(used["plugin"], "com.example.context");
+    assert_eq!(used["node"], "card");
+    assert_eq!(used["installed"], true);
+    assert_eq!(used["available"], true);
+    assert_eq!(used["status"], "available");
+    assert_eq!(used["manifest_name"], "Context Plugin");
+    assert_eq!(used["effect_name"], "Context Effect");
+    assert_eq!(used["installed_enabled"], true);
+    assert_eq!(used["version"], "1.0.0");
+    let codes = diagnostic_codes(&data);
+    assert!(
+        !codes.iter().any(|code| code == "plugin_registry_error"),
+        "unexpected registry warning: {codes:?}"
+    );
+    assert!(
+        !codes.iter().any(|code| code == "plugin_missing"),
+        "unexpected missing plugin: {codes:?}"
+    );
+    assert!(
+        !codes.iter().any(|code| code == "plugin_invalid_params"),
+        "unexpected invalid params: {codes:?}"
+    );
+
+    // Focused node context uses the per-id metadata lookup path too.
+    let focused = harness.ok(&with_project(
+        &["project", "context", "--node", "card"],
+        &project,
+    ));
+    let focused_used = &focused["related"]["plugin_effects"][0];
+    assert_eq!(focused_used["plugin"], "com.example.context");
+    assert_eq!(focused_used["installed"], true);
+    assert_eq!(focused_used["available"], true);
+    assert_eq!(focused_used["status"], "available");
+}
+
+#[test]
+fn project_context_does_not_create_plugin_registry_directories() {
+    let harness = Harness::new("context-no-plugin-dir");
+    let project = harness.project("NoPlugins");
+    assert!(!harness.plugins.exists());
+    let data = harness.ok(&with_project(&["project", "context"], &project));
+    assert_eq!(data["plugins"]["registry_present"], false);
+    assert_eq!(data["plugins"]["scan_error"], Value::Null);
+    assert!(
+        !harness.plugins.exists(),
+        "project context must not create the plugin root"
+    );
+    assert!(!harness.plugins.join("plugins").exists());
+
+    std::fs::create_dir_all(&harness.plugins).expect("create plugin root");
+    let data = harness.ok(&with_project(&["project", "context"], &project));
+    assert_eq!(data["plugins"]["registry_present"], false);
+    assert!(
+        !harness.plugins.join("plugins").exists(),
+        "project context must not create the plugins directory"
+    );
+}

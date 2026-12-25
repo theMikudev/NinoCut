@@ -1768,3 +1768,63 @@ fn keyframed_vec4_node_plugin_param_reaches_wasm_and_changes_frames() {
     assert_eq!(pixel_at(6), [0, 0, 255, 255]);
     assert_eq!(pixel_at(8), [255, 0, 0, 255]);
 }
+
+#[test]
+fn repeated_node_plugin_attachments_render_from_cached_host_modules() {
+    let harness = Harness::new("node-repeat");
+    harness.install_wat("tint", plugin_manifest("com.example.tint"), TINT_WAT);
+    let project = harness.project("Repeat");
+    harness.ok(&with_project(
+        &[
+            "project", "update", "--width", "15", "--height", "5", "--background",
+            "#000000",
+        ],
+        &project,
+    ));
+    for (id, x) in [("left", 0), ("middle", 5), ("right", 10)] {
+        let position = format!("{x},0");
+        harness.ok(&with_project(
+            &[
+                "node", "create", "--kind", "rect", "--id", id, "--size", "5,5",
+                "--fill", "#ff0000", "--position", position.as_str(), "--anchor", "0,0",
+                "--anchor-mode", "pivot",
+            ],
+            &project,
+        ));
+        harness.ok(&with_project(
+            &[
+                "node", "plugin-effect", "add", id, "--plugin", "com.example.tint",
+                "--params", r#"{"mask":255}"#,
+            ],
+            &project,
+        ));
+    }
+    // A second attachment of the same plugin on one node gets its own
+    // instance while reusing the compiled module and registry validation.
+    harness.ok(&with_project(
+        &[
+            "node", "plugin-effect", "add", "middle", "--plugin", "com.example.tint",
+            "--params", r#"{"mask":0}"#,
+        ],
+        &project,
+    ));
+    let listed = harness.ok(&with_project(&["node", "plugin-effect", "list", "middle"], &project));
+    assert_eq!(listed["count"], 2);
+
+    let output_path = harness.root.join("repeat.png");
+    harness.ok(&[
+        "render".to_owned(),
+        "start".to_owned(),
+        project.to_string_lossy().into_owned(),
+        "--output".to_owned(),
+        output_path.to_string_lossy().into_owned(),
+        "--frame".to_owned(),
+        "0".to_owned(),
+        "--backend".to_owned(),
+        "cpu".to_owned(),
+    ]);
+    let frame = ninocut_render::Frame::load_png(&output_path).unwrap();
+    for x in [2, 7, 12] {
+        assert_eq!(frame.pixel(x, 2), Some([0, 255, 255, 255]), "pixel x={x}");
+    }
+}

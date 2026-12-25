@@ -5,7 +5,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use ninocut_plugins::manifest::validate_wasm_header;
-use ninocut_plugins::PluginRegistry;
+use ninocut_plugins::{PluginRegistry, MAX_PLUGIN_WASM_BYTES};
 
 #[test]
 fn local_install_update_and_remove_lifecycle() {
@@ -373,5 +373,260 @@ fn rejects_invalid_skill_files_and_tampering() {
             .expect_err("symlink skill");
         assert_eq!(error.code(), "plugin.unsafe_path");
     }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn metadata_listing_matches_strict_listing_for_valid_plugins() {
+    let root = common::temp_root("registry-metadata-parity");
+    let registry = PluginRegistry::new(root.join("registry")).expect("registry");
+
+    let mut alpha_manifest = common::v3_manifest("com.example.alpha", Vec::new());
+    alpha_manifest.skills = vec!["SKILL.md".to_string()];
+    let alpha_wasm = common::compile_wat(common::V2_DEALLOC_WAT);
+    let alpha_source = common::plugin_source(
+        &root.join("alpha"),
+        &alpha_manifest,
+        &alpha_wasm,
+        Some("# Alpha"),
+    );
+    std::fs::write(alpha_source.join("SKILL.md"), "# Alpha skill\n").unwrap();
+    registry
+        .install_local(&alpha_source, Some("1.0.0"))
+        .expect("install alpha");
+
+    let beta_manifest = common::effect_manifest(
+        "com.example.beta",
+        vec![common::float_param("amount", 0.25, Some(0.0), Some(1.0))],
+    );
+    let beta_wasm = common::compile_wat(common::EFFECT_WAT);
+    let beta_source = common::plugin_source(
+        &root.join("beta"),
+        &beta_manifest,
+        &beta_wasm,
+        Some("# Beta"),
+    );
+    registry
+        .install_local(&beta_source, Some("2.0.0"))
+        .expect("install beta");
+
+    let strict_list = registry.list().expect("strict list");
+    let metadata_list = registry.list_metadata().expect("metadata list");
+    assert_eq!(
+        metadata_list
+            .iter()
+            .map(|plugin| plugin.record.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["com.example.alpha", "com.example.beta"]
+    );
+    assert_eq!(
+        serde_json::to_value(&metadata_list).expect("metadata JSON"),
+        serde_json::to_value(&strict_list).expect("strict JSON"),
+    );
+
+    let read_only = PluginRegistry::read_only(root.join("registry"));
+    assert_eq!(
+        serde_json::to_value(read_only.list_metadata().expect("read-only metadata list"))
+            .expect("read-only metadata JSON"),
+        serde_json::to_value(&strict_list).expect("strict JSON"),
+    );
+    for id in ["com.example.alpha", "com.example.beta"] {
+        let strict = registry.get(id).expect("strict get");
+        let metadata = registry.get_metadata(id).expect("metadata get");
+        assert_eq!(
+            serde_json::to_value(&metadata).expect("metadata JSON"),
+            serde_json::to_value(&strict).expect("strict JSON"),
+        );
+        assert_eq!(
+            serde_json::to_value(read_only.get_metadata(id).expect("read-only metadata get"))
+                .expect("read-only metadata JSON"),
+            serde_json::to_value(&strict).expect("strict JSON"),
+        );
+    }
+    assert_eq!(
+        registry
+            .get_metadata("com.example.missing")
+            .unwrap_err()
+            .code(),
+        "plugin.not_found"
+    );
+    assert_eq!(
+        read_only
+            .get_metadata("com.example.missing")
+            .unwrap_err()
+            .code(),
+        "plugin.not_found"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn metadata_listing_skips_payload_skill_and_asset_reads() {
+    let root = common::temp_root("registry-metadata-skip");
+    let registry = PluginRegistry::new(root.join("registry")).expect("registry");
+    let wasm = common::compile_wat(common::EFFECT_WAT);
+
+    // Missing skill bodies are not read by the metadata path.
+    let mut skill_manifest = common::v3_manifest("com.example.skill-skip", Vec::new());
+    skill_manifest.skills = vec!["SKILL.md".to_string()];
+    let source = common::plugin_source(&root.join("skill"), &skill_manifest, &wasm, None);
+    std::fs::write(source.join("SKILL.md"), "# Skill\n").unwrap();
+    let skill_installed = registry
+        .install_local(&source, Some("1.0.0"))
+        .expect("install skill plugin");
+    std::fs::remove_file(skill_installed.path.join("SKILL.md")).unwrap();
+    assert_eq!(
+        registry.get("com.example.skill-skip").unwrap_err().code(),
+        "plugin.not_found"
+    );
+    let metadata = registry
+        .get_metadata("com.example.skill-skip")
+        .expect("metadata ignores skill body");
+    assert_eq!(metadata.record.skills, vec!["SKILL.md".to_string()]);
+
+    // plugin.wasm bytes and checksum are not read by the metadata path.
+    let payload_manifest = common::effect_manifest("com.example.payload-skip", Vec::new());
+    let source = common::plugin_source(&root.join("payload"), &payload_manifest, &wasm, None);
+    let payload_installed = registry
+        .install_local(&source, Some("1.0.0"))
+        .expect("install payload plugin");
+    // A valid wasm header with different bytes fails the strict checksum
+    // check without failing header validation first.
+    std::fs::write(
+        payload_installed.path.join("plugin.wasm"),
+        b"\0asm\x01\0\0\0",
+    )
+    .unwrap();
+    assert_eq!(
+        registry
+            .get("com.example.payload-skip")
+            .unwrap_err()
+            .code(),
+        "plugin.checksum"
+    );
+    let metadata = registry
+        .get_metadata("com.example.payload-skip")
+        .expect("metadata ignores payload bytes");
+    assert_eq!(metadata.record.checksum, payload_installed.record.checksum);
+
+    // Recorded package asset trees are not walked by the metadata path.
+    let assets_manifest = common::effect_manifest("com.example.assets-skip", Vec::new());
+    let source = common::plugin_source(&root.join("assets"), &assets_manifest, &wasm, None);
+    let assets_installed = registry
+        .install_local(&source, Some("1.2.3"))
+        .expect("install package metadata plugin");
+    let record_path = assets_installed.path.join("installed.json");
+    let original_record = std::fs::read(&record_path).unwrap();
+    let mut record: serde_json::Value = serde_json::from_slice(&original_record).unwrap();
+    record["tag"] = serde_json::json!("v1.2.3");
+    record["package"] = serde_json::json!({
+        "format": "ninocut.ncx/v1",
+        "version": "1.2.3",
+        "checksum": "a".repeat(64),
+        "sha256": "b".repeat(64),
+        "assets": ["assets/presets/soft.json"],
+    });
+    std::fs::write(&record_path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+    let strict_error = registry.get("com.example.assets-skip").unwrap_err();
+    assert_eq!(strict_error.code(), "plugin.not_found", "{strict_error}");
+    let metadata = registry
+        .get_metadata("com.example.assets-skip")
+        .expect("metadata skips asset walk");
+    assert_eq!(
+        metadata.record.package.as_ref().expect("package").assets,
+        vec!["assets/presets/soft.json".to_string()]
+    );
+
+    // Metadata listing succeeds for all three even though strict listing fails.
+    assert_eq!(registry.list_metadata().expect("metadata list").len(), 3);
+    assert!(registry.list().is_err());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn metadata_listing_validates_entrypoint_metadata_without_reading_it() {
+    let root = common::temp_root("registry-metadata-bounds");
+    let registry = PluginRegistry::new(root.join("registry")).expect("registry");
+    let wasm = common::compile_wat(common::EFFECT_WAT);
+    let manifest = common::effect_manifest("com.example.bounds", Vec::new());
+    let source = common::plugin_source(&root, &manifest, &wasm, None);
+    let installed = registry
+        .install_local(&source, Some("1.0.0"))
+        .expect("install");
+    let wasm_path = installed.path.join("plugin.wasm");
+
+    // Missing entrypoint.
+    std::fs::rename(&wasm_path, installed.path.join("plugin.wasm.bak")).unwrap();
+    let error = registry.get_metadata("com.example.bounds").unwrap_err();
+    assert_eq!(error.code(), "plugin.not_found", "{error}");
+    std::fs::rename(installed.path.join("plugin.wasm.bak"), &wasm_path).unwrap();
+
+    // Entrypoint directory instead of a regular file.
+    std::fs::remove_file(&wasm_path).unwrap();
+    std::fs::create_dir(&wasm_path).unwrap();
+    let error = registry.get_metadata("com.example.bounds").unwrap_err();
+    assert_eq!(error.code(), "plugin.unsafe_path", "{error}");
+    std::fs::remove_dir(&wasm_path).unwrap();
+    std::fs::write(&wasm_path, &wasm).unwrap();
+
+    // Oversized entrypoint is rejected from file metadata alone.
+    let oversized = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&wasm_path)
+        .unwrap();
+    oversized.set_len(MAX_PLUGIN_WASM_BYTES + 1).unwrap();
+    drop(oversized);
+    let error = registry.get_metadata("com.example.bounds").unwrap_err();
+    assert_eq!(error.code(), "plugin.package_limit", "{error}");
+    std::fs::write(&wasm_path, &wasm).unwrap();
+
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&wasm_path).unwrap();
+        std::os::unix::fs::symlink(root.join("real.wasm"), &wasm_path).unwrap();
+        std::fs::write(root.join("real.wasm"), &wasm).unwrap();
+        let error = registry.get_metadata("com.example.bounds").unwrap_err();
+        assert_eq!(error.code(), "plugin.unsafe_path", "{error}");
+        std::fs::remove_file(&wasm_path).unwrap();
+        std::fs::write(&wasm_path, &wasm).unwrap();
+    }
+
+    // Malformed recorded checksums are rejected without hashing the payload.
+    let record_path = installed.path.join("installed.json");
+    let original_record = std::fs::read(&record_path).unwrap();
+    let mut record: serde_json::Value = serde_json::from_slice(&original_record).unwrap();
+    record["checksum"] = serde_json::json!("not-a-digest");
+    std::fs::write(&record_path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+    let error = registry.get_metadata("com.example.bounds").unwrap_err();
+    assert_eq!(error.code(), "plugin.checksum", "{error}");
+    std::fs::write(&record_path, &original_record).unwrap();
+    registry
+        .get_metadata("com.example.bounds")
+        .expect("metadata valid again");
+    registry
+        .get("com.example.bounds")
+        .expect("strict path still valid");
+
+    // Read-only construction and metadata listing never create directories.
+    let missing_root = root.join("never-created");
+    let read_only = PluginRegistry::read_only(missing_root.clone());
+    assert!(read_only.list_metadata().expect("metadata list").is_empty());
+    assert!(read_only.list().expect("strict list").is_empty());
+    assert_eq!(
+        read_only
+            .get_metadata("com.example.bounds")
+            .unwrap_err()
+            .code(),
+        "plugin.not_found"
+    );
+    assert!(
+        !missing_root.exists(),
+        "read-only registry must not create directories"
+    );
+
+    // new() keeps its create-if-missing behavior for install/update writes.
+    let created = PluginRegistry::new(root.join("created")).expect("create registry");
+    assert!(created.root().join("plugins").is_dir());
+    assert!(created.list_metadata().expect("metadata list").is_empty());
     let _ = std::fs::remove_dir_all(root);
 }

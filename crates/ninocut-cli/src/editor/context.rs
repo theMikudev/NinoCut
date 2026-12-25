@@ -1203,15 +1203,12 @@ fn collect_plugins_impl(
     let mut registry: Option<PluginRegistry> = None;
     let mut scan_error: Option<String> = None;
     if registry_present {
-        match PluginRegistry::new(root.clone()) {
-            Ok(active) => registry = Some(active),
-            Err(error) => scan_error = Some(error.to_string()),
-        }
+        registry = Some(PluginRegistry::read_only(root.clone()));
     }
     let mut installed_map: BTreeMap<String, InstalledPlugin> = BTreeMap::new();
     if let Some(active) = &registry {
         if include_installed {
-            match active.list() {
+            match active.list_metadata() {
                 Ok(plugins) => {
                     for plugin in plugins {
                         installed_map.insert(plugin.record.id.clone(), plugin);
@@ -1225,7 +1222,7 @@ fn collect_plugins_impl(
                 ids.insert(usage.plugin.clone());
             }
             for id in ids {
-                match active.get(&id) {
+                match active.get_metadata(&id) {
                     Ok(plugin) => {
                         installed_map.insert(id, plugin);
                     }
@@ -1257,7 +1254,7 @@ fn collect_plugins_impl(
                 }
                 for id in ids {
                     if !installed_map.contains_key(&id) {
-                        if let Ok(plugin) = active.get(&id) {
+                        if let Ok(plugin) = active.get_metadata(&id) {
                             installed_map.insert(id, plugin);
                         }
                     }
