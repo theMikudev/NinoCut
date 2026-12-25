@@ -85,7 +85,7 @@ ninocut node update html-card --markup-file scene.html --size 640,360 --session-
 Supported subset: HTML parsing; type/class/id/attribute selectors,
 combinators, basic pseudo-classes; cascade, specificity, inheritance,
 `!important`, variables; block/inline/flex/grid/absolute/relative layout; colors,
-backgrounds, typography (including inherited `letter-spacing`), text decoration,
+backgrounds, typography (including inherited `letter-spacing`/`word-spacing`), text decoration,
 radius, borders, outline, opacity,
 overflow; linear/radial backgrounds, outer/inset box shadows, text shadows, and
 CSS transforms painted around the element center. Text is shaped and rasterized
@@ -266,9 +266,38 @@ states. Materialization maps computed spacing to native
 semantic export emits computed `letter-spacing` on each flattened text line
 and reports approximate `html.letter_spacing` parity when non-zero. Default,
 unset, `normal`, and `0px` rendering is pixel-identical. Extremely negative
-values can collapse or invert advances; word spacing and tab stops use a
-deterministic half-font-size fallback when the measured space advance is
-non-positive. `word-spacing` and `text-indent` remain unsupported.
+values can collapse or invert advances; space measurement for word spacing and
+tab stops uses a deterministic half-font-size fallback when the measured space
+advance is non-positive.
+
+**CSS word-spacing v1:** inherited `word-spacing` with the same parsing,
+inheritance, `calc()` context, and typed diagnostics as `letter-spacing`
+(initial/explicit `normal` = `0px`; signed `px`/`em`/`rem` and absolute-unit
+`calc()`; negative/zero allowed; percentages including inside `calc()` and
+malformed/duplicate values emit `html_invalid_value`; unsupported
+units/keywords including CSS-wide `inherit`/`initial`/`unset` and non-`calc()`
+functions emit `html_unsupported_value`; fallback to previous
+declaration/inherited/initial; supported values never emit
+`html_unsupported_property`). Spacing is added to each laid-out U+0020
+word-separator space across collapsed spaces, literal preserved spaces
+(`pre`/`pre-wrap`/`pre-line`/`break-spaces`), wrapped lines, nested inline
+inheritance/override, `text-align` (`left`/`center`/`right`; `justify` lays
+out like `left`), `overflow-wrap`/`word-break`, UTF-8 scalar boundary breaks,
+forced states, and flex/grid/inline-block intrinsic sizing. Spaces generated
+by 8-column tab expansion in preserved whitespace are excluded and tab stops
+use the base space advance without word spacing; non-space break
+opportunities, `<br>`/hard breaks, and non-U+0020 characters such as NBSP are
+not spaced (collapsed whitespace produces a U+0020 separator that receives
+spacing; leading/trailing collapsed whitespace is trimmed). Trailing preserved
+spaces include their spacing in line width. Appended rendering applies the
+spacing; default, unset, `normal`, and `0px` rendering is pixel-identical.
+Materialized text nodes cannot represent word spacing in native
+`SceneTextStyle`, so non-zero computed word-spacing is omitted from
+materialized text with `html_materialized_word_spacing_unsupported`; HTML
+frame semantic export emits computed `word-spacing` on each flattened text
+line and reports approximate `html.word_spacing` parity when non-zero.
+Extremely negative values use the same deterministic fallback as
+letter-spacing. `text-indent` remains unsupported.
 
 **CSS borders v1:** `border`, `border-top/right/bottom/left`,
 `border-width/style/color` shorthands and all per-side longhands are
@@ -428,8 +457,9 @@ longhands and shorthand, `top`/`right`/`bottom`/`left`, `font-size`,
 `translate()`/`translateX()`/`translateY()` lengths, border-width
 longhands/shorthands (absolute units), `outline-width`/`outline-offset`
 (absolute lengths; negative offsets allowed, negative widths rejected),
-`letter-spacing` (signed absolute lengths; percentages rejected, including
-inside `calc()`), `text-decoration-thickness`/`text-underline-offset`
+`letter-spacing`/`word-spacing` (signed absolute lengths; percentages
+rejected, including inside `calc()`),
+`text-decoration-thickness`/`text-underline-offset`
 (resolved against font size at cascade; negative offsets allowed, negative
 thickness rejected), `grid-template-columns`/`grid-template-rows` tracks,
 `background-position`/`background-size`, and `font` shorthand
@@ -508,6 +538,9 @@ and emit
 `html_materialized_text_shadow_unsupported`, or
 `html_materialized_box_shadow_unsupported` respectively; render the HTML node
 statically for those paints.
+Materialized text nodes cannot represent non-zero CSS `word-spacing` in
+native `SceneTextStyle`; the spacing is omitted and emits
+`html_materialized_word_spacing_unsupported`.
 After materialization the `html`
 node is a container: its own markup is ignored, and its node opacity/blend
 compose the materialized child subtree as one isolated group, with each

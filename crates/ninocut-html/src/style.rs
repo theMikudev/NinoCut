@@ -1441,6 +1441,10 @@ pub struct TextStyle {
     /// this to the final glyph of a line as well (browsers may differ).
     #[serde(default)]
     pub letter_spacing: f32,
+    /// Additional spacing added to each word-separator U+0020 space in
+    /// measured text, in pixels. Negative values are allowed.
+    #[serde(default)]
+    pub word_spacing: f32,
     /// Paint color.
     pub color: Color,
     /// Horizontal alignment of the containing line.
@@ -1541,6 +1545,10 @@ pub struct ComputedStyle {
     /// Inherited; initial `normal` computes to 0px.
     #[serde(default)]
     pub letter_spacing: f32,
+    /// Additional spacing added to each word-separator U+0020 space, in pixels.
+    /// Inherited; initial `normal` computes to 0px.
+    #[serde(default)]
+    pub word_spacing: f32,
     /// Text alignment.
     pub text_align: TextAlign,
     /// Text case transformation.
@@ -1676,6 +1684,7 @@ impl ComputedStyle {
             font_style: FontStyle::Normal,
             line_height: LineHeight::Normal,
             letter_spacing: 0.0,
+            word_spacing: 0.0,
             text_align: TextAlign::Left,
             text_transform: TextTransform::None,
             white_space: WhiteSpace::Normal,
@@ -1728,6 +1737,7 @@ impl ComputedStyle {
         style.font_style = parent.font_style;
         style.line_height = parent.line_height;
         style.letter_spacing = parent.letter_spacing;
+        style.word_spacing = parent.word_spacing;
         style.text_align = parent.text_align;
         style.text_transform = parent.text_transform;
         style.white_space = parent.white_space;
@@ -1786,6 +1796,7 @@ impl ComputedStyle {
             font_style: self.font_style,
             line_height: self.line_height.to_px(self.font_size),
             letter_spacing: self.letter_spacing,
+            word_spacing: self.word_spacing,
             color: self.color,
             text_align: self.text_align,
             text_transform: self.text_transform,
