@@ -4,10 +4,11 @@
 //! encode roundtrips, probe metadata, and limits.
 
 use ninocut_codec::{
-    CodecError, ContainerFormat, Frame, MAX_EMF_DIMENSION, MAX_EMF_INPUT_BYTES,
-    MAX_EMF_OUTPUT_BYTES, MAX_EMF_PIXELS, MAX_EMF_WORKING_BYTES, MAX_WMF_DIMENSION,
-    MAX_WMF_INPUT_BYTES, MAX_WMF_OUTPUT_BYTES, MAX_WMF_PIXELS, MAX_WMF_WORKING_BYTES,
-    decode_emf, decode_wmf, encode_emf, encode_wmf, probe_media, probe_media_path, probe_path,
+    CodecError, ContainerFormat, Frame, MAX_EMF_COMPOSITE_PIXELS, MAX_EMF_DIMENSION,
+    MAX_EMF_INPUT_BYTES, MAX_EMF_OUTPUT_BYTES, MAX_EMF_PIXELS, MAX_EMF_WORKING_BYTES,
+    MAX_WMF_COMPOSITE_PIXELS, MAX_WMF_DIMENSION, MAX_WMF_INPUT_BYTES, MAX_WMF_OUTPUT_BYTES,
+    MAX_WMF_PIXELS, MAX_WMF_WORKING_BYTES, decode_emf, decode_wmf, encode_emf, encode_wmf,
+    probe_media, probe_media_path, probe_path,
 };
 
 const SRCCOPY: u32 = 0x00CC_0020;
@@ -946,11 +947,13 @@ fn emf_wmf_limits_constants() {
     assert_eq!(MAX_EMF_INPUT_BYTES, 256 * 1024 * 1024);
     assert_eq!(MAX_EMF_OUTPUT_BYTES, 256 * 1024 * 1024);
     assert_eq!(MAX_EMF_WORKING_BYTES, 256 * 1024 * 1024);
+    assert_eq!(MAX_EMF_COMPOSITE_PIXELS, 4 * 64 * 1024 * 1024);
     assert_eq!(MAX_WMF_DIMENSION, 16_384);
     assert_eq!(MAX_WMF_PIXELS, 64 * 1024 * 1024);
     assert_eq!(MAX_WMF_INPUT_BYTES, 256 * 1024 * 1024);
     assert_eq!(MAX_WMF_OUTPUT_BYTES, 256 * 1024 * 1024);
     assert_eq!(MAX_WMF_WORKING_BYTES, 256 * 1024 * 1024);
+    assert_eq!(MAX_WMF_COMPOSITE_PIXELS, 4 * 64 * 1024 * 1024);
 }
 
 fn assert_emf_probe(bytes: &[u8], width: u32, height: u32) {
@@ -3288,6 +3291,28 @@ fn wmf_raster_record_errors_unsupported_and_validation() {
         decode_wmf(&file),
         "meta_stretchdib packed dib has 2 trailing bytes after pixel data",
     );
+}
+
+#[test]
+fn emf_cumulative_raster_work_budget_rejects_many_stretched_records() {
+    let dib = wmf_one_pixel_dib(RED);
+    let record = emf_stretchdibits_record(0, 0, 1024, 1024, 0, 0, 1, 1, &dib, 0, SRCCOPY);
+    let per_record = 1024u64 * 1024;
+    let count = usize::try_from(MAX_EMF_COMPOSITE_PIXELS / per_record).unwrap() + 1;
+    let records = vec![record; count];
+    let file = emf_valid((0, 0, 1024, 1024), (0, 0, 1024, 1024), &records);
+    expect_unsupported(decode_emf(&file), "cumulative raster destination pixels");
+}
+
+#[test]
+fn wmf_cumulative_raster_work_budget_rejects_many_stretched_records() {
+    let dib = wmf_one_pixel_dib(RED);
+    let record = wmf_stretchdib_record(SRCCOPY, 0, 0, 0, 1024, 1024, 0, 0, 1, 1, &dib);
+    let per_record = 1024u64 * 1024;
+    let count = usize::try_from(MAX_WMF_COMPOSITE_PIXELS / per_record).unwrap() + 1;
+    let records = vec![record; count];
+    let file = wmf_valid(Some((0, 0, 1024, 1024)), &records);
+    expect_unsupported(decode_wmf(&file), "cumulative raster destination pixels");
 }
 
 // __APPEND_TESTS__

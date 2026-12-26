@@ -70,9 +70,9 @@
 //! or outputs return `CodecError::Unsupported`.
 
 use crate::dib::{
-    BlendMode, ComposeParams, DibInfo, compose_raster, parse_dib_header, put_i32, put_u16,
-    put_u32, read_i32, read_u16, read_u32, validate_source_rect, write_bgra_bottom_up,
-    write_bitmap_info_header_40,
+    BlendMode, DibInfo, RasterOp, RasterWorkBudget, clipped_destination_pixels, compose_raster,
+    parse_dib_header, put_i32, put_u16, put_u32, read_i32, read_u16, read_u32, validate_source_rect,
+    write_bgra_bottom_up, write_bitmap_info_header_40,
 };
 use crate::{CodecError, ContainerFormat, Frame, MediaInfo};
 
@@ -86,6 +86,9 @@ pub const MAX_EMF_INPUT_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_EMF_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 /// Maximum decoded or encoded EMF image data in bytes.
 pub const MAX_EMF_WORKING_BYTES: u64 = 256 * 1024 * 1024;
+/// Maximum cumulative clipped destination pixels composited across all raster
+/// records of one decoded EMF stream (four full 64 Mi-pixel canvases).
+pub const MAX_EMF_COMPOSITE_PIXELS: u64 = 4 * MAX_EMF_PIXELS;
 
 const CODEC: &str = "EMF";
 const EMF_MIN_HEADER_BYTES: usize = 88;
@@ -506,14 +509,7 @@ fn parse_emf_dib<'a>(
     Ok((info, bits))
 }
 
-fn decode_bitblt(
-    record: &[u8],
-    canvas: &mut [u8],
-    canvas_w: u32,
-    canvas_h: u32,
-    origin_x: i64,
-    origin_y: i64,
-) -> Result<(), CodecError> {
+fn plan_bitblt(record: &[u8]) -> Result<RasterOp<'_>, CodecError> {
     const NAME: &str = "EMR_BITBLT";
     if record.len() < EMF_BITBLT_FIXED_BYTES {
         return Err(decode_error(format!(
@@ -555,8 +551,8 @@ fn decode_bitblt(
     let dest_h = u32::try_from(cy_dest)
         .map_err(|_| decode_error("destination height overflows"))?;
     let (src_x, src_y) = validate_source_rect(&info, x_src, y_src, dest_w, dest_h, CODEC)?;
-    let params = ComposeParams {
-        info: &info,
+    Ok(RasterOp {
+        info,
         bits,
         src_x,
         src_y,
@@ -566,23 +562,13 @@ fn decode_bitblt(
         dest_y: i64::from(y_dest),
         dest_w,
         dest_h,
-        origin_x,
-        origin_y,
         mirror_x: false,
         mirror_y: false,
         blend: None,
-    };
-    compose_raster(canvas, canvas_w, canvas_h, &params, CODEC)
+    })
 }
 
-fn decode_stretchblt(
-    record: &[u8],
-    canvas: &mut [u8],
-    canvas_w: u32,
-    canvas_h: u32,
-    origin_x: i64,
-    origin_y: i64,
-) -> Result<(), CodecError> {
+fn plan_stretchblt(record: &[u8]) -> Result<RasterOp<'_>, CodecError> {
     const NAME: &str = "EMR_STRETCHBLT";
     if record.len() < EMF_STRETCHBLT_FIXED_BYTES {
         return Err(decode_error(format!(
@@ -635,8 +621,8 @@ fn decode_stretchblt(
     let src_h = u32::try_from(cy_src)
         .map_err(|_| decode_error("source height overflows"))?;
     let (src_x, src_y) = validate_source_rect(&info, x_src, y_src, src_w, src_h, CODEC)?;
-    let params = ComposeParams {
-        info: &info,
+    Ok(RasterOp {
+        info,
         bits,
         src_x,
         src_y,
@@ -646,23 +632,13 @@ fn decode_stretchblt(
         dest_y: i64::from(y_dest),
         dest_w,
         dest_h,
-        origin_x,
-        origin_y,
         mirror_x: false,
         mirror_y: false,
         blend: None,
-    };
-    compose_raster(canvas, canvas_w, canvas_h, &params, CODEC)
+    })
 }
 
-fn decode_setdibitstodevice(
-    record: &[u8],
-    canvas: &mut [u8],
-    canvas_w: u32,
-    canvas_h: u32,
-    origin_x: i64,
-    origin_y: i64,
-) -> Result<(), CodecError> {
+fn plan_setdibitstodevice(record: &[u8]) -> Result<RasterOp<'_>, CodecError> {
     const NAME: &str = "EMR_SETDIBITSTODEVICE";
     if record.len() < EMF_SETDIBITSTODEVICE_FIXED_BYTES {
         return Err(decode_error(format!(
@@ -734,8 +710,8 @@ fn decode_setdibitstodevice(
         scans,
         CODEC,
     )?;
-    let params = ComposeParams {
-        info: &info,
+    Ok(RasterOp {
+        info,
         bits,
         src_x,
         src_y,
@@ -745,23 +721,13 @@ fn decode_setdibitstodevice(
         dest_y: i64::from(y_dest),
         dest_w: width,
         dest_h: scans,
-        origin_x,
-        origin_y,
         mirror_x: false,
         mirror_y: false,
         blend: None,
-    };
-    compose_raster(canvas, canvas_w, canvas_h, &params, CODEC)
+    })
 }
 
-fn decode_stretchdibits(
-    record: &[u8],
-    canvas: &mut [u8],
-    canvas_w: u32,
-    canvas_h: u32,
-    origin_x: i64,
-    origin_y: i64,
-) -> Result<(), CodecError> {
+fn plan_stretchdibits(record: &[u8]) -> Result<RasterOp<'_>, CodecError> {
     const NAME: &str = "EMR_STRETCHDIBITS";
     if record.len() < EMF_STRETCHDIBITS_FIXED_BYTES {
         return Err(decode_error(format!(
@@ -806,8 +772,8 @@ fn decode_stretchdibits(
         NAME,
     )?;
     let (src_x, src_y) = validate_source_rect(&info, x_src, y_src, src_w, src_h, CODEC)?;
-    let params = ComposeParams {
-        info: &info,
+    Ok(RasterOp {
+        info,
         bits,
         src_x,
         src_y,
@@ -817,23 +783,13 @@ fn decode_stretchdibits(
         dest_y: i64::from(y_dest),
         dest_w,
         dest_h,
-        origin_x,
-        origin_y,
         mirror_x,
         mirror_y,
         blend: None,
-    };
-    compose_raster(canvas, canvas_w, canvas_h, &params, CODEC)
+    })
 }
 
-fn decode_alphablend(
-    record: &[u8],
-    canvas: &mut [u8],
-    canvas_w: u32,
-    canvas_h: u32,
-    origin_x: i64,
-    origin_y: i64,
-) -> Result<(), CodecError> {
+fn plan_alphablend(record: &[u8]) -> Result<RasterOp<'_>, CodecError> {
     const NAME: &str = "EMR_ALPHABLEND";
     if record.len() < EMF_ALPHABLEND_FIXED_BYTES {
         return Err(decode_error(format!(
@@ -917,8 +873,8 @@ fn decode_alphablend(
         constant: constant_alpha,
         use_source_alpha,
     };
-    let params = ComposeParams {
-        info: &info,
+    Ok(RasterOp {
+        info,
         bits,
         src_x,
         src_y,
@@ -928,13 +884,10 @@ fn decode_alphablend(
         dest_y: i64::from(y_dest),
         dest_w,
         dest_h,
-        origin_x,
-        origin_y,
         mirror_x: false,
         mirror_y: false,
         blend: Some(blend),
-    };
-    compose_raster(canvas, canvas_w, canvas_h, &params, CODEC)
+    })
 }
 
 fn is_emf_raster_record(record_type: u32) -> bool {
@@ -1068,35 +1021,14 @@ fn emf_record_name(record_type: u32) -> &'static str {
     }
 }
 
-/// Decode an EMF stream to an opaque RGBA8 frame.
-///
-/// The supported header and raster-record subset, compositing rules, typed
-/// unsupported errors, strict bounds checks, and deterministic alpha-blend
-/// formula are documented in the module documentation. Valid EMF streams with
-/// no supported raster records, unsupported records, non-identity transforms,
-/// non-`SRCCOPY` raster operations, non-DIB color usage, other blend modes,
-/// and compressed or unsupported DIB layouts return `CodecError::Unsupported`.
-/// Malformed, truncated, mismatched, or overflowing structures return
-/// `CodecError::Decode`.
-pub fn decode_emf(bytes: &[u8]) -> Result<Frame, CodecError> {
-    let header = parse_emf_header(bytes)?;
-    let (width, height, output_bytes_u64) =
-        validate_canvas_dimensions(header.width, header.height)?;
-    let output_bytes = usize::try_from(output_bytes_u64)
-        .map_err(|_| unsupported("canvas RGBA size overflows usize"))?;
-    if output_bytes > MAX_EMF_OUTPUT_BYTES {
-        return Err(unsupported(format!(
-            "canvas RGBA output exceeds the {MAX_EMF_OUTPUT_BYTES}-byte limit"
-        )));
-    }
-    let mut canvas = Vec::new();
-    canvas.try_reserve_exact(output_bytes).map_err(|_| {
-        unsupported(format!(
-            "unable to allocate {output_bytes} byte(s) for EMF RGBA output"
-        ))
-    })?;
-    canvas.resize(output_bytes, 255);
-
+fn process_emf_records(
+    bytes: &[u8],
+    header: &EmfHeader,
+    width: u32,
+    height: u32,
+    mut canvas: Option<&mut [u8]>,
+    budget: &mut RasterWorkBudget,
+) -> Result<(), CodecError> {
     let mut offset = header.record_size;
     let mut record_count: u32 = 1;
     let mut raster_records: usize = 0;
@@ -1138,50 +1070,40 @@ pub fn decode_emf(bytes: &[u8]) -> Result<Frame, CodecError> {
             break;
         }
         if is_emf_raster_record(record_type) {
-            match record_type {
-                EMR_BITBLT => decode_bitblt(
-                    record,
-                    &mut canvas,
-                    width,
-                    height,
-                    header.origin_x,
-                    header.origin_y,
-                )?,
-                EMR_STRETCHBLT => decode_stretchblt(
-                    record,
-                    &mut canvas,
-                    width,
-                    height,
-                    header.origin_x,
-                    header.origin_y,
-                )?,
-                EMR_SETDIBITSTODEVICE => decode_setdibitstodevice(
-                    record,
-                    &mut canvas,
-                    width,
-                    height,
-                    header.origin_x,
-                    header.origin_y,
-                )?,
-                EMR_STRETCHDIBITS => decode_stretchdibits(
-                    record,
-                    &mut canvas,
-                    width,
-                    height,
-                    header.origin_x,
-                    header.origin_y,
-                )?,
-                EMR_ALPHABLEND => decode_alphablend(
-                    record,
-                    &mut canvas,
-                    width,
-                    height,
-                    header.origin_x,
-                    header.origin_y,
-                )?,
+            let op = match record_type {
+                EMR_BITBLT => plan_bitblt(record)?,
+                EMR_STRETCHBLT => plan_stretchblt(record)?,
+                EMR_SETDIBITSTODEVICE => plan_setdibitstodevice(record)?,
+                EMR_STRETCHDIBITS => plan_stretchdibits(record)?,
+                EMR_ALPHABLEND => plan_alphablend(record)?,
                 _ => {
                     return Err(decode_error("unreachable EMF raster record type"));
                 }
+            };
+            if let Some(canvas) = canvas.as_deref_mut() {
+                compose_raster(
+                    canvas,
+                    width,
+                    height,
+                    &op,
+                    header.origin_x,
+                    header.origin_y,
+                    budget,
+                    CODEC,
+                )?;
+            } else {
+                let pixels = clipped_destination_pixels(
+                    op.dest_x,
+                    op.dest_y,
+                    op.dest_w,
+                    op.dest_h,
+                    header.origin_x,
+                    header.origin_y,
+                    width,
+                    height,
+                    CODEC,
+                )?;
+                budget.charge(pixels, CODEC)?;
             }
             raster_records = raster_records
                 .checked_add(1)
@@ -1209,6 +1131,49 @@ pub fn decode_emf(bytes: &[u8]) -> Result<Frame, CodecError> {
     if raster_records == 0 {
         return Err(unsupported("EMF contains no raster records"));
     }
+    Ok(())
+}
+
+/// Decode an EMF stream to an opaque RGBA8 frame.
+///
+/// The supported header and raster-record subset, compositing rules, typed
+/// unsupported errors, strict bounds checks, and deterministic alpha-blend
+/// formula are documented in the module documentation. Valid EMF streams with
+/// no supported raster records, unsupported records, non-identity transforms,
+/// non-`SRCCOPY` raster operations, non-DIB color usage, other blend modes,
+/// and compressed or unsupported DIB layouts return `CodecError::Unsupported`.
+/// Exceeding the cumulative `MAX_EMF_COMPOSITE_PIXELS` work budget returns
+/// `CodecError::Unsupported`. Malformed, truncated, mismatched, or overflowing
+/// structures return `CodecError::Decode`.
+pub fn decode_emf(bytes: &[u8]) -> Result<Frame, CodecError> {
+    let header = parse_emf_header(bytes)?;
+    let (width, height, output_bytes_u64) =
+        validate_canvas_dimensions(header.width, header.height)?;
+    let output_bytes = usize::try_from(output_bytes_u64)
+        .map_err(|_| unsupported("canvas RGBA size overflows usize"))?;
+    if output_bytes > MAX_EMF_OUTPUT_BYTES {
+        return Err(unsupported(format!(
+            "canvas RGBA output exceeds the {MAX_EMF_OUTPUT_BYTES}-byte limit"
+        )));
+    }
+    let mut preflight_budget = RasterWorkBudget::new(MAX_EMF_COMPOSITE_PIXELS);
+    process_emf_records(bytes, &header, width, height, None, &mut preflight_budget)?;
+    let mut canvas = Vec::new();
+    canvas.try_reserve_exact(output_bytes).map_err(|_| {
+        unsupported(format!(
+            "unable to allocate {output_bytes} byte(s) for EMF RGBA output"
+        ))
+    })?;
+    canvas.resize(output_bytes, 255);
+    let mut decode_budget = RasterWorkBudget::new(MAX_EMF_COMPOSITE_PIXELS);
+    process_emf_records(
+        bytes,
+        &header,
+        width,
+        height,
+        Some(&mut canvas),
+        &mut decode_budget,
+    )?;
     Frame::new(width, height, canvas).map_err(|error| decode_error(error.to_string()))
 }
 

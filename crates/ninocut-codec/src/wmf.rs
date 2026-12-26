@@ -73,8 +73,9 @@
 //! `CodecError::InvalidFrame`.
 
 use crate::dib::{
-    ComposeParams, DibInfo, compose_raster, parse_dib_header, put_u16, put_u32, read_i16,
-    read_u16, read_u32, validate_source_rect, write_bgra_bottom_up, write_bitmap_info_header_40,
+    DibInfo, RasterOp, RasterWorkBudget, clipped_destination_pixels, compose_raster,
+    parse_dib_header, put_u16, put_u32, read_i16, read_u16, read_u32, validate_source_rect,
+    write_bgra_bottom_up, write_bitmap_info_header_40,
 };
 use crate::{CodecError, ContainerFormat, Frame, MediaInfo};
 
@@ -88,6 +89,9 @@ pub const MAX_WMF_INPUT_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_WMF_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 /// Maximum decoded or encoded WMF image data in bytes.
 pub const MAX_WMF_WORKING_BYTES: u64 = 256 * 1024 * 1024;
+/// Maximum cumulative clipped destination pixels composited across all raster
+/// records of one decoded WMF stream (four full 64 Mi-pixel canvases).
+pub const MAX_WMF_COMPOSITE_PIXELS: u64 = 4 * MAX_WMF_PIXELS;
 
 const CODEC: &str = "WMF";
 const PLACEABLE_KEY: u32 = 0x9AC6_CDD7;
@@ -744,12 +748,7 @@ fn canvas_dimensions(header: &WmfHeader, scan: &WmfScan) -> Result<(u32, u32), C
     Ok((width, height))
 }
 
-fn decode_dibbitblt(
-    record: &[u8],
-    canvas: &mut [u8],
-    canvas_w: u32,
-    canvas_h: u32,
-) -> Result<(), CodecError> {
+fn plan_dibbitblt(record: &[u8]) -> Result<RasterOp<'_>, CodecError> {
     const NAME: &str = "META_DIBBITBLT";
     let rd_size = read_u32(record, 0, CODEC)?;
     let function = read_u16(record, 4, CODEC)?;
@@ -759,8 +758,8 @@ fn decode_dibbitblt(
     require_src_copy(NAME, rop)?;
     let (info, bits) = parse_packed_dib(&record[DIBBITBLT_FIXED_BYTES..], NAME)?;
     let (src_x, src_y) = validate_source_rect(&info, x_src, y_src, width, height, CODEC)?;
-    let params = ComposeParams {
-        info: &info,
+    Ok(RasterOp {
+        info,
         bits,
         src_x,
         src_y,
@@ -770,21 +769,13 @@ fn decode_dibbitblt(
         dest_y: y_dest,
         dest_w: width,
         dest_h: height,
-        origin_x: 0,
-        origin_y: 0,
         mirror_x: false,
         mirror_y: false,
         blend: None,
-    };
-    compose_raster(canvas, canvas_w, canvas_h, &params, CODEC)
+    })
 }
 
-fn decode_dibstretchblt(
-    record: &[u8],
-    canvas: &mut [u8],
-    canvas_w: u32,
-    canvas_h: u32,
-) -> Result<(), CodecError> {
+fn plan_dibstretchblt(record: &[u8]) -> Result<RasterOp<'_>, CodecError> {
     const NAME: &str = "META_DIBSTRETCHBLT";
     let rd_size = read_u32(record, 0, CODEC)?;
     let function = read_u16(record, 4, CODEC)?;
@@ -794,8 +785,8 @@ fn decode_dibstretchblt(
     require_src_copy(NAME, rop)?;
     let (info, bits) = parse_packed_dib(&record[DIBSTRETCHBLT_FIXED_BYTES..], NAME)?;
     let (src_x, src_y) = validate_source_rect(&info, x_src, y_src, src_w, src_h, CODEC)?;
-    let params = ComposeParams {
-        info: &info,
+    Ok(RasterOp {
+        info,
         bits,
         src_x,
         src_y,
@@ -805,21 +796,13 @@ fn decode_dibstretchblt(
         dest_y: y_dest,
         dest_w,
         dest_h,
-        origin_x: 0,
-        origin_y: 0,
         mirror_x: false,
         mirror_y: false,
         blend: None,
-    };
-    compose_raster(canvas, canvas_w, canvas_h, &params, CODEC)
+    })
 }
 
-fn decode_setdibtodev(
-    record: &[u8],
-    canvas: &mut [u8],
-    canvas_w: u32,
-    canvas_h: u32,
-) -> Result<(), CodecError> {
+fn plan_setdibtodev(record: &[u8]) -> Result<RasterOp<'_>, CodecError> {
     const NAME: &str = "META_SETDIBTODEV";
     let (x_dest, y_dest, width, scan_count) = setdibtodev_geometry(record)?;
     let _color_usage = read_u16(record, 6, CODEC)?;
@@ -851,8 +834,8 @@ fn decode_setdibtodev(
         scan_count,
         CODEC,
     )?;
-    let params = ComposeParams {
-        info: &info,
+    Ok(RasterOp {
+        info,
         bits,
         src_x,
         src_y,
@@ -862,21 +845,13 @@ fn decode_setdibtodev(
         dest_y: y_dest,
         dest_w: width,
         dest_h: scan_count,
-        origin_x: 0,
-        origin_y: 0,
         mirror_x: false,
         mirror_y: false,
         blend: None,
-    };
-    compose_raster(canvas, canvas_w, canvas_h, &params, CODEC)
+    })
 }
 
-fn decode_stretchdib(
-    record: &[u8],
-    canvas: &mut [u8],
-    canvas_w: u32,
-    canvas_h: u32,
-) -> Result<(), CodecError> {
+fn plan_stretchdib(record: &[u8]) -> Result<RasterOp<'_>, CodecError> {
     const NAME: &str = "META_STRETCHDIB";
     let rd_size = read_u32(record, 0, CODEC)?;
     if rd_size < STRETCHDIB_FIXED_WORDS || record.len() < STRETCHDIB_FIXED_BYTES {
@@ -897,8 +872,8 @@ fn decode_stretchdib(
     let dest_h = u32::from(dest_height_i.unsigned_abs());
     let (info, bits) = parse_packed_dib(&record[STRETCHDIB_FIXED_BYTES..], NAME)?;
     let (src_x, src_y) = validate_source_rect(&info, x_src, y_src, src_w, src_h, CODEC)?;
-    let params = ComposeParams {
-        info: &info,
+    Ok(RasterOp {
+        info,
         bits,
         src_x,
         src_y,
@@ -908,48 +883,20 @@ fn decode_stretchdib(
         dest_y: y_dest,
         dest_w,
         dest_h,
-        origin_x: 0,
-        origin_y: 0,
         mirror_x,
         mirror_y,
         blend: None,
-    };
-    compose_raster(canvas, canvas_w, canvas_h, &params, CODEC)
+    })
 }
 
-/// Decode a WMF stream to an opaque RGBA8 frame.
-///
-/// The supported header, placeable-header, record, packed-DIB, and
-/// compositing rules, typed unsupported errors, strict bounds checks, and
-/// canvas derivation are documented in the module documentation. Valid WMF
-/// streams with no supported raster records, unsupported records, without-
-/// bitmap blits, non-`SRCCOPY` raster operations, non-DIB color usage, version
-/// `0x0100`, and compressed or unsupported DIB layouts return
-/// `CodecError::Unsupported`. Malformed, truncated, mismatched, or overflowing
-/// structures return `CodecError::Decode`.
-pub fn decode_wmf(bytes: &[u8]) -> Result<Frame, CodecError> {
-    let header = parse_wmf_header(bytes)?;
-    let scan = scan_wmf_records(bytes, &header)?;
-    if scan.raster_records == 0 {
-        return Err(unsupported("WMF contains no raster records"));
-    }
-    let (width, height) = canvas_dimensions(&header, &scan)?;
-    let (_, _, output_bytes_u64) = validate_canvas_dimensions(width, height)?;
-    let output_bytes = usize::try_from(output_bytes_u64)
-        .map_err(|_| unsupported("canvas RGBA size overflows usize"))?;
-    if output_bytes > MAX_WMF_OUTPUT_BYTES {
-        return Err(unsupported(format!(
-            "canvas RGBA output exceeds the {MAX_WMF_OUTPUT_BYTES}-byte limit"
-        )));
-    }
-    let mut canvas = Vec::new();
-    canvas.try_reserve_exact(output_bytes).map_err(|_| {
-        unsupported(format!(
-            "unable to allocate {output_bytes} byte(s) for WMF RGBA output"
-        ))
-    })?;
-    canvas.resize(output_bytes, 255);
-
+fn process_wmf_records(
+    bytes: &[u8],
+    header: &WmfHeader,
+    width: u32,
+    height: u32,
+    mut canvas: Option<&mut [u8]>,
+    budget: &mut RasterWorkBudget,
+) -> Result<(), CodecError> {
     let mut offset = header.records_start;
     while offset < bytes.len() {
         let rd_size = read_u32(bytes, offset, CODEC)?;
@@ -969,23 +916,81 @@ pub fn decode_wmf(bytes: &[u8]) -> Result<Frame, CodecError> {
         }
         let record = &bytes[offset..end];
         let low = (function & 0x00FF) as u8;
-        match low {
-            FN_META_DIBBITBLT => {
-                decode_dibbitblt(record, &mut canvas, width, height)?;
+        let op = match low {
+            FN_META_DIBBITBLT => Some(plan_dibbitblt(record)?),
+            FN_META_DIBSTRETCHBLT => Some(plan_dibstretchblt(record)?),
+            FN_META_SETDIBTODEV => Some(plan_setdibtodev(record)?),
+            FN_META_STRETCHDIB => Some(plan_stretchdib(record)?),
+            _ => None,
+        };
+        if let Some(op) = op {
+            if let Some(canvas) = canvas.as_deref_mut() {
+                compose_raster(canvas, width, height, &op, 0, 0, budget, CODEC)?;
+            } else {
+                let pixels = clipped_destination_pixels(
+                    op.dest_x,
+                    op.dest_y,
+                    op.dest_w,
+                    op.dest_h,
+                    0,
+                    0,
+                    width,
+                    height,
+                    CODEC,
+                )?;
+                budget.charge(pixels, CODEC)?;
             }
-            FN_META_DIBSTRETCHBLT => {
-                decode_dibstretchblt(record, &mut canvas, width, height)?;
-            }
-            FN_META_SETDIBTODEV => {
-                decode_setdibtodev(record, &mut canvas, width, height)?;
-            }
-            FN_META_STRETCHDIB => {
-                decode_stretchdib(record, &mut canvas, width, height)?;
-            }
-            _ => {}
         }
         offset = end;
     }
+    Ok(())
+}
+
+/// Decode a WMF stream to an opaque RGBA8 frame.
+///
+/// The supported header, placeable-header, record, packed-DIB, and
+/// compositing rules, typed unsupported errors, strict bounds checks, and
+/// canvas derivation are documented in the module documentation. Valid WMF
+/// streams with no supported raster records, unsupported records, without-
+/// bitmap blits, non-`SRCCOPY` raster operations, non-DIB color usage, version
+/// `0x0100`, and compressed or unsupported DIB layouts return
+/// `CodecError::Unsupported`. Exceeding the cumulative
+/// `MAX_WMF_COMPOSITE_PIXELS` work budget returns `CodecError::Unsupported`.
+/// Malformed, truncated, mismatched, or overflowing structures return
+/// `CodecError::Decode`.
+pub fn decode_wmf(bytes: &[u8]) -> Result<Frame, CodecError> {
+    let header = parse_wmf_header(bytes)?;
+    let scan = scan_wmf_records(bytes, &header)?;
+    if scan.raster_records == 0 {
+        return Err(unsupported("WMF contains no raster records"));
+    }
+    let (width, height) = canvas_dimensions(&header, &scan)?;
+    let (_, _, output_bytes_u64) = validate_canvas_dimensions(width, height)?;
+    let output_bytes = usize::try_from(output_bytes_u64)
+        .map_err(|_| unsupported("canvas RGBA size overflows usize"))?;
+    if output_bytes > MAX_WMF_OUTPUT_BYTES {
+        return Err(unsupported(format!(
+            "canvas RGBA output exceeds the {MAX_WMF_OUTPUT_BYTES}-byte limit"
+        )));
+    }
+    let mut preflight_budget = RasterWorkBudget::new(MAX_WMF_COMPOSITE_PIXELS);
+    process_wmf_records(bytes, &header, width, height, None, &mut preflight_budget)?;
+    let mut canvas = Vec::new();
+    canvas.try_reserve_exact(output_bytes).map_err(|_| {
+        unsupported(format!(
+            "unable to allocate {output_bytes} byte(s) for WMF RGBA output"
+        ))
+    })?;
+    canvas.resize(output_bytes, 255);
+    let mut decode_budget = RasterWorkBudget::new(MAX_WMF_COMPOSITE_PIXELS);
+    process_wmf_records(
+        bytes,
+        &header,
+        width,
+        height,
+        Some(&mut canvas),
+        &mut decode_budget,
+    )?;
     Frame::new(width, height, canvas).map_err(|error| decode_error(error.to_string()))
 }
 

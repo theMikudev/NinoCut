@@ -38,8 +38,14 @@
 //!   gaps, explicit line and \`span\` placement, row-flow auto placement.
 //! * Typography: font family/size/weight/style, line height, inherited
 //!   `letter-spacing`/`word-spacing`, text alignment and transform; shapes come from the
-//!   measurer, no font files are loaded here. `letter-spacing` accepts signed
-//!   `px`/`em`/`rem` and `calc()` (viewport units resolve at computed time;
+//!   measurer, no font files are loaded here. Font sizes must be finite,
+//!   positive, and at most `MAX_FONT_SIZE` (4096px, matching `ninocut-text`'s
+//!   native `MAX_FONT_SIZE`; the configured root font size is validated
+//!   against the same range). Authored `font-size` and `font` shorthand sizes
+//!   outside that range, including non-finite `calc()` results and
+//!   non-finite unit resolution, report `invalid_value` and fall back to the
+//!   previous declaration or inherited/initial size. `letter-spacing` accepts
+//!   signed `px`/`em`/`rem` and `calc()` (viewport units resolve at computed time;
 //!   percentages, including inside `calc()`, are invalid) and inherits as
 //!   computed pixels; `normal` and unset compute to `0px`. Malformed,
 //!   percentage, unitless non-zero, and multiple-token values report
@@ -135,11 +141,14 @@
 //!   stops use that base advance. Trailing preserved spaces include their
 //!   spacing in line width. Extremely negative spacing can collapse or invert
 //!   advances, and space measurement for word spacing/tab stops uses a
-//!   deterministic half-font-size fallback when the measured space advance is
-//!   non-positive. \`text-indent\` remains unsupported.
+//!   deterministic finite half-font-size fallback when the measured space
+//!   advance is non-positive or non-finite. Each tab expands to at most eight
+//!   base space advances; non-finite space/tab width overflow uses a finite
+//!   deterministic stop instead of unbounded expansion. `text-indent` remains
+//!   unsupported.
 //! * Each text node is a single box whose fragments span lines; inline element
 //!   boxes are represented by one union box plus per-line fragments.
-//! * Grid \`auto-flow: column\` falls back to row flow with a diagnostic.
+//! * Grid `auto-flow: column` falls back to row flow with a diagnostic.
 //! * No rendering, font loading, shaping, or bidi are part of this crate.
 //!   Line breaking is simplified to whitespace/explicit breaks plus
 //!   `overflow-wrap`/`word-break` character-boundary breaking (no full
@@ -198,7 +207,10 @@ impl CompileOptions {
                 height: self.viewport.height,
             });
         }
-        if !self.root_font_size.is_finite() || self.root_font_size <= 0.0 {
+        if !self.root_font_size.is_finite()
+            || self.root_font_size <= 0.0
+            || self.root_font_size > css::values::MAX_FONT_SIZE
+        {
             return Err(CompileError::InvalidRootFontSize {
                 size: self.root_font_size,
             });
@@ -447,6 +459,7 @@ pub use css::selector::{
 };
 pub use css::values::{
     is_supported_property, parse_declared_value, PropertyId, PropertyValue, ValueContext,
+    MAX_FONT_SIZE,
 };
 pub use css::{Declaration, Keyframe, KeyframeDeclaration, Keyframes, Rule, Stylesheet};
 pub use diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity, SourceLocation};

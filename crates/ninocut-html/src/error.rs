@@ -16,7 +16,8 @@ pub enum CompileError {
         /// Requested viewport height in pixels.
         height: f32,
     },
-    /// The root font size is not a positive, finite pixel value.
+    /// The root font size is not a positive, finite pixel value within the
+    /// supported maximum.
     InvalidRootFontSize {
         /// Requested root font size in pixels.
         size: f32,
@@ -62,7 +63,8 @@ impl fmt::Display for CompileError {
             ),
             Self::InvalidRootFontSize { size } => write!(
                 formatter,
-                "root font size must be finite and larger than zero, got {size}"
+                "root font size must be finite, larger than zero, and at most {}px, got {size}",
+                crate::css::values::MAX_FONT_SIZE
             ),
             Self::InvalidOption { name, message } => {
                 write!(formatter, "invalid option {name}: {message}")

@@ -23,6 +23,13 @@ use super::syntax::{
     integer, is_ident, number, split_commas, split_whitespace, trim, Component,
 };
 
+/// Maximum computed CSS font size in pixels accepted by the compiler.
+///
+/// This matches the native text shaper limit in `ninocut-text`
+/// (`MAX_FONT_SIZE`) so computed HTML font sizes stay within the range the
+/// renderer can rasterize safely for untrusted documents.
+pub const MAX_FONT_SIZE: f32 = 4_096.0;
+
 /// A supported longhand property.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -3120,6 +3127,28 @@ fn parse_font_family(components: &[Component], property: &str) -> Result<Propert
     Ok(PropertyValue::FontFamily(families))
 }
 
+fn validate_font_size(size: f32, property: &str, from_calc: bool) -> Result<f32, ValueError> {
+    let invalid = |detail: String| {
+        if from_calc {
+            calc_invalid_value(property, detail)
+        } else {
+            ValueError::invalid(property, detail)
+        }
+    };
+    if !size.is_finite() {
+        return Err(invalid("font-size must be finite".to_owned()));
+    }
+    if size <= 0.0 {
+        return Err(invalid("font-size must be positive".to_owned()));
+    }
+    if size > MAX_FONT_SIZE {
+        return Err(invalid(format!(
+            "font-size must not exceed {MAX_FONT_SIZE}px"
+        )));
+    }
+    Ok(size)
+}
+
 fn parse_font_size(components: &[Component], context: ResolveContext, property: &str) -> Result<PropertyValue, ValueError> {
     let component = single(components)
         .ok_or_else(|| ValueError::invalid(property, "expected a font size"))?;
@@ -3135,6 +3164,7 @@ fn parse_font_size(components: &[Component], context: ResolveContext, property: 
                 ))
             }
         };
+        let size = validate_font_size(size, property, false)?;
         return Ok(PropertyValue::FontSize(size));
     }
     if let Some(value) = calc_value(
@@ -3146,9 +3176,7 @@ fn parse_font_size(components: &[Component], context: ResolveContext, property: 
         property,
     )? {
         let size = value.into_px(context.parent_font_size, property)?;
-        if size <= 0.0 {
-            return Err(calc_invalid_value(property, "font size must be positive"));
-        }
+        let size = validate_font_size(size, property, true)?;
         return Ok(PropertyValue::FontSize(size));
     }
     let token = length_token(component)
@@ -3159,9 +3187,7 @@ fn parse_font_size(components: &[Component], context: ResolveContext, property: 
         LengthToken::Rem(value) => value * context.root_font_size,
         LengthToken::Percent(fraction) => fraction * context.parent_font_size,
     };
-    if size <= 0.0 {
-        return Err(ValueError::invalid(property, "font size must be positive"));
-    }
+    let size = validate_font_size(size, property, false)?;
     Ok(PropertyValue::FontSize(size))
 }
 
@@ -4284,24 +4310,19 @@ fn parse_font_shorthand(
             property,
         )? {
             let size = value.into_px(context.parent_font_size, property)?;
-            if size <= 0.0 {
-                return Err(calc_invalid_value(property, "font size must be positive"));
-            }
-            size
+            validate_font_size(size, property, true)?
         } else {
             let token = length_token(size_component).ok_or_else(|| {
                 ValueError::invalid(property, "font shorthand needs a font size")
             })?;
-            match token {
+            let size = match token {
                 LengthToken::Px(value) => value,
                 LengthToken::Em(value) => value * context.parent_font_size,
                 LengthToken::Rem(value) => value * context.root_font_size,
                 LengthToken::Percent(fraction) => fraction * context.parent_font_size,
-            }
+            };
+            validate_font_size(size, property, false)?
         };
-        if resolved <= 0.0 {
-            return Err(ValueError::invalid(property, "font size must be positive"));
-        }
         font_size = Some(resolved);
         if after_slash {
             let component = single(&line_part)
