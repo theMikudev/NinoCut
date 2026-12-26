@@ -1534,7 +1534,7 @@ mod tests {
         assert_eq!(clamp.resolve(500.0), Some(100.0));
         let nested = dimension("min(max(10px, 20%), 50%)").expect("nested");
         assert_eq!(nested.resolve(100.0), Some(20.0));
-        assert_eq!(nested.resolve(1000.0), Some(500.0));
+        assert_eq!(nested.resolve(1000.0), Some(200.0));
         let added = dimension("calc(min(50%, 200px) + 10px)").expect("added");
         assert_eq!(added.resolve(100.0), Some(60.0));
         assert_eq!(added.resolve(500.0), Some(210.0));
