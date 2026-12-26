@@ -1541,7 +1541,7 @@ mod tests {
         let scaled = dimension("calc(2 * min(50%, 200px))").expect("scaled");
         assert_eq!(scaled.resolve(100.0), Some(100.0));
         assert_eq!(scaled.resolve(500.0), Some(400.0));
-        let negated = dimension("calc(-min(50%, 200px))").expect("negated");
+        let negated = dimension("calc(-(min(50%, 200px)))").expect("negated");
         assert_eq!(negated.resolve(100.0), Some(-50.0));
     }
 
