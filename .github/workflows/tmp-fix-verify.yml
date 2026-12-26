@@ -1,0 +1,81 @@
+name: Temp targeted verification
+
+on:
+  push:
+    branches: [fix/emf-tab-security]
+  workflow_dispatch:
+
+concurrency:
+  group: tmp-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  linux:
+    name: Linux targeted checks and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      NINOCUT_REQUIRE_GPU: "1"
+      RUST_TEST_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Install software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+          ls -l /usr/share/vulkan/icd.d
+          vulkaninfo --summary
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+      - name: Test ninocut-codec
+        run: cargo test -p ninocut-codec --locked
+      - name: Test ninocut-html
+        run: cargo test -p ninocut-html --locked
+      - name: Test ninocut-engine HTML
+        run: |
+          cargo test -p ninocut-engine --lib --locked html
+          cargo test -p ninocut-engine --locked --test html_export --test html_frame_export --test m40_html_calc --test m40_html_letter_spacing --test m40_html_word_spacing --test m40_html_text_flow --test m40_html_white_space
+      - name: Test ninocut-cli targeted
+        run: cargo test -p ninocut-cli --locked --test m35_wmf_emf --test project_context --test html_frame_export
+
+  windows:
+    name: Windows targeted checks and tests
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Show toolchain
+        run: |
+          rustc --version
+          cargo --version
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+      - name: Test ninocut-codec
+        run: cargo test -p ninocut-codec --locked
+      - name: Test ninocut-html
+        run: cargo test -p ninocut-html --locked
+      - name: Test ninocut-engine HTML
+        run: |
+          cargo test -p ninocut-engine --lib --locked html
+          cargo test -p ninocut-engine --locked --test html_export --test html_frame_export --test m40_html_calc --test m40_html_letter_spacing --test m40_html_word_spacing --test m40_html_text_flow --test m40_html_white_space
+      - name: Test ninocut-cli targeted
+        run: cargo test -p ninocut-cli --locked --test m35_wmf_emf --test project_context --test html_frame_export
