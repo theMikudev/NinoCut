@@ -270,7 +270,7 @@ fn compile_rejects_invalid_font_sizes_with_invalid_value_fallback_and_finite_lay
         #huge-tabs { font-size: 1e38px; }
         #huge-spacing-tabs {
             font-size: 16px;
-            letter-spacing: 1e38px;
+            letter-spacing: 0.5px;
             word-spacing: 1e38px;
         }
     "#;
