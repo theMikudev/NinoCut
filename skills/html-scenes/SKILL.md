@@ -506,12 +506,19 @@ paints without it and emits deterministic `unsupported_stroke_on_text` on CPU
 and GPU (fails `--strict-warnings`); build outlined lettering from path
 contours with `stroke.width`/`stroke.color` if needed.
 
-**CSS `calc()` v1:** case-insensitive `calc()` with nested `calc()`/parentheses,
-unary `+`/`-`, binary `+`/`-`/`*`/`/` (standard precedence; binary `+`/`-` need
-whitespace around them), decimal/exponent numbers, and operands `px`, `%`, `em`, `rem`,
-`vw`, `vh` (plus unitless numbers where valid). `vw`/`vh` use the HTML
+**CSS `calc()` v1 and math functions:** case-insensitive `calc()`, `min()`,
+`max()`, and `clamp()` with nested math functions/parentheses, unary `+`/`-`,
+binary `+`/`-`/`*`/`/` (standard precedence; binary `+`/`-` need whitespace around
+them), decimal/exponent numbers, and operands `px`, `%`, `em`, `rem`, `vw`, `vh`
+(plus unitless numbers where valid). `min()`/`max()` take one or more
+comma-separated arguments and `clamp()` takes exactly three (minimum, value,
+maximum); arguments must be all lengths or all numbers (mixing types is rejected). `vw`/`vh` use the HTML
 node viewport, `em`/`rem` use computed font context; length+percentage results
-defer to layout (`Dimension::Calc`). Supported properties: `width`, `height`,
+defer to layout (`Dimension::Calc`). Collapsible math expressions (single
+arguments, equal-slope or dominating arguments, linear `px`+`%` forms) collapse to
+`Px`/`Percent`/`Calc`; remaining layout-dependent length expressions stay deferred as
+`Dimension::Math` and evaluate deterministically against the layout base.
+Supported properties: `width`, `height`,
 `min-width`, `max-width`, `min-height`, `max-height`, `margin`/`padding`
 longhands and shorthand, `top`/`right`/`bottom`/`left`, `font-size`,
 `line-height` (length/number), border-radius longhands/shorthand,
@@ -520,25 +527,27 @@ longhands and shorthand, `top`/`right`/`bottom`/`left`, `font-size`,
 longhands/shorthands (absolute units), `outline-width`/`outline-offset`
 (absolute lengths; negative offsets allowed, negative widths rejected),
 `letter-spacing`/`word-spacing`/`text-indent` (signed absolute lengths;
-percentages rejected, including inside `calc()`),
+percentages rejected, including inside `calc()` and math functions),
 `text-decoration-thickness`/`text-underline-offset`
 (resolved against font size at cascade; negative offsets allowed, negative
 thickness rejected), `grid-template-columns`/`grid-template-rows` tracks,
 `background-position`/`background-size`, and `font` shorthand
 size/line-height. `var()`
 substitution happens before parsing, so cascade variables/fallbacks work inside
-`calc()`. Values apply across layout/intrinsic flex/grid/inline-block sizing,
+`calc()` and math functions. Values apply across layout/intrinsic
+flex/grid/inline-block sizing,
 rendering, forced states, materialization, and HTML frame semantic export;
 definitely negative values are rejected and mixed values clamp where layout
-clamps. Unsupported functions/units, malformed expressions, division by zero,
-and non-finite/overflow results emit contextual `html_invalid_value` or
-`html_unsupported_value` diagnostics (selector/location/element) and fall back.
-Limits: no `min()`, `max()`, `clamp()`, `env()`, `attr()`, trig/advanced
-math, other units (`ch`, `ex`, `vmin`, `vmax`, `cm`, `mm`, `in`, `pt`),
-plain `vw`/`vh` outside `calc()`, `inset` shorthand, or `calc()` in
+clamps. Wrong argument counts/types, unsupported functions/units, malformed
+expressions, division by zero, and non-finite/overflow results emit contextual
+`html_invalid_value` or `html_unsupported_value` diagnostics
+(selector/location/element) and fall back.
+Limits: no `env()`, `attr()`, trig/advanced math, other units (`ch`, `ex`,
+`vmin`, `vmax`, `cm`, `mm`, `in`, `pt`), plain `vw`/`vh` outside math
+functions, `inset` shorthand, or `calc()`/math functions in
 colors/shadows/gradients/opacity/`flex-grow`/`flex-shrink`, nor properties
 outside that list; line breaking still has no full UAX #14, CJK per-character,
-or bidi rules. Nesting is bounded (64 calc/parenthesis levels, 64 leading unary
+or bidi rules. Nesting is bounded (64 calc/math-function/parenthesis levels, 64 leading unary
 signs, 72 CSS component/block levels) with typed `html_malformed_css`/
 `html_invalid_value` diagnostics and fallback for deeper input.
 Selectors and `var()` are also bounded deterministically: each rule selector

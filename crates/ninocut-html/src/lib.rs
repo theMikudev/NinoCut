@@ -91,13 +91,22 @@
 //!   inline padding/margin/borders, and atomic inline boxes are not
 //!   justifiable. Justification changes only glyph and fragment placement
 //!   (and emitted line geometry); it never changes intrinsic sizes.
-//! * CSS `calc()` v1: case-insensitive `calc()` with nested parentheses/nested
-//!   `calc()`, unary `+`/`-`, binary `+`, `-`, `*`, `/` (standard
-//!   precedence; binary `+`/`-` require whitespace around them), decimal and
-//!   exponent numbers. Operands accept `px`, `%`, `em`, `rem`, `vw`, `vh`
-//!   and unitless numbers where valid; `vw`/`vh` resolve against the compile
-//!   viewport, `em`/`rem` against the computed font context, and
+//! * CSS `calc()` v1 and math functions: case-insensitive `calc()`, `min()`,
+//!   `max()`, and `clamp()` with nested parentheses and nested
+//!   `calc()`/math functions, unary `+`/`-`, binary `+`, `-`, `*`, `/`
+//!   (standard precedence; binary `+`/`-` require whitespace around them),
+//!   decimal and exponent numbers. Operands accept `px`, `%`, `em`, `rem`,
+//!   `vw`, `vh` and unitless numbers where valid; `vw`/`vh` resolve against
+//!   the compile viewport, `em`/`rem` against the computed font context, and
 //!   length+percentage expressions defer to layout (`Dimension::Calc`).
+//!   `min()`/`max()` take one or more comma-separated arguments and
+//!   `clamp()` takes exactly three (minimum, value, maximum); all arguments
+//!   must be lengths or all numbers (mixing number and length types is
+//!   rejected). Collapsible expressions (single arguments, equal-slope or
+//!   dominating arguments, and linear `px`+`%` forms) collapse to
+//!   `Dimension::Px`/`Dimension::Percent`/`Dimension::Calc`; remaining
+//!   layout-dependent length expressions stay deferred as `Dimension::Math`
+//!   and evaluate deterministically against the layout base.
 //!   Supported properties: `width`, `height`, `min-width`, `max-width`,
 //!   `min-height`, `max-height`, `margin`/`padding` longhands and shorthands,
 //!   `top`/`right`/`bottom`/`left`, `font-size`, `line-height` (length or
@@ -106,13 +115,14 @@
 //!   `translateX()`/`translateY()` length arguments, border width longhands/
 //!   shorthands (absolute units only), `letter-spacing`, `word-spacing`, and
 //!   `text-indent` (signed absolute lengths; percentages rejected, including
-//!   inside `calc()`),
+//!   inside `calc()` and math functions),
 //!   `grid-template-columns`/`grid-template-rows` track sizes,
 //!   `background-position`, `background-size`, `background-origin`,
 //!   `background-clip`, and `font` shorthand size/line-height.
 //!   `var()` substitutes before value parsing, so cascade variables and
-//!   fallbacks work inside `calc()`. Unsupported functions/units, malformed
-//!   expressions, division by zero, and non-finite/overflowing results emit
+//!   fallbacks work inside `calc()` and math functions. Wrong argument counts
+//!   or types, unsupported functions/units, malformed expressions, division by
+//!   zero, and non-finite/overflowing results emit
 //!   `invalid_value`/`unsupported_value` diagnostics (with selector/source
 //!   location) and fall back to the previous declaration or initial value.
 //!   Selector matching and `var()` expansion are deterministically bounded and
@@ -135,12 +145,12 @@
 //!   layer), \`background-clip: text\`, \`background-origin: text\`, tables,
 //!   floats, \`position: sticky\`, pseudo-elements, and \`:not\`/\`:is\`/\`:has\`
 //!   are unsupported and diagnosed.
-//!   Outside \`calc()\`, plain \`vw\`/\`vh\` remain unsupported, as do
-//!   \`min()\`/\`max()\`/\`clamp()\`, trigonometry, \`env()\`, \`attr()\`,
-//!   other units (\`ch\`, \`ex\`, \`vmin\`, \`vmax\`, \`cm\`, \`mm\`, \`in\`,
-//!   \`pt\`), the \`inset\` shorthand, and \`calc()\` in colors, shadows,
-//!   gradients, opacity, \`flex-grow\`/\`flex-shrink\`, or other non-listed
-//!   properties. \`currentColor\` resolves against the element's final cascaded
+//!   Outside math functions (\`calc()\`, \`min()\`, \`max()\`, \`clamp()\`),
+//!   plain \`vw\`/\`vh\` remain unsupported, as do trigonometry, \`env()\`,
+//!   \`attr()\`, other units (\`ch\`, \`ex\`, \`vmin\`, \`vmax\`, \`cm\`,
+//!   \`mm\`, \`in\`, \`pt\`), the \`inset\` shorthand, and math functions in
+//!   colors, shadows, gradients, opacity, \`flex-grow\`/\`flex-shrink\`, or
+//!   other non-listed properties. \`currentColor\` resolves against the element's final cascaded
 //!   \`color\` for every supported color property.
 //! * Margin collapsing is not implemented. Percentage padding and margins
 //!   resolve against the containing block width; percentage heights only
