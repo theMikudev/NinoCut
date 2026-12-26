@@ -1023,7 +1023,7 @@ fn root_font_size_and_rem_units_follow_the_root_element() {
         .find(|id| compilation.dom.node(*id).and_then(|node| node.local_name()) == Some("html"))
         .expect("html");
     approx(compilation.style(html).expect("style").font_size, 40.0);
-    let root_width = compilation
+    let root_width = &compilation
         .style(element(&compilation, "r"))
         .expect("style")
         .width;
