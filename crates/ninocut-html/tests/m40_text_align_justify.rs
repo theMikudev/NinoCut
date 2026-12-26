@@ -480,8 +480,10 @@ fn justify_handles_inline_runs_nested_fragments_and_word_breaking() {
     approx(inner_box.content.x - inline_box.content.x, 16.0);
     approx(inner_box.content.width, 26.0);
     let outer_box = layout_box(&compilation, "outer");
-    approx(outer_box.content.x - inline_box.content.x, 16.0);
-    approx(outer_box.content.width, 42.0);
+    // The outer span wraps onto the final line, so its content union starts
+    // at the container start and spans from there through "dd" at line 1 end.
+    approx(outer_box.content.x - inline_box.content.x, 0.0);
+    approx(outer_box.content.width, 58.0);
 
     let break_box = layout_box(&compilation, "break");
     let break_run = first_text_run(&compilation, "break");
