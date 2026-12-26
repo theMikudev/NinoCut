@@ -4345,6 +4345,7 @@ mod tests {
             line_height: 12.0,
             letter_spacing: 0.0,
             word_spacing: 0.0,
+            text_indent: 0.0,
             color: ninocut_core::Color::BLACK,
             text_align: crate::style::TextAlign::Left,
             text_transform: crate::style::TextTransform::None,
