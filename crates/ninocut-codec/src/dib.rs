@@ -29,7 +29,10 @@
 //!
 //! All offsets and sizes are bounds-checked, dimensions are capped to
 //! 16,384 pixels per side and 64 Mi pixels, and pixel data is capped to
-//! 256 MiB.
+//! 256 MiB. Each decode also charges a cumulative work budget of clipped
+//! destination pixels (`MAX_EMF_COMPOSITE_PIXELS` or
+//! `MAX_WMF_COMPOSITE_PIXELS`) before any per-record compositing work runs;
+//! exceeding it returns `CodecError::Unsupported`.
 
 use crate::CodecError;
 
@@ -71,8 +74,10 @@ pub(crate) enum BlendMode {
     },
 }
 
-pub(crate) struct ComposeParams<'a> {
-    pub info: &'a DibInfo,
+/// A validated raster blit ready to be clipped, charged against the decode
+/// work budget, and composited onto the destination canvas.
+pub(crate) struct RasterOp<'a> {
+    pub info: DibInfo,
     pub bits: &'a [u8],
     pub src_x: u32,
     pub src_y: u32,
@@ -82,11 +87,41 @@ pub(crate) struct ComposeParams<'a> {
     pub dest_y: i64,
     pub dest_w: u32,
     pub dest_h: u32,
-    pub origin_x: i64,
-    pub origin_y: i64,
     pub mirror_x: bool,
     pub mirror_y: bool,
     pub blend: Option<BlendMode>,
+}
+
+/// Cumulative clipped destination-pixel work budget for one metafile decode.
+pub(crate) struct RasterWorkBudget {
+    used: u64,
+    limit: u64,
+}
+
+impl RasterWorkBudget {
+    pub(crate) fn new(limit: u64) -> Self {
+        Self { used: 0, limit }
+    }
+
+    /// Charge `pixels` clipped destination pixels, failing with the codec's
+    /// typed limit error when the cumulative total would exceed `limit`.
+    pub(crate) fn charge(&mut self, pixels: u64, codec: &str) -> Result<(), CodecError> {
+        let Some(next) = self.used.checked_add(pixels) else {
+            return Err(self.exceeded(codec));
+        };
+        if next > self.limit {
+            return Err(self.exceeded(codec));
+        }
+        self.used = next;
+        Ok(())
+    }
+
+    fn exceeded(&self, codec: &str) -> CodecError {
+        CodecError::Unsupported(format!(
+            "{codec} cumulative raster destination pixels exceed the {}-pixel limit",
+            self.limit
+        ))
+    }
 }
 
 fn decode_error(codec: &str, message: impl AsRef<str>) -> CodecError {
@@ -731,37 +766,88 @@ pub(crate) fn validate_source_rect(
     Ok((xu, yu))
 }
 
-/// Composite a DIB rectangle onto an opaque RGBA8 canvas.
+/// Number of destination pixels a raster operation writes after clipping its
+/// destination rectangle to the canvas. Returns zero when fully clipped.
+pub(crate) fn clipped_destination_pixels(
+    dest_x: i64,
+    dest_y: i64,
+    dest_w: u32,
+    dest_h: u32,
+    origin_x: i64,
+    origin_y: i64,
+    canvas_w: u32,
+    canvas_h: u32,
+    codec: &str,
+) -> Result<u64, CodecError> {
+    let dest_x0 = dest_x
+        .checked_sub(origin_x)
+        .ok_or_else(|| decode_error(codec, "destination x coordinate overflows"))?;
+    let dest_y0 = dest_y
+        .checked_sub(origin_y)
+        .ok_or_else(|| decode_error(codec, "destination y coordinate overflows"))?;
+    let start_x = dest_x0.max(0);
+    let end_x = dest_x0
+        .saturating_add(i64::from(dest_w))
+        .min(i64::from(canvas_w));
+    let start_y = dest_y0.max(0);
+    let end_y = dest_y0
+        .saturating_add(i64::from(dest_h))
+        .min(i64::from(canvas_h));
+    if start_x >= end_x || start_y >= end_y {
+        return Ok(0);
+    }
+    let width = u64::try_from(end_x - start_x)
+        .map_err(|_| decode_error(codec, "destination width overflows"))?;
+    let height = u64::try_from(end_y - start_y)
+        .map_err(|_| decode_error(codec, "destination height overflows"))?;
+    width
+        .checked_mul(height)
+        .ok_or_else(|| decode_error(codec, "destination pixel count overflows"))
+}
+
+/// Composite a DIB rectangle onto an opaque RGBA8 canvas, charging the
+/// clipped destination pixels against `budget` before any pixel work runs.
 pub(crate) fn compose_raster(
     canvas: &mut [u8],
     canvas_w: u32,
     canvas_h: u32,
-    params: &ComposeParams<'_>,
+    op: &RasterOp<'_>,
+    origin_x: i64,
+    origin_y: i64,
+    budget: &mut RasterWorkBudget,
     codec: &str,
 ) -> Result<(), CodecError> {
-    if params.src_w == 0
-        || params.src_h == 0
-        || params.dest_w == 0
-        || params.dest_h == 0
-    {
+    if op.src_w == 0 || op.src_h == 0 || op.dest_w == 0 || op.dest_h == 0 {
         return Err(decode_error(
             codec,
             "raster rectangle must have positive dimensions",
         ));
     }
-    if params.bits.len() < params.info.bits_bytes {
+    if op.bits.len() < op.info.bits_bytes {
         return Err(decode_error(codec, "truncated bitmap pixel data"));
     }
-    let dest_x0 = params
+    let clipped_pixels = clipped_destination_pixels(
+        op.dest_x,
+        op.dest_y,
+        op.dest_w,
+        op.dest_h,
+        origin_x,
+        origin_y,
+        canvas_w,
+        canvas_h,
+        codec,
+    )?;
+    budget.charge(clipped_pixels, codec)?;
+    let dest_x0 = op
         .dest_x
-        .checked_sub(params.origin_x)
+        .checked_sub(origin_x)
         .ok_or_else(|| decode_error(codec, "destination x coordinate overflows"))?;
-    let dest_y0 = params
+    let dest_y0 = op
         .dest_y
-        .checked_sub(params.origin_y)
+        .checked_sub(origin_y)
         .ok_or_else(|| decode_error(codec, "destination y coordinate overflows"))?;
-    let dest_w = i64::from(params.dest_w);
-    let dest_h = i64::from(params.dest_h);
+    let dest_w = i64::from(op.dest_w);
+    let dest_h = i64::from(op.dest_h);
     let start_x = dest_x0.max(0);
     let end_x = dest_x0
         .saturating_add(dest_w)
@@ -777,13 +863,13 @@ pub(crate) fn compose_raster(
         .map_err(|_| decode_error(codec, "canvas width overflows"))?;
     for cy in start_y..end_y {
         let dy = (cy - dest_y0) as u64;
-        let src_off_y = (dy * u64::from(params.src_h) / u64::from(params.dest_h)) as u32;
-        let src_off_y = if params.mirror_y {
-            params.src_h - 1 - src_off_y
+        let src_off_y = (dy * u64::from(op.src_h) / u64::from(op.dest_h)) as u32;
+        let src_off_y = if op.mirror_y {
+            op.src_h - 1 - src_off_y
         } else {
             src_off_y
         };
-        let src_y = params
+        let src_y = op
             .src_y
             .checked_add(src_off_y)
             .ok_or_else(|| decode_error(codec, "source y coordinate overflows"))?;
@@ -794,17 +880,17 @@ pub(crate) fn compose_raster(
             .ok_or_else(|| decode_error(codec, "canvas pixel offset overflows"))?;
         for cx in start_x..end_x {
             let dx = (cx - dest_x0) as u64;
-            let src_off_x = (dx * u64::from(params.src_w) / u64::from(params.dest_w)) as u32;
-            let src_off_x = if params.mirror_x {
-                params.src_w - 1 - src_off_x
+            let src_off_x = (dx * u64::from(op.src_w) / u64::from(op.dest_w)) as u32;
+            let src_off_x = if op.mirror_x {
+                op.src_w - 1 - src_off_x
             } else {
                 src_off_x
             };
-            let src_x = params
+            let src_x = op
                 .src_x
                 .checked_add(src_off_x)
                 .ok_or_else(|| decode_error(codec, "source x coordinate overflows"))?;
-            let source = params.info.pixel(params.bits, src_x, src_y, codec)?;
+            let source = op.info.pixel(op.bits, src_x, src_y, codec)?;
             let cx_usize = usize::try_from(cx)
                 .map_err(|_| decode_error(codec, "destination x coordinate overflows"))?;
             let pixel_offset = row_base
@@ -814,7 +900,7 @@ pub(crate) fn compose_raster(
             let destination = canvas
                 .get_mut(pixel_offset..pixel_offset + 4)
                 .ok_or_else(|| decode_error(codec, "canvas buffer is too small"))?;
-            match params.blend {
+            match op.blend {
                 None => {
                     destination[0] = source[0];
                     destination[1] = source[1];
@@ -843,4 +929,55 @@ pub(crate) fn compose_raster(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RasterWorkBudget, clipped_destination_pixels};
+    use crate::CodecError;
+
+    #[test]
+    fn clipped_destination_pixels_accounts_for_origin_and_canvas() {
+        assert_eq!(
+            clipped_destination_pixels(0, 0, 10, 10, 0, 0, 5, 4, "EMF").unwrap(),
+            20
+        );
+        assert_eq!(
+            clipped_destination_pixels(-2, -1, 4, 4, 0, 0, 5, 5, "EMF").unwrap(),
+            6
+        );
+        assert_eq!(
+            clipped_destination_pixels(10, 10, 5, 5, 0, 0, 5, 5, "EMF").unwrap(),
+            0
+        );
+        assert_eq!(
+            clipped_destination_pixels(2, 2, 3, 3, 1, 1, 4, 4, "WMF").unwrap(),
+            4
+        );
+        assert!(matches!(
+            clipped_destination_pixels(i64::MIN, 0, 1, 1, 1, 0, 5, 5, "EMF"),
+            Err(CodecError::Decode(_))
+        ));
+    }
+
+    #[test]
+    fn raster_work_budget_charges_up_to_exact_limit_and_rejects_overrun() {
+        let mut budget = RasterWorkBudget::new(10);
+        budget.charge(6, "EMF").unwrap();
+        budget.charge(4, "EMF").unwrap();
+        match budget.charge(1, "EMF") {
+            Err(CodecError::Unsupported(message)) => {
+                assert!(message.contains("cumulative raster destination pixels"));
+                assert!(message.contains("10-pixel limit"));
+            }
+            other => panic!("expected Unsupported budget error, got {other:?}"),
+        }
+
+        let mut overflow = RasterWorkBudget::new(u64::MAX);
+        overflow.charge(u64::MAX, "WMF").unwrap();
+        assert!(matches!(
+            overflow.charge(1, "WMF"),
+            Err(CodecError::Unsupported(_))
+        ));
+    }
 }
