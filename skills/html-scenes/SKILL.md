@@ -85,7 +85,7 @@ ninocut node update html-card --markup-file scene.html --size 640,360 --session-
 Supported subset: HTML parsing; type/class/id/attribute selectors,
 combinators, basic pseudo-classes; cascade, specificity, inheritance,
 `!important`, variables; block/inline/flex/grid/absolute/relative layout; colors,
-backgrounds, typography (including inherited `letter-spacing`/`word-spacing`), text decoration,
+backgrounds, typography (including inherited `letter-spacing`/`word-spacing`/`text-indent`), text decoration,
 radius, borders, outline, opacity,
 overflow; linear/radial backgrounds, outer/inset box shadows, text shadows, and
 CSS transforms painted around the element center. Text is shaped and rasterized
@@ -297,7 +297,41 @@ materialized text with `html_materialized_word_spacing_unsupported`; HTML
 frame semantic export emits computed `word-spacing` on each flattened text
 line and reports approximate `html.word_spacing` parity when non-zero.
 Extremely negative values use the same deterministic fallback as
-letter-spacing. `text-indent` remains unsupported.
+letter-spacing.
+
+**CSS text-indent v1:** inherited `text-indent` with the same parsing,
+inheritance, `calc()` context, and typed diagnostics as `letter-spacing` and
+`word-spacing` (initial/explicit `normal` = `0px`; signed
+`px`/`em`/`rem` and absolute-unit `calc()`; negative/zero allowed;
+percentages including inside `calc()` and malformed/duplicate values emit
+`html_invalid_value`; unsupported units/keywords including CSS-wide
+`inherit`/`initial`/`unset` and non-`calc()` functions emit
+`html_unsupported_value`; fallback to previous declaration/inherited/initial;
+supported values never emit `html_unsupported_property`). It applies as a
+start-edge margin to the first formatted line of each inline formatting run of
+a block container in normal flow: the first line starts at the content left
+edge plus `text-indent` and wraps within `max(0, width - text-indent)`, while
+lines after a soft wrap or hard break use the full content width; negative
+values shift left and widen the first line. Inline element overrides do not
+change the enclosing block's first-line indent, while inline-block/flex/grid
+items apply their own inherited or overridden computed value. It participates
+in wrapping, white-space modes (`normal`/`pre`/`pre-wrap`/`pre-line`/
+`break-spaces`), `text-align` (`left`/`center`/`right`; `justify` lays
+out like `left`), `overflow-wrap`/`word-break`, UTF-8 scalar boundary
+breaks, forced states, and flex/grid/inline-block intrinsic width/height
+sizing. Appended rendering applies the indent; default, unset, `normal`, and
+`0px` rendering is pixel-identical. Limits: the indent is always applied from
+the left/start edge (no RTL indentation), percentage indents are unsupported,
+out-of-flow descendants split inline runs so an inline run after an out-of-flow
+child restarts first-line indentation, and intrinsic width/height estimates add
+the indent for inline-only content and adjust first-line soft-wrap counts
+rather than simulating full multi-child inline flow. Materialized text nodes
+bake the indent into text-line placement and line-wrapping geometry, but native
+`SceneTextStyle` has no text-indent field, so non-zero effective
+block-container text-indent emits `html_materialized_text_indent_unsupported`;
+HTML frame semantic export emits `text-indent:0px` on each flattened text
+line (the indent is already baked into line placement and wrapping width) and reports
+approximate `html.text_indent` parity when non-zero.
 
 **CSS borders v1:** `border`, `border-top/right/bottom/left`,
 `border-width/style/color` shorthands and all per-side longhands are
@@ -457,8 +491,8 @@ longhands and shorthand, `top`/`right`/`bottom`/`left`, `font-size`,
 `translate()`/`translateX()`/`translateY()` lengths, border-width
 longhands/shorthands (absolute units), `outline-width`/`outline-offset`
 (absolute lengths; negative offsets allowed, negative widths rejected),
-`letter-spacing`/`word-spacing` (signed absolute lengths; percentages
-rejected, including inside `calc()`),
+`letter-spacing`/`word-spacing`/`text-indent` (signed absolute lengths;
+percentages rejected, including inside `calc()`),
 `text-decoration-thickness`/`text-underline-offset`
 (resolved against font size at cascade; negative offsets allowed, negative
 thickness rejected), `grid-template-columns`/`grid-template-rows` tracks,
@@ -540,7 +574,10 @@ and emit
 statically for those paints.
 Materialized text nodes cannot represent non-zero CSS `word-spacing` in
 native `SceneTextStyle`; the spacing is omitted and emits
-`html_materialized_word_spacing_unsupported`.
+`html_materialized_word_spacing_unsupported`. Non-zero CSS `text-indent` on
+the enclosing block container is baked into materialized text-line placement
+and wrapping geometry, but native `SceneTextStyle` has no text-indent field, so
+materialized text also emits `html_materialized_text_indent_unsupported`.
 After materialization the `html`
 node is a container: its own markup is ignored, and its node opacity/blend
 compose the materialized child subtree as one isolated group, with each

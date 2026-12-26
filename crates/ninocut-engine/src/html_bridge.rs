@@ -12,9 +12,9 @@ use ninocut_scene::{
 use ninocut_html::style::{
     BackgroundBox, BackgroundClip, BackgroundEdge, BackgroundImage, BackgroundOrigin,
     BackgroundPosition, BackgroundPositionComponent, BackgroundRepeat, BackgroundRepeatAxis,
-    BackgroundSize, BorderStyle, ComputedStyle, GradientStop as HtmlGradientStop, OutlineStyle,
-    Overflow, RadialShape as HtmlRadialShape, TextAlign as HtmlTextAlign, TextDecoration,
-    TransformOp, TextStyle as HtmlTextStyle,
+    BackgroundSize, BorderStyle, ComputedStyle, Display, GradientStop as HtmlGradientStop,
+    OutlineStyle, Overflow, RadialShape as HtmlRadialShape, TextAlign as HtmlTextAlign,
+    TextDecoration, TransformOp, TextStyle as HtmlTextStyle,
 };
 use ninocut_html::{Compilation, CompileOptions, ForcedStates};
 use ninocut_render::display::{
@@ -347,6 +347,8 @@ fn materialize_box(
         }
         if let Some(run) = &layout_box.text {
             let mut word_spacing_warned = false;
+            let mut text_indent_warned = false;
+            let effective_text_indent = effective_block_text_indent(compilation, layout_box.dom);
             for (line_index, line) in run.lines.iter().enumerate() {
                 if line.text.trim().is_empty() {
                     continue;
@@ -358,6 +360,14 @@ fn materialize_box(
                         "word-spacing",
                     );
                     word_spacing_warned = true;
+                }
+                if !text_indent_warned && effective_text_indent != 0.0 {
+                    push_materialize_warning(
+                        warnings,
+                        "html_materialized_text_indent_unsupported",
+                        "text-indent",
+                    );
+                    text_indent_warned = true;
                 }
                 let base = format!("{}:text-{line_index}", parent.as_str());
                 let id = unique_id(scene, &base)?;
@@ -2560,6 +2570,23 @@ fn layout_line_ascent(
         .ok()
         .and_then(|layout| layout.lines.first().map(|laid_out| laid_out.baseline))
         .unwrap_or(line.rect.height * 0.8)
+}
+
+/// Computed `text-indent` of the block container that established the inline
+/// formatting context for `dom`. Matches layout: inline elements pass their
+/// computed value through to descendants, but only the nearest non-inline
+/// ancestor's computed value applies to its first formatted line.
+pub(crate) fn effective_block_text_indent(compilation: &Compilation, dom: NodeId) -> f32 {
+    let mut current = Some(dom);
+    while let Some(node) = current {
+        if let Some(style) = compilation.style(node) {
+            if !matches!(style.display, Display::Inline) {
+                return finite_or_zero(style.text_indent);
+            }
+        }
+        current = compilation.dom.parent(node);
+    }
+    0.0
 }
 
 fn text_parent_style<'a>(
