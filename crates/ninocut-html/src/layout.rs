@@ -566,11 +566,15 @@ fn widest_scalar_width(text: &str, style: &TextStyle, measurer: &dyn TextMeasure
 }
 
 /// Place a word starting on an empty current line, breaking it at UTF-8 scalar
-/// boundaries whenever it is wider than `width` and breaks are enabled. `lines`
-/// already counts the current line; the function advances it for every wrap and
-/// leaves `line_width` set to the width of the final fragment.
+/// boundaries whenever it is wider than the current line width and breaks are
+/// enabled. `lines` already counts the current line: line 1 uses
+/// `first_width` (for text-indent) and later lines use `width`. The function
+/// advances `lines` for every wrap and leaves `line_width` set to the width of
+/// the final fragment.
+#[allow(clippy::too_many_arguments)]
 fn place_breakable_word_from_empty(
     word: &str,
+    first_width: f32,
     width: f32,
     style: &TextStyle,
     measurer: &dyn TextMeasurer,
@@ -583,12 +587,13 @@ fn place_breakable_word_from_empty(
             *line_width = 0.0;
             return;
         }
+        let current_width = if *lines == 1 { first_width } else { width };
         let rest_width = clamped_measured_width(measurer.measure(rest, style).width);
-        if rest_width <= width + 0.01 {
+        if rest_width <= current_width + 0.01 {
             *line_width = rest_width;
             return;
         }
-        let (len, prefix_width) = match fitting_prefix(rest, width, style, measurer) {
+        let (len, prefix_width) = match fitting_prefix(rest, current_width, style, measurer) {
             Some((len, prefix_width)) if len > 0 && len < rest.len() => (len, prefix_width),
             _ => {
                 let first = first_scalar_len(rest);
@@ -609,6 +614,7 @@ fn place_breakable_word_from_empty(
 
 fn place_word_breakable(
     word: &str,
+    first_width: f32,
     width: f32,
     style: &TextStyle,
     measurer: &dyn TextMeasurer,
@@ -618,13 +624,14 @@ fn place_word_breakable(
     let word_width = clamped_measured_width(measurer.measure(word, style).width);
     let space = measure_space(measurer, style);
     if *line_width > 0.0 {
-        if *line_width + space + word_width <= width + 0.01 {
+        let current_width = if *lines == 1 { first_width } else { width };
+        if *line_width + space + word_width <= current_width + 0.01 {
             *line_width += space + word_width;
             return;
         }
         if word_break_fills_line(style) {
             let occupied = *line_width + space;
-            let budget = width - occupied;
+            let budget = current_width - occupied;
             if let Some((len, _)) = fitting_prefix(word, budget, style, measurer) {
                 if len >= word.len() {
                     *line_width = occupied + word_width;
@@ -635,6 +642,7 @@ fn place_word_breakable(
                     *line_width = 0.0;
                     place_breakable_word_from_empty(
                         &word[len..],
+                        width,
                         width,
                         style,
                         measurer,
@@ -648,15 +656,25 @@ fn place_word_breakable(
         *lines += 1;
         *line_width = 0.0;
     }
-    if word_width <= width + 0.01 || !text_breaks_enabled(style) {
+    let current_width = if *lines == 1 { first_width } else { width };
+    if word_width <= current_width + 0.01 || !text_breaks_enabled(style) {
         *line_width = word_width;
         return;
     }
-    place_breakable_word_from_empty(word, width, style, measurer, line_width, lines);
+    place_breakable_word_from_empty(
+        word,
+        first_width,
+        width,
+        style,
+        measurer,
+        line_width,
+        lines,
+    );
 }
 
 fn collapsed_soft_lines_breakable(
     text: &str,
+    first_width: f32,
     width: f32,
     style: &TextStyle,
     measurer: &dyn TextMeasurer,
@@ -668,7 +686,15 @@ fn collapsed_soft_lines_breakable(
     let mut line_width = 0.0f32;
     let mut lines = 1usize;
     for word in words {
-        place_word_breakable(&word, width, style, measurer, &mut line_width, &mut lines);
+        place_word_breakable(
+            &word,
+            first_width,
+            width,
+            style,
+            measurer,
+            &mut line_width,
+            &mut lines,
+        );
     }
     lines
 }
@@ -678,6 +704,7 @@ fn place_preserved_chunk_breakable(
     chunk: &str,
     is_ws: bool,
     break_spaces: bool,
+    first_width: f32,
     width: f32,
     style: &TextStyle,
     measurer: &dyn TextMeasurer,
@@ -694,7 +721,8 @@ fn place_preserved_chunk_breakable(
         return;
     }
     if is_ws {
-        if *line_width > 0.0 && *line_width + chunk_width > width + 0.01 {
+        let current_width = if *lines == 1 { first_width } else { width };
+        if *line_width > 0.0 && *line_width + chunk_width > current_width + 0.01 {
             *lines += 1;
             *line_width = 0.0;
             *has_content = false;
@@ -704,12 +732,13 @@ fn place_preserved_chunk_breakable(
         *line_width += chunk_width;
         return;
     }
+    let current_width = if *lines == 1 { first_width } else { width };
     let can_wrap = break_spaces
         || *has_content
         || (text_breaks_enabled(style) && *line_width > 0.0);
-    if can_wrap && *line_width > 0.0 && *line_width + chunk_width > width + 0.01 {
+    if can_wrap && *line_width > 0.0 && *line_width + chunk_width > current_width + 0.01 {
         if word_break_fills_line(style) {
-            let budget = width - *line_width;
+            let budget = current_width - *line_width;
             if let Some((len, prefix_width)) = fitting_prefix(chunk, budget, style, measurer) {
                 if len < chunk.len() {
                     let _ = prefix_width;
@@ -718,6 +747,7 @@ fn place_preserved_chunk_breakable(
                     *has_content = false;
                     place_breakable_word_from_empty(
                         &chunk[len..],
+                        width,
                         width,
                         style,
                         measurer,
@@ -735,8 +765,17 @@ fn place_preserved_chunk_breakable(
         let expanded = expand_tabs(chunk, 0.0, space_width, style, measurer);
         chunk_width = measure_expanded(&expanded, style, measurer).width.max(0.0);
     }
-    if *line_width == 0.0 && chunk_width > width + 0.01 && text_breaks_enabled(style) {
-        place_breakable_word_from_empty(chunk, width, style, measurer, line_width, lines);
+    let current_width = if *lines == 1 { first_width } else { width };
+    if *line_width == 0.0 && chunk_width > current_width + 0.01 && text_breaks_enabled(style) {
+        place_breakable_word_from_empty(
+            chunk,
+            first_width,
+            width,
+            style,
+            measurer,
+            line_width,
+            lines,
+        );
         *has_content = true;
         return;
     }
@@ -746,6 +785,7 @@ fn place_preserved_chunk_breakable(
 
 fn preserved_soft_lines_breakable(
     text: &str,
+    first_width: f32,
     width: f32,
     style: &TextStyle,
     measurer: &dyn TextMeasurer,
@@ -795,6 +835,7 @@ fn preserved_soft_lines_breakable(
             &chunk,
             is_ws,
             break_spaces,
+            first_width,
             width,
             style,
             measurer,
@@ -994,7 +1035,13 @@ fn longest_word_width(text: &str, style: &TextStyle, measurer: &dyn TextMeasurer
     width
 }
 
-fn collapsed_soft_lines(text: &str, width: f32, style: &TextStyle, measurer: &dyn TextMeasurer) -> usize {
+fn collapsed_soft_lines(
+    text: &str,
+    first_width: f32,
+    width: f32,
+    style: &TextStyle,
+    measurer: &dyn TextMeasurer,
+) -> usize {
     let (words, _, _) = tokenize_words(text);
     if words.is_empty() {
         return 0;
@@ -1004,7 +1051,8 @@ fn collapsed_soft_lines(text: &str, width: f32, style: &TextStyle, measurer: &dy
     let mut lines = 1usize;
     for word in words {
         let word_width = clamped_measured_width(measurer.measure(&word, style).width);
-        if line_width > 0.0 && line_width + space + word_width > width + 0.01 {
+        let current_width = if lines == 1 { first_width } else { width };
+        if line_width > 0.0 && line_width + space + word_width > current_width + 0.01 {
             lines += 1;
             line_width = word_width;
         } else {
@@ -1014,7 +1062,13 @@ fn collapsed_soft_lines(text: &str, width: f32, style: &TextStyle, measurer: &dy
     lines
 }
 
-fn preserved_soft_lines(text: &str, width: f32, style: &TextStyle, measurer: &dyn TextMeasurer) -> usize {
+fn preserved_soft_lines(
+    text: &str,
+    first_width: f32,
+    width: f32,
+    style: &TextStyle,
+    measurer: &dyn TextMeasurer,
+) -> usize {
     if text.is_empty() {
         return 0;
     }
@@ -1041,7 +1095,8 @@ fn preserved_soft_lines(text: &str, width: f32, style: &TextStyle, measurer: &dy
     for (chunk, is_ws) in chunks {
         let expanded = expand_tabs(&chunk, line_width, space_width, style, measurer);
         let mut chunk_width = measure_expanded(&expanded, style, measurer).width.max(0.0);
-        if !is_ws && has_content && line_width + chunk_width > width + 0.01 {
+        let current_width = if lines == 1 { first_width } else { width };
+        if !is_ws && has_content && line_width + chunk_width > current_width + 0.01 {
             lines += 1;
             line_width = 0.0;
             has_content = false;
@@ -1117,25 +1172,53 @@ fn text_intrinsic_width(run: &TextRun, measurer: &dyn TextMeasurer) -> f32 {
 }
 
 fn text_intrinsic_height(run: &TextRun, width: f32, measurer: &dyn TextMeasurer) -> f32 {
+    text_intrinsic_height_with_indent(run, width, 0.0, measurer)
+}
+
+fn text_intrinsic_height_with_indent(
+    run: &TextRun,
+    width: f32,
+    first_indent: f32,
+    measurer: &dyn TextMeasurer,
+) -> f32 {
     let style = &run.style;
     let line_factor = style.line_height.max(metrics_height(style));
     let breaking = text_breaks_enabled(style);
+    let first_indent = if first_indent.is_finite() {
+        first_indent
+    } else {
+        0.0
+    };
+    let first_width = if first_indent == 0.0 {
+        width
+    } else {
+        (width - first_indent).max(0.0)
+    };
     match style.white_space {
         WhiteSpace::Normal => {
             if breaking {
                 let text = transform_text(&run.text, style.text_transform);
-                let lines = collapsed_soft_lines_breakable(&text, width, style, measurer).max(1);
+                let lines = collapsed_soft_lines_breakable(
+                    &text,
+                    first_width,
+                    width,
+                    style,
+                    measurer,
+                )
+                .max(1);
                 return lines as f32 * line_factor;
             }
             let (words, _, _) = tokenize_words(&run.text);
             let space = measure_space(measurer, style);
             let mut line_width = 0.0f32;
             let mut lines: f32 = 1.0;
+            let mut current_width = first_width;
             for word in words {
                 let metrics = clamped_text_metrics(measurer.measure(&word, style));
-                if line_width > 0.0 && line_width + space + metrics.width > width {
+                if line_width > 0.0 && line_width + space + metrics.width > current_width {
                     lines += 1.0;
                     line_width = metrics.width;
+                    current_width = width;
                 } else {
                     line_width += metrics.width + if line_width > 0.0 { space } else { 0.0 };
                 }
@@ -1159,11 +1242,25 @@ fn text_intrinsic_height(run: &TextRun, width: f32, measurer: &dyn TextMeasurer)
             let mut lines = 0usize;
             for (index, segment) in segments.iter().enumerate() {
                 let is_last = index + 1 == segments.len();
+                let segment_first_width = if index == 0 { first_width } else { width };
                 let count = |segment: &str| {
                     if breaking || break_spaces {
-                        preserved_soft_lines_breakable(segment, width, style, measurer, break_spaces)
+                        preserved_soft_lines_breakable(
+                            segment,
+                            segment_first_width,
+                            width,
+                            style,
+                            measurer,
+                            break_spaces,
+                        )
                     } else {
-                        preserved_soft_lines(segment, width, style, measurer)
+                        preserved_soft_lines(
+                            segment,
+                            segment_first_width,
+                            width,
+                            style,
+                            measurer,
+                        )
                     }
                 };
                 if is_last {
@@ -1184,10 +1281,17 @@ fn text_intrinsic_height(run: &TextRun, width: f32, measurer: &dyn TextMeasurer)
             let mut lines = 0usize;
             for (index, segment) in segments.iter().enumerate() {
                 let is_last = index + 1 == segments.len();
+                let segment_first_width = if index == 0 { first_width } else { width };
                 let soft = if breaking {
-                    collapsed_soft_lines_breakable(segment, width, style, measurer)
+                    collapsed_soft_lines_breakable(
+                        segment,
+                        segment_first_width,
+                        width,
+                        style,
+                        measurer,
+                    )
                 } else {
-                    collapsed_soft_lines(segment, width, style, measurer)
+                    collapsed_soft_lines(segment, segment_first_width, width, style, measurer)
                 };
                 if !is_last {
                     lines += 1 + soft.saturating_sub(1);
@@ -3114,14 +3218,16 @@ impl<'a> Engine<'a> {
         available_width: f32,
         depth: usize,
     ) -> f32 {
-        let align = run
+        let container_style = run
             .first()
             .and_then(|id| self.boxes.get(id.index()))
             .and_then(|layout_box| self.dom.parent(layout_box.dom))
             .and_then(|parent| self.styles.get(parent.index()))
-            .and_then(Option::as_ref)
+            .and_then(Option::as_ref);
+        let align = container_style
             .map(|style| style.text_align)
             .unwrap_or(TextAlign::Left);
+        let text_indent = container_style.map_or(0.0, finite_text_indent);
         let base_line_height = run
             .first()
             .and_then(|id| self.boxes.get(id.index()))
@@ -3150,12 +3256,33 @@ impl<'a> Engine<'a> {
         let mut line_top = y;
         let mut line_height = base_line_height.max(1.0);
         let mut line_has_content = false;
+        // The computed text-indent is a start-edge margin on the first line box
+        // of this inline formatting run. It shifts the first line's start and
+        // reduces its available width; later lines use the container's full
+        // content width. Zero keeps the default placement path unchanged.
+        let mut line_x = if text_indent == 0.0 {
+            x
+        } else {
+            x + text_indent
+        };
+        let mut line_available = if text_indent == 0.0 {
+            available_width
+        } else {
+            (available_width - text_indent).max(0.0)
+        };
         let mut pieces: VecDeque<Piece> = pieces.into();
         while let Some(mut piece) = pieces.pop_front() {
             if matches!(piece.kind, PieceKind::Break) {
                 let height = line_height.max(base_line_height).max(piece.height);
                 if !line.is_empty() {
-                    self.place_inline_line(&mut line, x, line_top, available_width, align, height);
+                    self.place_inline_line(
+                        &mut line,
+                        line_x,
+                        line_top,
+                        line_available,
+                        align,
+                        height,
+                    );
                     line.clear();
                 }
                 total_height += height;
@@ -3163,6 +3290,8 @@ impl<'a> Engine<'a> {
                 line_height = base_line_height.max(1.0);
                 line_width = 0.0;
                 line_has_content = false;
+                line_x = x;
+                line_available = available_width;
                 continue;
             }
             // A split suffix carries its text but defers shaping until it is
@@ -3198,7 +3327,7 @@ impl<'a> Engine<'a> {
                     } else {
                         0.0
                     };
-                    let budget = available_width - line_width + leading_trim;
+                    let budget = line_available - line_width + leading_trim;
                     let fitted = fitting_prefix_metrics(&piece.text, budget, style, self.measurer);
                     pending_fit = fitted;
                     pending_fit_computed = true;
@@ -3225,7 +3354,7 @@ impl<'a> Engine<'a> {
             }
             let overflow = match pending_overflow {
                 Some(overflow) => overflow,
-                None => line_width + advance > available_width + 0.01,
+                None => line_width + advance > line_available + 0.01,
             };
             let should_wrap = if line.is_empty() {
                 false
@@ -3256,7 +3385,7 @@ impl<'a> Engine<'a> {
                                 } else {
                                     0.0
                                 };
-                            let budget = available_width - occupied;
+                            let budget = line_available - occupied;
                             let fit = if pending_fit_computed {
                                 pending_fit
                             } else {
@@ -3277,7 +3406,7 @@ impl<'a> Engine<'a> {
                             } else {
                                 fitting_prefix_metrics(
                                     &piece.text,
-                                    available_width,
+                                    line_available,
                                     style,
                                     self.measurer,
                                 )
@@ -3311,13 +3440,22 @@ impl<'a> Engine<'a> {
 
             if should_wrap {
                 let height = line_height.max(base_line_height);
-                self.place_inline_line(&mut line, x, line_top, available_width, align, height);
+                self.place_inline_line(
+                    &mut line,
+                    line_x,
+                    line_top,
+                    line_available,
+                    align,
+                    height,
+                );
                 total_height += height;
                 line_top += height;
                 line.clear();
                 line_width = 0.0;
                 line_height = base_line_height.max(1.0);
                 line_has_content = false;
+                line_x = x;
+                line_available = available_width;
                 pieces.push_front(piece);
                 continue;
             }
@@ -3357,7 +3495,14 @@ impl<'a> Engine<'a> {
         }
         if !line.is_empty() {
             let height = line_height.max(base_line_height);
-            self.place_inline_line(&mut line, x, line_top, available_width, align, height);
+            self.place_inline_line(
+                &mut line,
+                line_x,
+                line_top,
+                line_available,
+                align,
+                height,
+            );
             total_height += height;
         }
         self.finalize_inline_boxes();
@@ -3658,6 +3803,12 @@ impl<'a> Engine<'a> {
                         }
                         total += outer_width(self, child);
                     }
+                    if !matches!(style.display, Display::Inline) {
+                        let indent = finite_text_indent(&style);
+                        if indent != 0.0 {
+                            total = (total + indent).max(0.0);
+                        }
+                    }
                     total
                 } else {
                     let mut widest = 0.0f32;
@@ -3716,13 +3867,63 @@ impl<'a> Engine<'a> {
                 }
             }
             Display::Inline | Display::InlineBlock => {
+                let mut has_block = false;
+                for child in &children {
+                    let child_style = self.style_of(*child);
+                    let is_text = self
+                        .boxes
+                        .get(child.index())
+                        .is_some_and(|layout_box| matches!(layout_box.kind, BoxKind::Text));
+                    if !is_text
+                        && !matches!(
+                            child_style.display,
+                            Display::Inline | Display::InlineBlock
+                        )
+                    {
+                        has_block = true;
+                    }
+                }
                 for child in &children {
                     content += self.intrinsic_width(*child, available_width, depth + 1);
+                }
+                if matches!(style.display, Display::InlineBlock) && !has_block {
+                    let indent = finite_text_indent(&style);
+                    if indent != 0.0 {
+                        content = (content + indent).max(0.0);
+                    }
                 }
             }
             _ => {
                 for child in &children {
                     content = content.max(self.intrinsic_width(*child, available_width, depth + 1));
+                }
+                let indent = finite_text_indent(&style);
+                if indent != 0.0 && !matches!(style.display, Display::Inline) {
+                    let mut has_inline = false;
+                    let mut has_block = false;
+                    for child in &children {
+                        let child_style = self.style_of(*child);
+                        if child_style.position.is_out_of_flow() {
+                            continue;
+                        }
+                        let is_text = self
+                            .boxes
+                            .get(child.index())
+                            .is_some_and(|layout_box| matches!(layout_box.kind, BoxKind::Text));
+                        if is_text
+                            || matches!(
+                                child_style.display,
+                                Display::Inline | Display::InlineBlock
+                            )
+                        {
+                            has_inline = true;
+                        } else {
+                            has_block = true;
+                        }
+                    }
+                    if has_inline && !has_block {
+                        content = (content + indent).max(0.0);
+                    }
                 }
             }
         }
@@ -3730,6 +3931,16 @@ impl<'a> Engine<'a> {
     }
 
     fn intrinsic_height(&mut self, id: BoxId, width: f32, depth: usize) -> f32 {
+        self.intrinsic_height_indented(id, width, depth, None)
+    }
+
+    fn intrinsic_height_indented(
+        &mut self,
+        id: BoxId,
+        width: f32,
+        depth: usize,
+        inherited_first_indent: Option<f32>,
+    ) -> f32 {
         if depth > 64 {
             return 0.0;
         }
@@ -3741,7 +3952,11 @@ impl<'a> Engine<'a> {
             let Some(run) = layout_box.text.as_ref() else {
                 return 0.0;
             };
-            return text_intrinsic_height(run, width, self.measurer);
+            let first_indent = inherited_first_indent.unwrap_or(0.0);
+            if first_indent == 0.0 {
+                return text_intrinsic_height(run, width, self.measurer);
+            }
+            return text_intrinsic_height_with_indent(run, width, first_indent, self.measurer);
         }
         let style = self.style_of(id);
         let padding = used_padding(&style, width);
@@ -3780,9 +3995,43 @@ impl<'a> Engine<'a> {
                 content = row_height * rows as f32 + gap * rows.saturating_sub(1) as f32;
             }
             _ => {
+                // Inline element boxes participate in the enclosing block's
+                // inline formatting context; only block containers apply their
+                // own computed text-indent to their first inline run.
+                let own_indent = if matches!(style.display, Display::Inline) {
+                    inherited_first_indent.unwrap_or_else(|| finite_text_indent(&style))
+                } else {
+                    finite_text_indent(&style)
+                };
+                let mut next_first_indent = Some(own_indent);
                 for child in &children {
                     let child_style = self.style_of(*child);
-                    content += self.intrinsic_height(*child, width, depth + 1)
+                    let is_text = self
+                        .boxes
+                        .get(child.index())
+                        .is_some_and(|layout_box| matches!(layout_box.kind, BoxKind::Text));
+                    let is_inline = is_text
+                        || matches!(
+                            child_style.display,
+                            Display::Inline | Display::InlineBlock
+                        );
+                    let child_height = if is_inline {
+                        let passed = next_first_indent.take().unwrap_or(0.0);
+                        if is_text || matches!(child_style.display, Display::Inline) {
+                            self.intrinsic_height_indented(
+                                *child,
+                                width,
+                                depth + 1,
+                                Some(passed),
+                            )
+                        } else {
+                            self.intrinsic_height(*child, width, depth + 1)
+                        }
+                    } else {
+                        next_first_indent = Some(own_indent);
+                        self.intrinsic_height(*child, width, depth + 1)
+                    };
+                    content += child_height
                         + resolve(child_style.margin.top, width).unwrap_or(0.0)
                         + resolve(child_style.margin.bottom, width).unwrap_or(0.0);
                 }
@@ -3794,6 +4043,14 @@ impl<'a> Engine<'a> {
 
 fn metrics_height(style: &TextStyle) -> f32 {
     style.font_size * 1.2
+}
+
+fn finite_text_indent(style: &ComputedStyle) -> f32 {
+    if style.text_indent.is_finite() {
+        style.text_indent
+    } else {
+        0.0
+    }
 }
 
 fn resolve_placement(
@@ -4108,6 +4365,7 @@ mod tests {
             line_height: 24.0,
             letter_spacing: 0.0,
             word_spacing: 0.0,
+            text_indent: 0.0,
             color: ninocut_core::Color::BLACK,
             text_align: crate::style::TextAlign::Left,
             text_transform: crate::style::TextTransform::None,

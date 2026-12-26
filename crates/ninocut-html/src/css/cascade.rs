@@ -282,6 +282,9 @@ fn apply_value(
         (PropertyId::WordSpacing, PropertyValue::WordSpacing(value)) => {
             style.word_spacing = value
         }
+        (PropertyId::TextIndent, PropertyValue::TextIndent(value)) => {
+            style.text_indent = value
+        }
         (PropertyId::TextAlign, PropertyValue::TextAlign(value)) => style.text_align = value,
         (PropertyId::TextDecorationLine, PropertyValue::TextDecorationLine(value)) => {
             style.text_decoration_line = value

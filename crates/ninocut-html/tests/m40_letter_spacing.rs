@@ -410,8 +410,9 @@ fn letter_spacing_diagnostics_are_typed_and_preserve_fallback_values() {
 }
 
 #[test]
-fn word_spacing_is_supported_and_text_indent_remains_unsupported() {
+fn word_spacing_and_text_indent_are_supported() {
     assert!(is_supported_property("word-spacing"));
+    assert!(is_supported_property("text-indent"));
     let html = r#"<div id="word-spacing">a</div><div id="text-indent">a</div>"#;
     let css = r#"
         #word-spacing { word-spacing: 2px; }
@@ -419,25 +420,17 @@ fn word_spacing_is_supported_and_text_indent_remains_unsupported() {
     "#;
     let compilation = compile_html(html, css);
     assert!(
-        !compilation.diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == DiagnosticCode::UnsupportedProperty
-                && diagnostic.message.contains("word-spacing")
-        }),
-        "supported word-spacing must not emit html_unsupported_property: {:?}",
-        compilation.diagnostics.as_slice()
-    );
-    assert!(
-        compilation.diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == DiagnosticCode::UnsupportedProperty
-                && diagnostic.message.contains("text-indent")
-        }),
-        "missing html_unsupported_property for text-indent: {:?}",
+        !compilation
+            .diagnostics
+            .contains_code(DiagnosticCode::UnsupportedProperty),
+        "supported word-spacing/text-indent must not emit html_unsupported_property: {:?}",
         compilation.diagnostics.as_slice()
     );
     approx(style(&compilation, "word-spacing").letter_spacing, 0.0);
     approx(style(&compilation, "word-spacing").word_spacing, 2.0);
     approx(style(&compilation, "text-indent").letter_spacing, 0.0);
     approx(style(&compilation, "text-indent").word_spacing, 0.0);
+    approx(style(&compilation, "text-indent").text_indent, 2.0);
 }
 
 #[test]

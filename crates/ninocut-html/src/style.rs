@@ -1445,6 +1445,10 @@ pub struct TextStyle {
     /// measured text, in pixels. Negative values are allowed.
     #[serde(default)]
     pub word_spacing: f32,
+    /// First formatted line indentation carried with the text style, in pixels.
+    /// Negative values are allowed.
+    #[serde(default)]
+    pub text_indent: f32,
     /// Paint color.
     pub color: Color,
     /// Horizontal alignment of the containing line.
@@ -1549,6 +1553,10 @@ pub struct ComputedStyle {
     /// Inherited; initial `normal` computes to 0px.
     #[serde(default)]
     pub word_spacing: f32,
+    /// Indentation applied to the first formatted line of a block container, in
+    /// pixels. Inherited; initial `normal` computes to 0px.
+    #[serde(default)]
+    pub text_indent: f32,
     /// Text alignment.
     pub text_align: TextAlign,
     /// Text case transformation.
@@ -1685,6 +1693,7 @@ impl ComputedStyle {
             line_height: LineHeight::Normal,
             letter_spacing: 0.0,
             word_spacing: 0.0,
+            text_indent: 0.0,
             text_align: TextAlign::Left,
             text_transform: TextTransform::None,
             white_space: WhiteSpace::Normal,
@@ -1738,6 +1747,7 @@ impl ComputedStyle {
         style.line_height = parent.line_height;
         style.letter_spacing = parent.letter_spacing;
         style.word_spacing = parent.word_spacing;
+        style.text_indent = parent.text_indent;
         style.text_align = parent.text_align;
         style.text_transform = parent.text_transform;
         style.white_space = parent.white_space;
@@ -1797,6 +1807,7 @@ impl ComputedStyle {
             line_height: self.line_height.to_px(self.font_size),
             letter_spacing: self.letter_spacing,
             word_spacing: self.word_spacing,
+            text_indent: self.text_indent,
             color: self.color,
             text_align: self.text_align,
             text_transform: self.text_transform,
