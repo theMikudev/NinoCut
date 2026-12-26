@@ -110,14 +110,14 @@ impl TextMeasurer for TestMeasurer<'_> {
                     .first()
                     .map_or(style.font_size * 0.8, |line| line.baseline);
                 TextMetrics {
-                    width: layout.width.max(1.0),
+                    width: layout.width,
                     height,
                     ascent,
                     descent: (height - ascent).max(0.0),
                 }
             }
             Err(_) => TextMetrics {
-                width: (text.chars().count() as f32 * style.font_size * 0.6).max(1.0),
+                width: text.chars().count() as f32 * style.font_size * 0.6,
                 height: (style.font_size * 1.2).max(1.0),
                 ascent: style.font_size * 0.8,
                 descent: style.font_size * 0.2,

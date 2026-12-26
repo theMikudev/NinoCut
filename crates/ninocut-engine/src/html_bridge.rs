@@ -170,7 +170,7 @@ impl TextMeasurer for HtmlMeasurer<'_> {
                     .first()
                     .map_or(style.font_size * 0.8, |line| line.baseline);
                 TextMetrics {
-                    width: layout.width.max(1.0),
+                    width: layout.width,
                     height,
                     ascent,
                     descent: (height - ascent).max(0.0),
@@ -179,10 +179,9 @@ impl TextMeasurer for HtmlMeasurer<'_> {
             Err(_) => {
                 let spaces = text.bytes().filter(|byte| *byte == b' ').count();
                 TextMetrics {
-                    width: (text.chars().count() as f32
+                    width: text.chars().count() as f32
                         * (style.font_size * 0.6 + finite_or_zero(style.letter_spacing))
-                        + spaces as f32 * effective_word_spacing)
-                        .max(1.0),
+                        + spaces as f32 * effective_word_spacing,
                     height: (style.font_size * 1.2).max(1.0),
                     ascent: style.font_size * 0.8,
                     descent: style.font_size * 0.2,
@@ -2748,6 +2747,38 @@ mod tests {
             actual.x,
             actual.y
         );
+    }
+
+    #[test]
+    fn html_measurer_keeps_non_positive_measured_width_unfloored() {
+        let mut fonts = ninocut_text::FontBook::empty();
+        fonts
+            .load_bytes(
+                "NotoSans-Regular.ttf",
+                include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf").to_vec(),
+            )
+            .expect("bundled font loads");
+        let text = std::sync::Mutex::new(ninocut_text::TextRenderer::new(fonts));
+        let style = ninocut_html::style::TextStyle {
+            font_family: vec!["Noto Sans".to_owned()],
+            font_size: 24.0,
+            font_weight: 400,
+            font_style: ninocut_html::style::FontStyle::Normal,
+            line_height: 32.0,
+            letter_spacing: -100.0,
+            word_spacing: 0.0,
+            text_indent: 0.0,
+            color: ninocut_core::Color::WHITE,
+            text_align: ninocut_html::style::TextAlign::Left,
+            text_transform: ninocut_html::style::TextTransform::None,
+            white_space: ninocut_html::style::WhiteSpace::Normal,
+            overflow_wrap: ninocut_html::style::OverflowWrap::Normal,
+            word_break: ninocut_html::style::WordBreak::Normal,
+        };
+        let measurer = super::HtmlMeasurer { text: &text };
+        let metrics = ninocut_html::TextMeasurer::measure(&measurer, " ", &style);
+        assert_eq!(metrics.width, 0.0);
+        assert!(metrics.height >= 1.0);
     }
 
     #[test]

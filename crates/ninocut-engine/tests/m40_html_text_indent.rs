@@ -122,7 +122,7 @@ impl TextMeasurer for TestMeasurer<'_> {
                     .first()
                     .map_or(style.font_size * 0.8, |line| line.baseline);
                 TextMetrics {
-                    width: layout.width.max(1.0),
+                    width: layout.width,
                     height,
                     ascent,
                     descent: (height - ascent).max(0.0),
@@ -130,8 +130,7 @@ impl TextMeasurer for TestMeasurer<'_> {
             }
             Err(_) => TextMetrics {
                 width: (text.chars().count() as f32
-                    * (style.font_size * 0.6 + finite_or_zero(style.letter_spacing)))
-                    .max(1.0),
+                    * (style.font_size * 0.6 + finite_or_zero(style.letter_spacing))),
                 height: (style.font_size * 1.2).max(1.0),
                 ascent: style.font_size * 0.8,
                 descent: style.font_size * 0.2,

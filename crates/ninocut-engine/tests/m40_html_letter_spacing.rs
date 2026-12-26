@@ -113,7 +113,7 @@ impl TextMeasurer for TestMeasurer<'_> {
                     .first()
                     .map_or(style.font_size * 0.8, |line| line.baseline);
                 TextMetrics {
-                    width: layout.width.max(1.0),
+                    width: layout.width,
                     height,
                     ascent,
                     descent: (height - ascent).max(0.0),
@@ -121,8 +121,7 @@ impl TextMeasurer for TestMeasurer<'_> {
             }
             Err(_) => TextMetrics {
                 width: (text.chars().count() as f32
-                    * (style.font_size * 0.6 + style.letter_spacing))
-                    .max(1.0),
+                    * (style.font_size * 0.6 + style.letter_spacing)),
                 height: (style.font_size * 1.2).max(1.0),
                 ascent: style.font_size * 0.8,
                 descent: style.font_size * 0.2,
@@ -796,5 +795,62 @@ fn invalid_and_unsupported_letter_spacing_warn_typed_and_keep_fallback_style() {
         }),
         "{:?}",
         rendered.warnings
+    );
+}
+
+#[test]
+fn space_width_fallback_uses_unfloored_html_measurer_width() {
+    let font_size = 24.0;
+    let mut renderer = TextRenderer::new(font_book());
+    let mut base_native = CrateTextStyle::new("Noto Sans", font_size);
+    base_native.line_height = 32.0 / font_size;
+    let base_space = renderer
+        .layout(" ", &base_native)
+        .expect("base space layout")
+        .width;
+    let letter_spacing = -(base_space + 1.0);
+    let mut native = CrateTextStyle::new("Noto Sans", font_size);
+    native.line_height = 32.0 / font_size;
+    native.letter_spacing = letter_spacing;
+    let space_width = renderer
+        .layout(" ", &native)
+        .expect("collapsed space layout")
+        .width;
+    assert_eq!(space_width, 0.0);
+    let word_width = renderer
+        .layout("WW", &native)
+        .expect("word layout")
+        .width;
+    assert!(word_width > 0.0);
+    let fallback_space = font_size * 0.5;
+    let container_width = 2.0 * word_width + 0.5 * (1.0 + fallback_space);
+    let markup = format!(
+        r#"<style>
+            body {{ margin: 0; }}
+            #target {{
+                position: absolute; left: 10px; top: 10px;
+                width: {container_width:.6}px;
+                font-family: 'Noto Sans'; font-size: 24px; line-height: 32px;
+                color: #ffffff; white-space: normal;
+                letter-spacing: {letter_spacing:.6}px;
+            }}
+        </style><body><div id="target">WW WW</div></body>"#
+    );
+    let size = Vec2::new(300.0, 120.0);
+    let (mut scene, host) = scene_with_html("letter-spacing-space-fallback", &markup, size);
+    let text = Mutex::new(TextRenderer::new(font_book()));
+    let (created, _) =
+        materialize_html_report(&mut scene, &host, &text).expect("materialize HTML");
+    assert!(scene.node(&id("html:target:text-0")).is_some());
+    assert!(
+        scene.node(&id("html:target:text-1")).is_some(),
+        "fallback space width must force a second line: {created:?}"
+    );
+    assert_eq!(
+        created
+            .iter()
+            .filter(|created_id| created_id.as_str().contains(":text-"))
+            .count(),
+        2
     );
 }
