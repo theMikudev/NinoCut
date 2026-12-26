@@ -125,6 +125,16 @@ pub struct TextLine {
     /// not U+0020 word-separator characters and do not receive word-spacing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tab_generated_space_offsets: Vec<usize>,
+    /// Extra spacing per justifiable collapsed U+0020 word-separator space
+    /// inside `text`, added by CSS `text-align: justify` on soft-wrapped
+    /// non-final lines. Zero (and omitted from serialization) when this line
+    /// fragment was not justified or contains no justifiable space separator.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub justify_extra_space: f32,
+}
+
+fn is_zero_f32(value: &f32) -> bool {
+    *value == 0.0
 }
 
 /// A text run box payload.
@@ -3313,6 +3323,7 @@ impl<'a> Engine<'a> {
                         line_available,
                         align,
                         height,
+                        false,
                     );
                     line.clear();
                 }
@@ -3478,6 +3489,7 @@ impl<'a> Engine<'a> {
                     line_available,
                     align,
                     height,
+                    true,
                 );
                 total_height += height;
                 line_top += height;
@@ -3533,6 +3545,7 @@ impl<'a> Engine<'a> {
                 line_available,
                 align,
                 height,
+                false,
             );
             total_height += height;
         }
@@ -3540,6 +3553,7 @@ impl<'a> Engine<'a> {
         total_height
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn place_inline_line(
         &mut self,
         line: &mut Vec<Piece>,
@@ -3548,6 +3562,7 @@ impl<'a> Engine<'a> {
         available_width: f32,
         align: TextAlign,
         line_height: f32,
+        soft_wrapped: bool,
     ) {
         let mut line_width = 0.0;
         for (index, piece) in line.iter().enumerate() {
@@ -3557,6 +3572,31 @@ impl<'a> Engine<'a> {
             }
             line_width += advance;
         }
+        let justify = soft_wrapped && align == TextAlign::Justify;
+        let eligible_gaps = if justify {
+            line.iter()
+                .enumerate()
+                .skip(1)
+                .filter(|(_, piece)| Self::justifiable_gap(piece))
+                .count()
+        } else {
+            0
+        };
+        let leftover = available_width - line_width;
+        let justify_extra = if justify
+            && eligible_gaps > 0
+            && leftover.is_finite()
+            && leftover > 0.0
+        {
+            let extra = leftover / eligible_gaps as f32;
+            if extra.is_finite() && extra > 0.0 {
+                extra
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
         let offset = match align {
             TextAlign::Center => ((available_width - line_width) / 2.0).max(0.0),
             TextAlign::Right => (available_width - line_width).max(0.0),
@@ -3564,8 +3604,18 @@ impl<'a> Engine<'a> {
         };
         let mut cursor = x + offset;
         for (index, piece) in line.iter().enumerate() {
+            let gap_extra =
+                if justify_extra > 0.0 && index > 0 && Self::justifiable_gap(piece) {
+                    justify_extra
+                } else {
+                    0.0
+                };
             if index > 0 && piece.space_before {
-                cursor += piece.space_width;
+                if gap_extra > 0.0 {
+                    cursor += piece.space_width + gap_extra;
+                } else {
+                    cursor += piece.space_width;
+                }
             }
             match piece.kind {
                 PieceKind::Text => {
@@ -3596,6 +3646,7 @@ impl<'a> Engine<'a> {
                         rect,
                         separator,
                         &piece.word_spacing_skips,
+                        gap_extra,
                     );
                     for ancestor in &piece.ancestors {
                         self.push_fragment(*ancestor, Rect::new(cursor, line_top, piece.metrics.width, line_height));
@@ -3629,6 +3680,13 @@ impl<'a> Engine<'a> {
         }
     }
 
+    fn justifiable_gap(piece: &Piece) -> bool {
+        matches!(piece.kind, PieceKind::Text)
+            && piece.space_before
+            && piece.white_space.collapses_spaces()
+            && piece.space_width > 0.0
+    }
+
     fn push_text_fragment(
         &mut self,
         id: BoxId,
@@ -3636,6 +3694,7 @@ impl<'a> Engine<'a> {
         rect: Rect,
         separator: &str,
         word_spacing_skips: &[usize],
+        justify_gap_extra: f32,
     ) {
         let Some(layout_box) = self.boxes.get_mut(id.index()) else {
             return;
@@ -3651,6 +3710,9 @@ impl<'a> Engine<'a> {
             if let Some(line) = run.lines.last_mut() {
                 if !line.text.is_empty() {
                     line.text.push_str(separator);
+                    if separator == " " && justify_gap_extra > 0.0 {
+                        line.justify_extra_space = justify_gap_extra;
+                    }
                 }
                 let base_offset = line.text.len();
                 if !word_spacing_skips.is_empty() {
@@ -3665,6 +3727,7 @@ impl<'a> Engine<'a> {
                 text: text.to_owned(),
                 rect,
                 tab_generated_space_offsets: word_spacing_skips.to_vec(),
+                justify_extra_space: 0.0,
             });
         }
         layout_box.content = if had_lines {
