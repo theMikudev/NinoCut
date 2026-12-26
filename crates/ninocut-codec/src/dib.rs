@@ -1048,7 +1048,7 @@ mod tests {
             } else {
                 src_off_y
             };
-            let src_y = op
+            let src_y = params
                 .src_y
                 .checked_add(src_off_y)
                 .ok_or_else(|| decode_error(codec, "source y coordinate overflows"))?;
@@ -1065,7 +1065,7 @@ mod tests {
                 } else {
                     src_off_x
                 };
-                let src_x = op
+                let src_x = params
                     .src_x
                     .checked_add(src_off_x)
                     .ok_or_else(|| decode_error(codec, "source x coordinate overflows"))?;
@@ -1184,7 +1184,7 @@ mod tests {
     impl Case {
         fn params<'a>(&self, info: &'a DibInfo, bits: &'a [u8]) -> RasterOp<'a> {
             RasterOp {
-                info,
+                info: info.clone(),
                 bits,
                 src_x: self.src_x,
                 src_y: self.src_y,
