@@ -9,6 +9,8 @@ may contain breaking changes.
 
 ### Added
 
+- **CSS text-indent v1 (M40, branch CI 51874596429):** inherited `text-indent` with the same syntax, calc context and typed diagnostics/fallback as letter/word-spacing (initial/normal 0px, signed px/em/rem and absolute-unit `calc()`; percentages/malformed values typed `html_invalid_value`, unsupported keywords/units typed `html_unsupported_value`). Applies as a start-edge first-line margin to each inline formatting run of a normal-flow block container: first line starts at content left + indent and wraps within `max(0, width - indent)`, later lines use full width, negative values shift left and widen the first line; alignment resolves inside the indented first-line box (`justify` still lays out as `left`). Flows through white-space modes, overflow-wrap/word-break, inline inheritance/overrides, forced states and flex/grid/inline-block intrinsic sizing; default/0px rendering stays pixel-identical. Static HTML rendering applies the indent, materialized text nodes bake it into geometry (non-zero effective block-container indents emit `html_materialized_text_indent_unsupported`), semantic export emits computed text-indent on flattened lines with approximate `html.text_indent` parity. Limits: left/start-edge only (no RTL), percentages unsupported, out-of-flow descendants split inline runs and restart first-line indentation. Docs/skills/tests updated; merge-verification CI 51880769240 Linux+Windows green.
+
 - **CSS word-spacing v1 (M40, branch CI 51847976156):** inherited
   `word-spacing` (`normal`/0px initial, signed px/em/rem and absolute-unit
   `calc()`, typed diagnostics/fallback) applies U+0020 word separators across
@@ -458,6 +460,8 @@ may contain breaking changes.
   skills/tests updated. Branch CI 50905280196 Linux+Windows green.
 
 ### Fixed
+
+- **EMF/WMF raster work budget and CSS font-size/tab overflow guards (branch CI 51871757077):** EMF/WMF composite raster operations are charged against a cumulative clipped destination-pixel budget (268,435,456 pixels per codec) with a preflight pass before canvas allocation and a typed `Unsupported` error, preventing amplified work from repeated tiny/overlapping blits; HTML/CSS `font-size` (longhand, shorthand, calc, keywords, keyframes, inheritance, root font options) is validated/clamped to finite positive `<= 4096px` matching native text `MAX_FONT_SIZE` with `html_invalid_value` diagnostics/fallback, and tab expansion is bounded to at most eight base-space advances per tab with non-finite space widths using a finite fallback. Docs/skills/tests updated; merge-verification CI 51879715886 Linux+Windows green.
 
 - **HTML text width clamping for negative/non-finite metrics (branch CI 51858120675):** HTML layout, intrinsic sizing and inline measurement now clamp all measured text widths to finite values `>= 0` (non-finite to 0) via shared helpers, preventing negative/non-finite box and fragment rects under extreme negative `letter-spacing`/`word-spacing`; default/zero-spacing behavior is unchanged and tests cover white-space modes, auto/absolute/inline-block/flex/grid/inline fragments and non-finite measurers.
 

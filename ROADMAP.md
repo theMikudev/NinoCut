@@ -2466,9 +2466,30 @@ diagnostics. space keeps image size, floor(area/image) tiles pinned to origin-
   approximate `html.word_spacing` parity; materialized text nodes cannot
   paint word spacing and emit one typed
   `html_materialized_word_spacing_unsupported` warning per affected run.
-  Limits: inherit/initial/unset keywords and text-indent remain unsupported.
+  Limits: inherit/initial/unset keywords remain unsupported (text-indent is
+  handled by the separate text-indent v1 entry below).
   HTML/engine tests, docs/skills and warning tables updated; Linux+Windows
   CI green.
+- **CSS text-indent v1 (implemented, branch CI 51874596429):** inherited
+  `text-indent` (initial/normal = 0px, signed px/em/rem and absolute-unit
+  `calc()`, same typed diagnostics/fallback as letter/word-spacing)
+  applies a start-edge margin to the first formatted line of each inline
+  formatting run of a normal-flow block container: first line starts at
+  content left + indent and wraps within `max(0, width - indent)`; later
+  lines use full width; negative values shift left and widen the first line.
+  Alignment resolves within the indented first-line box (`justify` lays out
+  like `left`). Flows into wrapping, white-space modes, overflow-wrap/
+  word-break, inline inheritance/overrides, forced states and
+  flex/grid/inline-block intrinsic width/height sizing; `0px`/normal
+  rendering is pixel-identical. Static rendering applies the indent;
+  materialized text bakes it into line placement/wrapping and emits
+  `html_materialized_text_indent_unsupported` for non-zero effective
+  block-container indents (native SceneTextStyle has no text-indent);
+  semantic export emits computed text-indent on flattened lines with
+  approximate `html.text_indent` parity. Limits: left/start-edge only (no
+  RTL), percentage indents unsupported, out-of-flow descendants split inline
+  runs so a later inline run restarts indentation. Docs/skills/tests updated;
+  merge-verification CI 51880769240 Linux+Windows green.
 
 ### Cross-milestone audit hardening (implemented 2026-12-24)
 
@@ -2662,6 +2683,8 @@ Seven read-only audits on M37–M40 work and four fix branches landed:
 - **HTML negative/non-finite text width clamping (implemented, branch CI 51858120675):** shared `clamped_measured_width`/`clamped_text_metrics` helpers clamp measured, intrinsic and inline text widths to finite `>= 0` (non-finite -> 0) across normal/nowrap/pre/pre-wrap/break-spaces, auto/absolute/inline-block/flex/grid and inline fragments; default/zero-spacing rendering unchanged; tests cover extreme negative `letter-spacing`/`word-spacing` and non-finite measurers.
 - **CLI asset/plugin performance hardening (implemented, branch CI 51861961877):** shared bounded `AssetHashCache` (64 MiB per-file / 512 MiB total, canonical-path dedup, no partial hashes) reused by `asset list` (with single-pass reference map) and project context; `asset import` keeps full hashing. `plugin list` uses `PluginRegistry::read_only` + `list_metadata` (no registry dir creation, no WASM/skills reads). WasmHost caches verified entries keyed by `(plugin id, lowercase checksum, entrypoint)` with file-metadata fingerprint validation (length, timestamps, Unix dev/ino/ctime, Windows attributes) so repeat attachments validate once while tampering re-verifies; unsigned/invalid modules still uncached. Tests/docs updated.
 - **Codec hot-path performance (implemented, branch CI 51861718683):** MP3 gapless trim in place (`copy_within` + `truncate`); DDS full 4x4 blocks copy four 16-byte rows via `as_flattened`/`copy_from_slice` (edge blocks unchanged); EXR `srgb8_to_linear` uses a `OnceLock<[f32;256]>` LUT with the exact f64 formula (all 256 entries bit-identical; `linear_to_srgb8` intentionally unchanged); DIB composition gets a 1:1 non-blend row-copy fast path preserving clipping/mirroring/strides/blend/general scaling. Tests cover LUT entries, block layouts and DIB parity.
+- **EMF/WMF raster work budget and CSS font-size/tab overflow guards (implemented, branch CI 51871757077):** EMF/WMF raster blits now pass validated `RasterOp` descriptors to a shared `compose_raster` charged against a cumulative `RasterWorkBudget` of 268,435,456 clipped destination pixels per decode (preflight before canvas allocation; overruns return typed `Unsupported`, and DIB 1:1 non-blend fast path stays). HTML font sizes (longhand/shorthand/calc/keywords/keyframes/inheritance/root font options) are validated/clamped to finite positive `<= 4096px` matching native `MAX_FONT_SIZE` with `html_invalid_value` diagnostics/fallback; tab expansion caps at eight base-space advances with a bounded safe fallback for overflow/non-finite values. Docs/skills/tests updated; merge-verification CI 51879715886 Linux+Windows green.
+- **Post-M40 audit remaining performance follow-ups (not yet implemented):** selected large perf findings deferred for focused future branches: (opt-engine) 3D scene deep-clone and texture decode/upload per frame in `ninocut-3d`, plugin-effect GPU path blocking readback and per-effect/frame texture churn in `ninocut-render/src/gpu.rs`, uncached HTML/text line rasterization per frame, `ComputedStyle`/`TextStyle`/`TextLayout` clones, O(glyphs x tabs) skip-offset scan, per-pass GPU arena/uniform allocation and per-node deep clone; (opt-cli) repeated full process scans in session `load`/watcher probe, workflow checkpoint write/validate/re-read per step, CLI envelope schema reparse/Value intermediate, duplicate plugin metadata reads in `collect`; (opt-codec) render cache key hashing full scene/all asset pixels per frame, whole-file reads in `probe_media_path` for many containers, EXR/HDR/BC6H per-channel `f64::powf` (`linear_to_srgb8` intentionally unchanged), DIB general-path per-pixel division, PCM16/float multi-buffer allocations, MP4/Matroska duplicate buffers, MP4 FLAC double parse, Matroska FLAC concat and DDS edge-block copies.
 - **Project context determinism test (implemented, branch CI 51855182637):** `project_context_reports_sections_deterministically` flushes pending watcher session state with `session update --label` before capturing two read-only `project context` outputs, eliminating the Windows flake from asynchronous watcher `seq` advancement between calls (issues #31/#32; no product behavior change).
 
 ## 11. Status and change policy
