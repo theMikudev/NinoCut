@@ -2576,7 +2576,10 @@ fn layout_line_ascent(
 /// formatting context for `dom`. Matches layout: inline elements pass their
 /// computed value through to descendants, but only the nearest non-inline
 /// ancestor's computed value applies to its first formatted line.
-pub(crate) fn effective_block_text_indent(compilation: &Compilation, dom: NodeId) -> f32 {
+pub(crate) fn effective_block_text_indent(
+    compilation: &Compilation,
+    dom: ninocut_html::NodeId,
+) -> f32 {
     let mut current = Some(dom);
     while let Some(node) = current {
         if let Some(style) = compilation.style(node) {
