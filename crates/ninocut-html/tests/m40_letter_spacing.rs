@@ -182,6 +182,10 @@ fn letter_spacing_parses_units_calc_and_rejects_invalid_and_unsupported_values()
         ("calc(calc(1rem - 2px) * 0.5)", 15.0),
         ("calc(-1em + 4px)", -16.0),
         ("calc(2 * (0.1em + 1px))", 6.0),
+        ("min(1px, 2em)", 1.0),
+        ("max(1px, 2em)", 40.0),
+        ("clamp(10px, 1em, 30px)", 20.0),
+        ("calc(min(2em, 100px) + max(1px, 10px))", 30.0),
     ] {
         let value = parse_letter_spacing(input, context);
         assert!(
@@ -227,9 +231,7 @@ fn letter_spacing_parses_units_calc_and_rejects_invalid_and_unsupported_values()
         ("revert", "keyword \"revert\""),
         ("calc(1pt)", "unit 'pt' is not supported"),
         ("calc(1ch)", "unit 'ch' is not supported"),
-        ("min(1px, 2px)", "only calc() is supported as a function"),
-        ("max(1px, 2px)", "only calc() is supported as a function"),
-        ("clamp(1px, 2px, 3px)", "only calc() is supported as a function"),
+        ("foo(1px)", "only calc(), min(), max(), and clamp() are supported as functions"),
     ] {
         assert_unsupported(input, message_part);
     }
@@ -332,7 +334,7 @@ fn letter_spacing_diagnostics_are_typed_and_preserve_fallback_values() {
         "#unsupported-initial",
         "#unsupported-unset",
         "#unsupported-calc-pt",
-        "#unsupported-min",
+        "#unsupported-fn",
     ];
     let mut html = String::new();
     for selector in invalid_selectors.iter().chain(unsupported_selectors.iter()) {
@@ -365,7 +367,7 @@ fn letter_spacing_diagnostics_are_typed_and_preserve_fallback_values() {
             #unsupported-initial { letter-spacing: 2px; letter-spacing: initial; }
             #unsupported-unset { letter-spacing: 2px; letter-spacing: unset; }
             #unsupported-calc-pt { letter-spacing: 2px; letter-spacing: calc(1pt); }
-            #unsupported-min { letter-spacing: 2px; letter-spacing: min(1px, 2px); }
+            #unsupported-fn { letter-spacing: 2px; letter-spacing: foo(1px); }
         "#
     );
     let compilation = compile_html(&html, "");

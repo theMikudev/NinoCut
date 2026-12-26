@@ -226,7 +226,7 @@ fn emit_element(
     let origin_box = html_bridge::background_box_rect(layout_box, style.background_origin.as_box());
     let background_area = Vec2::new(origin_box.width, origin_box.height);
     let background_image_size =
-        html_bridge::resolve_background_size(style.background_size, background_area)
+        html_bridge::resolve_background_size(&style.background_size, background_area)
             .unwrap_or(background_area);
     match &style.background_image {
         BackgroundImage::None => {}
@@ -258,12 +258,12 @@ fn emit_element(
         css.push(
             "background-position",
             &background_position_css(
-                style.background_position,
+                &style.background_position,
                 background_area,
                 background_image_size,
             ),
         );
-        css.push("background-size", &background_size_css(style.background_size));
+        css.push("background-size", &background_size_css(&style.background_size));
         css.push("background-repeat", &style.background_repeat.as_css());
         add_feature(
             features,
@@ -764,25 +764,26 @@ fn radial_gradient_css(gradient: &RadialGradient, image_size: Vec2) -> String {
     )
 }
 
-fn dimension_css(dimension: Dimension) -> Option<String> {
+fn dimension_css(dimension: &Dimension) -> Option<String> {
     match dimension {
-        Dimension::Px(value) if value.is_finite() => Some(format!("{}px", number(value))),
+        Dimension::Px(value) if value.is_finite() => Some(format!("{}px", number(*value))),
         Dimension::Percent(fraction) if fraction.is_finite() => {
             Some(format!("{}%", number(fraction * 100.0)))
         }
         Dimension::Calc { px, percent } if px.is_finite() && percent.is_finite() => {
-            if percent == 0.0 {
-                Some(format!("{}px", number(px)))
-            } else if px == 0.0 {
+            if *percent == 0.0 {
+                Some(format!("{}px", number(*px)))
+            } else if *px == 0.0 {
                 Some(format!("{}%", number(percent * 100.0)))
             } else {
                 Some(format!(
                     "calc({}px + {}%)",
-                    number(px),
+                    number(*px),
                     number(percent * 100.0)
                 ))
             }
         }
+        Dimension::Math(function) => Some(function.to_css()),
         _ => None,
     }
 }
@@ -796,64 +797,64 @@ fn edge_css(edge: BackgroundEdge) -> &'static str {
     }
 }
 
-fn background_position_axis_css(component: BackgroundPositionComponent) -> String {
+fn background_position_axis_css(component: &BackgroundPositionComponent) -> String {
     match component {
         BackgroundPositionComponent::Relative(dimension) => {
             dimension_css(dimension).unwrap_or_else(|| "0%".to_owned())
         }
         BackgroundPositionComponent::Edge { edge, offset } => format!(
             "{} {}",
-            edge_css(edge),
+            edge_css(*edge),
             dimension_css(offset).unwrap_or_else(|| "0px".to_owned())
         ),
     }
 }
 
 fn background_position_css(
-    position: BackgroundPosition,
+    position: &BackgroundPosition,
     area: Vec2,
     image: Vec2,
 ) -> String {
     let x_edge = matches!(
-        position.x,
+        &position.x,
         BackgroundPositionComponent::Edge { .. }
     );
     let y_edge = matches!(
-        position.y,
+        &position.y,
         BackgroundPositionComponent::Edge { .. }
     );
     if !x_edge && !y_edge {
-        return format!("{} {}", background_position_axis_css(position.x), background_position_axis_css(position.y));
+        return format!("{} {}", background_position_axis_css(&position.x), background_position_axis_css(&position.y));
     }
     if x_edge && y_edge {
-        return format!("{} {}", background_position_axis_css(position.x), background_position_axis_css(position.y));
+        return format!("{} {}", background_position_axis_css(&position.x), background_position_axis_css(&position.y));
     }
     match html_bridge::resolve_background_position(position, area, image) {
         Some(offset) => format!("{}px {}px", number(offset.x), number(offset.y)),
         None => format!(
             "{} {}",
-            background_position_axis_css(position.x),
-            background_position_axis_css(position.y)
+            background_position_axis_css(&position.x),
+            background_position_axis_css(&position.y)
         ),
     }
 }
 
-fn background_size_component_css(value: Option<Dimension>) -> String {
+fn background_size_component_css(value: Option<&Dimension>) -> String {
     match value {
         Some(dimension) => dimension_css(dimension).unwrap_or_else(|| "auto".to_owned()),
         None => "auto".to_owned(),
     }
 }
 
-fn background_size_css(size: BackgroundSize) -> String {
+fn background_size_css(size: &BackgroundSize) -> String {
     match size {
         BackgroundSize::Auto => "auto".to_owned(),
         BackgroundSize::Cover => "cover".to_owned(),
         BackgroundSize::Contain => "contain".to_owned(),
         BackgroundSize::Explicit { width, height } => format!(
             "{} {}",
-            background_size_component_css(width),
-            background_size_component_css(height)
+            background_size_component_css(width.as_ref()),
+            background_size_component_css(height.as_ref())
         ),
     }
 }

@@ -630,20 +630,20 @@ fn paint_data_gradients_shadows_and_transforms() {
     assert_eq!(style.text_shadows[0].color.to_srgba8(), [0, 0, 0, 255]);
     assert_eq!(style.border_radius.top_left.x.resolve(1.0), Some(8.0));
     assert_eq!(style.transform.len(), 3);
-    match style.transform[0] {
+    match &style.transform[0] {
         ninocut_html::TransformOp::TranslateX(dimension) => {
             assert_eq!(dimension.resolve(1.0), Some(10.0));
         }
         other => panic!("unexpected transform: {other:?}"),
     }
-    match style.transform[1] {
-        ninocut_html::TransformOp::Rotate(degrees) => approx(degrees, 45.0),
+    match &style.transform[1] {
+        ninocut_html::TransformOp::Rotate(degrees) => approx(*degrees, 45.0),
         other => panic!("unexpected transform: {other:?}"),
     }
-    match style.transform[2] {
+    match &style.transform[2] {
         ninocut_html::TransformOp::Scale { x, y } => {
-            approx(x, 2.0);
-            approx(y, 3.0);
+            approx(*x, 2.0);
+            approx(*y, 3.0);
         }
         other => panic!("unexpected transform: {other:?}"),
     }
@@ -2251,24 +2251,24 @@ fn transform_skew_functions_map_angles_to_css_axes() {
     .expect("compile");
     let style = compilation.style(element(&compilation, "sk")).expect("style");
     assert_eq!(style.transform.len(), 3);
-    match style.transform[0] {
+    match &style.transform[0] {
         ninocut_html::TransformOp::Skew { x, y } => {
-            approx(x, 10.0);
-            approx(y, 0.0);
+            approx(*x, 10.0);
+            approx(*y, 0.0);
         }
         other => panic!("unexpected skewX transform: {other:?}"),
     }
-    match style.transform[1] {
+    match &style.transform[1] {
         ninocut_html::TransformOp::Skew { x, y } => {
-            approx(x, 0.0);
-            approx(y, 20.0);
+            approx(*x, 0.0);
+            approx(*y, 20.0);
         }
         other => panic!("unexpected skewY transform: {other:?}"),
     }
-    match style.transform[2] {
+    match &style.transform[2] {
         ninocut_html::TransformOp::Skew { x, y } => {
-            approx(x, 30.0);
-            approx(y, 40.0);
+            approx(*x, 30.0);
+            approx(*y, 40.0);
         }
         other => panic!("unexpected skew transform: {other:?}"),
     }

@@ -488,6 +488,7 @@ pub use css::selector::{
     AttributeOperator, AttributeSelector, Combinator, CompoundSelector, PseudoClass, Selector,
     SelectorPart, Specificity,
 };
+pub use css::calc::{MathExpr, MathFunction};
 pub use css::values::{
     is_supported_property, parse_declared_value, PropertyId, PropertyValue, ValueContext,
     MAX_FONT_SIZE,
