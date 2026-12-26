@@ -462,7 +462,7 @@ fn clamped_text_metrics(mut metrics: TextMetrics) -> TextMetrics {
 
 /// Find the longest UTF-8 scalar-boundary prefix of `text` whose measured width
 /// fits in `max_width` (with the layout 0.01px tolerance). Returns `None` when
-/// not even the first scalar fits, including negative budgets.
+/// no prefix fits, including negative budgets.
 fn fitting_prefix(
     text: &str,
     max_width: f32,
@@ -473,14 +473,26 @@ fn fitting_prefix(
     Some((len, metrics.width.max(0.0)))
 }
 
+/// Whether letter- or word-spacing can shrink prefix advances as characters
+/// are appended, which makes measured prefix widths non-monotonic.
+fn prefix_widths_may_shrink(style: &TextStyle) -> bool {
+    !(style.letter_spacing >= 0.0
+        && style.letter_spacing.is_finite()
+        && style.word_spacing >= 0.0
+        && style.word_spacing.is_finite())
+}
+
 /// Longest UTF-8 scalar-boundary prefix whose measured width fits in
 /// `max_width`, together with that prefix's full metrics.
 ///
-/// The search gallops scalar boundaries from the start of the text and stops
-/// as soon as a prefix exceeds the budget, so splitting a long unbroken token
-/// across many lines never measures or scans the whole remaining suffix on
-/// every split. Measurements are reused by the caller when it creates the
-/// prefix piece.
+/// With non-negative finite spacing, widths are monotonic and the search
+/// gallops scalar boundaries from the start of the text and stops as soon as a
+/// prefix exceeds the budget, so splitting a long unbroken token across many
+/// lines never measures or scans the whole remaining suffix on every split.
+/// When negative or non-finite spacing can make prefix widths shrink, every
+/// scalar boundary is measured instead so the longest fitting prefix is still
+/// found. Measurements are reused by the caller when it creates the prefix
+/// piece.
 fn fitting_prefix_metrics(
     text: &str,
     max_width: f32,
@@ -489,6 +501,24 @@ fn fitting_prefix_metrics(
 ) -> Option<(usize, TextMetrics)> {
     if text.is_empty() || !max_width.is_finite() || max_width < 0.0 {
         return None;
+    }
+    if prefix_widths_may_shrink(style) {
+        let full_metrics = clamped_text_metrics(measurer.measure(text, style));
+        if full_metrics.width <= max_width + 0.01 {
+            return Some((text.len(), full_metrics));
+        }
+        let mut best: Option<(usize, TextMetrics)> = None;
+        for (offset, character) in text.char_indices() {
+            let len = offset + character.len_utf8();
+            if len >= text.len() {
+                break;
+            }
+            let metrics = clamped_text_metrics(measurer.measure(&text[..len], style));
+            if metrics.width <= max_width + 0.01 {
+                best = Some((len, metrics));
+            }
+        }
+        return best;
     }
     let first_len = first_scalar_len(text);
     let first_metrics = clamped_text_metrics(measurer.measure(&text[..first_len], style));
@@ -1113,7 +1143,8 @@ fn text_max_content_width(run: &TextRun, measurer: &dyn TextMeasurer) -> f32 {
     let style = &run.style;
     match style.white_space {
         WhiteSpace::Normal => {
-            let (words, _, _) = tokenize_words(&run.text);
+            let text = transform_text(&run.text, style.text_transform);
+            let (words, _, _) = tokenize_words(&text);
             if words.is_empty() {
                 return 0.0;
             }
@@ -1147,11 +1178,11 @@ fn text_intrinsic_width(run: &TextRun, measurer: &dyn TextMeasurer) -> f32 {
     let style = &run.style;
     match style.white_space {
         WhiteSpace::Normal => {
+            let text = transform_text(&run.text, style.text_transform);
             if breaks_everywhere_for_intrinsic(style) {
-                let text = transform_text(&run.text, style.text_transform);
                 return widest_scalar_width(&text, style, measurer);
             }
-            let (words, _, _) = tokenize_words(&run.text);
+            let (words, _, _) = tokenize_words(&text);
             let mut width = 0.0f32;
             for word in words {
                 width = width.max(clamped_measured_width(measurer.measure(&word, style).width));
@@ -1196,8 +1227,8 @@ fn text_intrinsic_height_with_indent(
     };
     match style.white_space {
         WhiteSpace::Normal => {
+            let text = transform_text(&run.text, style.text_transform);
             if breaking {
-                let text = transform_text(&run.text, style.text_transform);
                 let lines = collapsed_soft_lines_breakable(
                     &text,
                     first_width,
@@ -1208,7 +1239,7 @@ fn text_intrinsic_height_with_indent(
                 .max(1);
                 return lines as f32 * line_factor;
             }
-            let (words, _, _) = tokenize_words(&run.text);
+            let (words, _, _) = tokenize_words(&text);
             let space = measure_space(measurer, style);
             let mut line_width = 0.0f32;
             let mut lines: f32 = 1.0;
@@ -4331,10 +4362,12 @@ pub(crate) fn layout_document(
 #[cfg(test)]
 mod tests {
     use super::{
-        expand_tabs, fallback_space_width, measure_preformatted_line, measure_tab_space,
-        resolve_placement, tab_space_count, DeterministicTextMeasurer, TextMeasurer,
+        expand_tabs, fallback_space_width, fitting_prefix_metrics, measure_preformatted_line,
+        measure_tab_space, resolve_placement, tab_space_count, text_intrinsic_height_with_indent,
+        text_intrinsic_width, text_max_content_width, DeterministicTextMeasurer, TextMeasurer,
+        TextMetrics, TextRun,
     };
-    use crate::style::GridPlacement;
+    use crate::style::{GridPlacement, TextTransform, WhiteSpace};
 
     fn test_style(font_size: f32) -> crate::style::TextStyle {
         crate::style::TextStyle {
@@ -4353,6 +4386,140 @@ mod tests {
             overflow_wrap: crate::style::OverflowWrap::Normal,
             word_break: crate::style::WordBreak::Normal,
         }
+    }
+
+    struct CaseWidthMeasurer;
+
+    impl TextMeasurer for CaseWidthMeasurer {
+        fn measure(
+            &self,
+            text: &str,
+            style: &crate::style::TextStyle,
+        ) -> TextMetrics {
+            let width: f32 = text
+                .chars()
+                .map(|character| {
+                    if character == ' ' {
+                        4.0
+                    } else if character.is_uppercase() {
+                        8.0
+                    } else {
+                        2.0
+                    }
+                })
+                .sum();
+            TextMetrics {
+                width,
+                height: style.font_size * 1.2,
+                ascent: style.font_size * 0.8,
+                descent: style.font_size * 0.2,
+            }
+        }
+    }
+
+    fn normal_run(text: &str, transform: TextTransform) -> TextRun {
+        let mut style = test_style(10.0);
+        style.white_space = WhiteSpace::Normal;
+        style.text_transform = transform;
+        TextRun {
+            text: text.to_owned(),
+            lines: Vec::new(),
+            style,
+            decorations: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn normal_intrinsic_measurements_apply_text_transform() {
+        let measurer = CaseWidthMeasurer;
+
+        let upper = normal_run("ab cd", TextTransform::Uppercase);
+        assert_eq!(text_max_content_width(&upper, &measurer), 36.0);
+        assert_eq!(text_intrinsic_width(&upper, &measurer), 16.0);
+        assert_eq!(
+            text_intrinsic_height_with_indent(&upper, 20.0, 0.0, &measurer),
+            24.0
+        );
+        assert_eq!(
+            text_intrinsic_height_with_indent(&upper, 40.0, 0.0, &measurer),
+            12.0
+        );
+
+        let lower = normal_run("AB CD", TextTransform::Lowercase);
+        assert_eq!(text_max_content_width(&lower, &measurer), 12.0);
+        assert_eq!(text_intrinsic_width(&lower, &measurer), 4.0);
+        assert_eq!(
+            text_intrinsic_height_with_indent(&lower, 10.0, 0.0, &measurer),
+            24.0
+        );
+        assert_eq!(
+            text_intrinsic_height_with_indent(&lower, 30.0, 0.0, &measurer),
+            12.0
+        );
+
+        let capitalized = normal_run("ab cd", TextTransform::Capitalize);
+        assert_eq!(text_max_content_width(&capitalized, &measurer), 24.0);
+        assert_eq!(text_intrinsic_width(&capitalized, &measurer), 10.0);
+        assert_eq!(
+            text_intrinsic_height_with_indent(&capitalized, 20.0, 0.0, &measurer),
+            24.0
+        );
+        assert_eq!(
+            text_intrinsic_height_with_indent(&capitalized, 30.0, 0.0, &measurer),
+            12.0
+        );
+    }
+
+    struct ShrinkingPrefixMeasurer;
+
+    impl TextMeasurer for ShrinkingPrefixMeasurer {
+        fn measure(
+            &self,
+            text: &str,
+            style: &crate::style::TextStyle,
+        ) -> TextMetrics {
+            let width: f32 = text
+                .chars()
+                .map(|character| match character {
+                    'a' => 5.0,
+                    'b' => 7.0,
+                    'c' => -6.0,
+                    _ => 1.0,
+                })
+                .sum();
+            TextMetrics {
+                width,
+                height: style.font_size * 1.2,
+                ascent: style.font_size * 0.8,
+                descent: style.font_size * 0.2,
+            }
+        }
+    }
+
+    #[test]
+    fn fitting_prefix_metrics_scans_all_boundaries_when_widths_shrink() {
+        let measurer = ShrinkingPrefixMeasurer;
+        let mut style = test_style(10.0);
+        style.white_space = WhiteSpace::Normal;
+        style.letter_spacing = -1.0;
+        let (len, metrics) =
+            fitting_prefix_metrics("abca", 8.0, &style, &measurer).expect("fitting prefix");
+        assert_eq!(len, 3);
+        assert_eq!(metrics.width, 6.0);
+
+        assert!(fitting_prefix_metrics("abca", 0.0, &style, &measurer).is_none());
+        let (len, metrics) =
+            fitting_prefix_metrics("abca", 11.0, &style, &measurer).expect("full prefix");
+        assert_eq!(len, 4);
+        assert_eq!(metrics.width, 11.0);
+
+        let mut finite_style = style;
+        finite_style.letter_spacing = f32::NAN;
+        let (len, metrics) =
+            fitting_prefix_metrics("abca", 8.0, &finite_style, &measurer)
+                .expect("non-finite spacing prefix");
+        assert_eq!(len, 3);
+        assert_eq!(metrics.width, 6.0);
     }
 
     #[test]

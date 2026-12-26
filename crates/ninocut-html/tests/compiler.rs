@@ -906,6 +906,107 @@ fn custom_text_measurer_changes_line_breaking() {
     assert_eq!(run.lines[1].text, "cd");
 }
 
+struct CaseWidthMeasurer;
+
+impl ninocut_html::TextMeasurer for CaseWidthMeasurer {
+    fn measure(&self, text: &str, style: &ninocut_html::TextStyle) -> ninocut_html::TextMetrics {
+        let width: f32 = text
+            .chars()
+            .map(|character| {
+                if character == ' ' {
+                    4.0
+                } else if character.is_uppercase() {
+                    8.0
+                } else {
+                    2.0
+                }
+            })
+            .sum();
+        ninocut_html::TextMetrics {
+            width,
+            height: style.font_size * 1.2,
+            ascent: style.font_size * 0.8,
+            descent: style.font_size * 0.2,
+        }
+    }
+}
+
+#[test]
+fn text_transform_applies_to_normal_white_space_intrinsic_measurements() {
+    let html = r#"
+        <div id="inline-block">ab cd</div>
+        <div id="absolute">ab cd</div>
+        <div id="flex"><div id="flex-item">ab cd</div></div>
+    "#;
+    let css = r#"
+        html, body { margin: 0; }
+        #inline-block, #absolute, #flex-item {
+            font-size: 10px; line-height: 12px; white-space: normal;
+            text-transform: uppercase;
+        }
+        #inline-block { display: inline-block; }
+        #absolute { position: absolute; left: 10px; top: 10px; }
+        #flex { display: flex; align-items: flex-start; width: 200px; }
+        #flex-item { width: 20px; }
+    "#;
+    let compilation =
+        ninocut_html::compile_with_measurer(html, &[css], &options(), &CaseWidthMeasurer)
+            .expect("compile");
+    assert!(
+        compilation.diagnostics.is_empty(),
+        "{:?}",
+        compilation.diagnostics.as_slice()
+    );
+    approx(layout_box(&compilation, "inline-block").content.width, 16.0);
+    approx(layout_box(&compilation, "absolute").content.width, 36.0);
+    let flex_item = layout_box(&compilation, "flex-item");
+    approx(flex_item.content.width, 20.0);
+    approx(flex_item.content.height, 24.0);
+}
+
+struct ShrinkingPrefixMeasurer;
+
+impl ninocut_html::TextMeasurer for ShrinkingPrefixMeasurer {
+    fn measure(&self, text: &str, style: &ninocut_html::TextStyle) -> ninocut_html::TextMetrics {
+        let width: f32 = text
+            .chars()
+            .map(|character| match character {
+                'a' => 5.0,
+                'b' => 7.0,
+                'c' => -6.0,
+                _ => 1.0,
+            })
+            .sum();
+        ninocut_html::TextMetrics {
+            width,
+            height: style.font_size * 1.2,
+            ascent: style.font_size * 0.8,
+            descent: style.font_size * 0.2,
+        }
+    }
+}
+
+#[test]
+fn layout_finds_longest_fitting_prefix_with_shrinking_negative_spacing_widths() {
+    let css = r#"
+        html, body { margin: 0; }
+        #box {
+            width: 8px; font-size: 10px; line-height: 12px;
+            letter-spacing: -1px; word-break: break-all;
+        }
+    "#;
+    let compilation = ninocut_html::compile_with_measurer(
+        r#"<div id="box">abca</div>"#,
+        &[css],
+        &options(),
+        &ShrinkingPrefixMeasurer,
+    )
+    .expect("compile");
+    let run = text_run(&compilation, "box");
+    let lines: Vec<&str> = run.lines.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(lines, vec!["abc", "a"]);
+}
+
 #[test]
 fn root_font_size_and_rem_units_follow_the_root_element() {
     let mut options = options();
