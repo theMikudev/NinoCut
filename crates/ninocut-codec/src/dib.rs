@@ -997,6 +997,7 @@ pub(crate) fn compose_raster(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     fn reference_compose_raster(
         canvas: &mut [u8],
