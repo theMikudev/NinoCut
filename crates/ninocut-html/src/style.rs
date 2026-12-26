@@ -621,7 +621,9 @@ pub enum TextAlign {
     Center,
     /// Right edge.
     Right,
-    /// Justified (layout currently treats it as left).
+    /// Justified: non-final soft-wrapped lines distribute positive leftover
+    /// width across collapsed U+0020 word-separator gaps; the final line and
+    /// lines ended by hard breaks or preserved newlines align left.
     Justify,
 }
 

@@ -85,7 +85,7 @@ ninocut node update html-card --markup-file scene.html --size 640,360 --session-
 Supported subset: HTML parsing; type/class/id/attribute selectors,
 combinators, basic pseudo-classes; cascade, specificity, inheritance,
 `!important`, variables; block/inline/flex/grid/absolute/relative layout; colors,
-backgrounds, typography (including inherited `letter-spacing`/`word-spacing`/`text-indent`), text decoration,
+backgrounds, typography (including inherited `letter-spacing`/`word-spacing`/`text-indent` and `text-align: justify`), text decoration,
 radius, borders, outline, opacity,
 overflow; linear/radial backgrounds, outer/inset box shadows, text shadows, and
 CSS transforms painted around the element center. Text is shaped and rasterized
@@ -264,10 +264,9 @@ final scalar. Trailing spacing is included in line width, matching native
 `SceneTextStyle.letter_spacing` shaping; browsers may omit trailing spacing or
 differ in shaping/kerning. It participates in wrapping, white-space modes,
 8-space tab stops (based on the spaced space advance), `text-align`
-(`left`/`center`/`right`; `justify` currently lays out like `left`),
-`overflow-wrap`/`word-break`, inline nesting/inheritance/override, UTF-8
-scalar boundary breaks, flex/grid/inline-block intrinsic sizing, and forced
-states. Materialization maps computed spacing to native
+(`left`/`center`/`right`/`justify`), `overflow-wrap`/`word-break`,
+inline nesting/inheritance/override, UTF-8 scalar boundary breaks,
+flex/grid/inline-block intrinsic sizing, and forced states. Materialization maps computed spacing to native
 `SceneTextStyle.letter_spacing` on `html:<id>:text-<line>` nodes; HTML frame
 semantic export emits computed `letter-spacing` on each flattened text line
 and reports approximate `html.letter_spacing` parity when non-zero. Default,
@@ -288,8 +287,8 @@ declaration/inherited/initial; supported values never emit
 `html_unsupported_property`). Spacing is added to each laid-out U+0020
 word-separator space across collapsed spaces, literal preserved spaces
 (`pre`/`pre-wrap`/`pre-line`/`break-spaces`), wrapped lines, nested inline
-inheritance/override, `text-align` (`left`/`center`/`right`; `justify` lays
-out like `left`), `overflow-wrap`/`word-break`, UTF-8 scalar boundary breaks,
+inheritance/override, `text-align` (`left`/`center`/`right`/`justify`),
+`overflow-wrap`/`word-break`, UTF-8 scalar boundary breaks,
 forced states, and flex/grid/inline-block intrinsic sizing. Spaces generated
 by 8-column tab expansion in preserved whitespace are excluded and tab stops
 use the base space advance without word spacing; non-space break
@@ -323,9 +322,9 @@ values shift left and widen the first line. Inline element overrides do not
 change the enclosing block's first-line indent, while inline-block/flex/grid
 items apply their own inherited or overridden computed value. It participates
 in wrapping, white-space modes (`normal`/`pre`/`pre-wrap`/`pre-line`/
-`break-spaces`), `text-align` (`left`/`center`/`right`; `justify` lays
-out like `left`), `overflow-wrap`/`word-break`, UTF-8 scalar boundary
-breaks, forced states, and flex/grid/inline-block intrinsic width/height
+`break-spaces`), `text-align` (`left`/`center`/`right`/`justify`),
+`overflow-wrap`/`word-break`, UTF-8 scalar boundary breaks, forced states,
+and flex/grid/inline-block intrinsic width/height
 sizing. Appended rendering applies the indent; default, unset, `normal`, and
 `0px` rendering is pixel-identical. Limits: the indent is always applied from
 the left/start edge (no RTL indentation), percentage indents are unsupported,
@@ -339,6 +338,28 @@ block-container text-indent emits `html_materialized_text_indent_unsupported`;
 HTML frame semantic export emits `text-indent:0px` on each flattened text
 line (the indent is already baked into line placement and wrapping width) and reports
 approximate `html.text_indent` parity when non-zero.
+
+**CSS text-align justify v1:** applies to block containers whose computed
+`text-align` is `justify`; non-final soft-wrapped lines of an inline
+formatting run distribute positive leftover width equally across justifiable
+collapsed U+0020 word-separator gaps. Eligible gaps are collapsed spaces
+between text pieces (`normal`/`nowrap`/`pre-line`); preserved whitespace
+(`pre`/`pre-wrap`/`break-spaces`), tab-expanded spaces, inline
+padding/margin/borders, and atomic inline boxes are not eligible. The final
+line of a run, lines ended by `<br>` or preserved newlines, single-word or
+non-wrapping lines, overflowing lines, and lines with non-positive leftover
+stay left-aligned. Justification resolves inside the `text-indent`-adjusted
+first-line box, works with `letter-spacing`/`word-spacing`, wrapping,
+`overflow-wrap`/`word-break`, inline runs/nested fragments, `text-transform`,
+forced states, and flex/grid/inline-block intrinsic sizing without changing
+intrinsic sizes; left/center/right output stays pixel-identical. Appended HTML
+rendering paints per-fragment justified offsets deterministically, including
+text shadows and text-decoration propagation. Materialized text nodes keep
+baked fragment placement but cannot paint justified internal spacing in native
+`SceneTextStyle`, emitting `html_materialized_justify_unsupported` when a line
+carries justification expansion. HTML frame semantic export emits
+`text-align: justify` on flattened lines and approximate
+`html.text_align_justify` parity when computed `text-align` is justify.
 
 **CSS borders v1:** `border`, `border-top/right/bottom/left`,
 `border-width/style/color` shorthands and all per-side longhands are
@@ -585,6 +606,10 @@ native `SceneTextStyle`; the spacing is omitted and emits
 the enclosing block container is baked into materialized text-line placement
 and wrapping geometry, but native `SceneTextStyle` has no text-indent field, so
 materialized text also emits `html_materialized_text_indent_unsupported`.
+Justified lines keep their baked text-node placement and expanded line box,
+but native `SceneTextStyle` has no per-line justification expansion, so any
+line with justified collapsed-space expansion emits
+`html_materialized_justify_unsupported`.
 After materialization the `html`
 node is a container: its own markup is ignored, and its node opacity/blend
 compose the materialized child subtree as one isolated group, with each

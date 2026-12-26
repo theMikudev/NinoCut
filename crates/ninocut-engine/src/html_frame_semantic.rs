@@ -547,6 +547,14 @@ fn emit_text_line(
         );
     }
     css.push("text-align", text_align_css(style.text_align));
+    if style.text_align == HtmlTextAlign::Justify {
+        add_feature(
+            features,
+            "html.text_align_justify",
+            HtmlParity::Approximate,
+            "text-align: justify is emitted from computed style on flattened text lines; NinoCut expands collapsed U+0020 word-separator gaps by the positive leftover width on non-final soft-wrapped lines (excluding lines ended by hard breaks or preserved newlines, the final line, preserved whitespace, and tab-generated spaces) and carries fragment offsets in flattened line placement, while flattened white-space: pre single-line elements are not re-justified by browsers and shaping or spacing may differ",
+        );
+    }
     css.push("white-space", "pre");
     if style.overflow_wrap != OverflowWrap::Normal {
         css.push("overflow-wrap", style.overflow_wrap.as_str());

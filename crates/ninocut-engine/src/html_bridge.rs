@@ -347,6 +347,7 @@ fn materialize_box(
         if let Some(run) = &layout_box.text {
             let mut word_spacing_warned = false;
             let mut text_indent_warned = false;
+            let mut justify_warned = false;
             let effective_text_indent = effective_block_text_indent(compilation, layout_box.dom);
             for (line_index, line) in run.lines.iter().enumerate() {
                 if line.text.trim().is_empty() {
@@ -367,6 +368,17 @@ fn materialize_box(
                         "text-indent",
                     );
                     text_indent_warned = true;
+                }
+                if !justify_warned
+                    && line.justify_extra_space.is_finite()
+                    && line.justify_extra_space > 0.0
+                {
+                    push_materialize_warning(
+                        warnings,
+                        "html_materialized_justify_unsupported",
+                        "text-align: justify",
+                    );
+                    justify_warned = true;
                 }
                 let base = format!("{}:text-{line_index}", parent.as_str());
                 let id = unique_id(scene, &base)?;
@@ -937,18 +949,39 @@ fn paint_box(
             if line.text.trim().is_empty() {
                 continue;
             }
-            let mut native = native_style(&text.style, Some(line.rect.width.max(1.0)));
-            if word_spacing == 0.0 {
-                native.max_width = Some(line.rect.width.max(1.0));
+            let justify_extra = finite_or_zero(line.justify_extra_space);
+            let justify_extra = if justify_extra > 0.0 {
+                justify_extra
             } else {
-                native.max_width = None;
+                0.0
+            };
+            let has_line_spacing = word_spacing != 0.0 || justify_extra > 0.0;
+            let mut native = native_style(
+                &text.style,
+                if has_line_spacing {
+                    None
+                } else {
+                    Some(line.rect.width.max(1.0))
+                },
+            );
+            if has_line_spacing {
                 native.align = TextAlign::Left;
             }
-            let effective_word_spacing = if word_spacing == 0.0 {
-                0.0
-            } else {
+            let effective_word_spacing = if has_line_spacing {
                 let mut renderer = lock_text(text_renderer);
-                effective_word_spacing(&mut renderer, &native, word_spacing)
+                let style_spacing = if word_spacing == 0.0 {
+                    0.0
+                } else {
+                    effective_word_spacing(&mut renderer, &native, word_spacing)
+                };
+                let combined = style_spacing + justify_extra;
+                if combined.is_finite() {
+                    combined
+                } else {
+                    style_spacing
+                }
+            } else {
+                0.0
             };
             let width = line.rect.width.ceil().max(1.0) as u32;
             let height = line.rect.height.ceil().max(1.0) as u32;
@@ -966,7 +999,7 @@ fn paint_box(
                     let mut shadow_style = native.clone();
                     shadow_style.color = shadow.color;
                     let mut renderer = lock_text(text_renderer);
-                    let shadow_rendered = if word_spacing != 0.0 {
+                    let shadow_rendered = if has_line_spacing {
                         renderer.render_with_word_spacing(
                             &line.text,
                             &shadow_style,
@@ -1024,7 +1057,7 @@ fn paint_box(
                 }
             }
             let mut renderer = lock_text(text_renderer);
-            let rendered = if word_spacing != 0.0 {
+            let rendered = if has_line_spacing {
                 renderer.render_with_word_spacing(
                     &line.text,
                     &native,
@@ -2538,24 +2571,41 @@ fn layout_line_ascent(
     style: &HtmlTextStyle,
 ) -> f32 {
     let word_spacing = finite_or_zero(style.word_spacing);
-    let mut native = native_style(
-        style,
-        if word_spacing == 0.0 {
-            Some(line.rect.width.max(1.0))
-        } else {
-            None
-        },
-    );
-    if word_spacing != 0.0 {
-        native.align = TextAlign::Left;
-    }
-    let mut renderer = lock_text(text);
-    let effective_word_spacing = if word_spacing != 0.0 {
-        effective_word_spacing(&mut renderer, &native, word_spacing)
+    let justify_extra = finite_or_zero(line.justify_extra_space);
+    let justify_extra = if justify_extra > 0.0 {
+        justify_extra
     } else {
         0.0
     };
-    let measured = if word_spacing != 0.0 {
+    let has_line_spacing = word_spacing != 0.0 || justify_extra > 0.0;
+    let mut native = native_style(
+        style,
+        if has_line_spacing {
+            None
+        } else {
+            Some(line.rect.width.max(1.0))
+        },
+    );
+    if has_line_spacing {
+        native.align = TextAlign::Left;
+    }
+    let mut renderer = lock_text(text);
+    let effective_word_spacing = if has_line_spacing {
+        let style_spacing = if word_spacing == 0.0 {
+            0.0
+        } else {
+            effective_word_spacing(&mut renderer, &native, word_spacing)
+        };
+        let combined = style_spacing + justify_extra;
+        if combined.is_finite() {
+            combined
+        } else {
+            style_spacing
+        }
+    } else {
+        0.0
+    };
+    let measured = if has_line_spacing {
         renderer.layout_with_word_spacing(
             &line.text,
             &native,
