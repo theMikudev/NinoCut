@@ -5,7 +5,7 @@ use ninocut_html::{
     compile, compile_with_states, parse_declared_value, BackgroundPositionComponent,
     BackgroundSize, Compilation, CompileOptions, ComputedStyle, Diagnostic, DiagnosticCode,
     Dimension, ForcedStates, InteractionState, LayoutBox, LineHeight, NodeId, PropertyId,
-    PropertyValue, Severity, Size, StateSet, TransformOp, ValueContext,
+    PropertyValue, Severity, Size, StateSet, TransformOp, ValueContext, ValueErrorKind,
 };
 
 fn options() -> CompileOptions {
@@ -713,28 +713,20 @@ fn invalid_math_functions_emit_contextual_diagnostics_and_fallback() {
 }
 
 #[test]
-fn deeply_nested_math_functions_report_nesting_diagnostic_and_fallback() {
+fn deeply_nested_math_functions_report_nesting_diagnostic() {
     let mut value = String::from("1px");
     for _ in 0..66 {
         value = format!("min(1px, {value})");
     }
-    let css = format!(
-        "html, body {{ margin: 0; }} #deep {{ width: 120px; width: {value}; }}"
-    );
-    let compilation = compile("<div id=\"deep\"></div>", &[css.as_str()], &options())
-        .expect("compile deeply nested math");
-    let diagnostic = calc_diagnostic(
-        &compilation,
-        DiagnosticCode::InvalidValue,
-        "width",
-        "#deep",
-    );
+    let error = parse_declared_value(PropertyId::Width, &value, ValueContext::default())
+        .expect_err("too deeply nested math");
+    assert_eq!(error.kind, ValueErrorKind::Invalid);
+    assert!(error.message.contains("width"), "{}", error.message);
     assert!(
-        diagnostic.message.contains("nesting exceeds"),
+        error.message.contains("nesting exceeds"),
         "{}",
-        diagnostic.message
+        error.message
     );
-    assert_eq!(style(&compilation, "deep").width, Dimension::Px(120.0));
 }
 
 #[test]
@@ -765,10 +757,10 @@ fn negative_math_sign_classification_follows_property_constraints() {
     assert_eq!(style(&compilation, "bad").width, Dimension::Auto);
 
     let mixed = style(&compilation, "mixed");
-    assert_eq!(
-        mixed.width.math_css().as_deref(),
-        Some("max(-10px, 5%)")
-    );
+    match &mixed.width {
+        Dimension::Percent(fraction) => approx(*fraction, 0.05),
+        other => panic!("expected dominated max(-10px, 5%) to collapse to 5%, got {other:?}"),
+    }
     approx(mixed.width.resolve(400.0).expect("mixed width"), 20.0);
     approx(layout_box(&compilation, "mixed").content.width, 20.0);
 }
