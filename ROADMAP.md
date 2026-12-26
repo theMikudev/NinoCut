@@ -2477,8 +2477,8 @@ diagnostics. space keeps image size, floor(area/image) tiles pinned to origin-
   formatting run of a normal-flow block container: first line starts at
   content left + indent and wraps within `max(0, width - indent)`; later
   lines use full width; negative values shift left and widen the first line.
-  Alignment resolves within the indented first-line box (`justify` lays out
-  like `left`). Flows into wrapping, white-space modes, overflow-wrap/
+  Alignment resolves within the indented first-line box (historic v1 behavior
+  laid `justify` out like `left`; see text-align justify v1 below). Flows into wrapping, white-space modes, overflow-wrap/
   word-break, inline inheritance/overrides, forced states and
   flex/grid/inline-block intrinsic width/height sizing; `0px`/normal
   rendering is pixel-identical. Static rendering applies the indent;
@@ -2490,6 +2490,7 @@ diagnostics. space keeps image size, floor(area/image) tiles pinned to origin-
   RTL), percentage indents unsupported, out-of-flow descendants split inline
   runs so a later inline run restarts indentation. Docs/skills/tests updated;
   merge-verification CI 51880769240 Linux+Windows green.
+- **CSS text-align: justify v1 (implemented, branch CI 51916908689):** block containers with computed \`text-align: justify\` distribute the positive leftover width of each non-final soft-wrapped line of an inline formatting run equally across justifiable collapsed U+0020 word-separator gaps. Eligible gaps are collapsed spaces between text pieces (\`normal\`/\`nowrap\`/\`pre-line\`); preserved whitespace (\`pre\`/\`pre-wrap\`/\`break-spaces\`), tab-expanded spaces, inline padding/margin/borders and atomic inline boxes are not eligible. The final line, lines ended by \`<br>\` or preserved newlines, single-word/non-wrapping/overflowing lines and lines with non-positive leftover stay left-aligned. Justification resolves within the \`text-indent\`-adjusted first-line box and interacts with \`letter-spacing\`/\`word-spacing\`, wrapping, \`overflow-wrap\`/\`word-break\`, inline runs/nested fragments, \`text-transform\`, forced states and flex/grid/inline-block intrinsic sizing without changing intrinsic sizes; left/center/right output stays pixel-identical. Appended HTML rendering paints per-fragment justified offsets deterministically including text shadows and text-decoration propagation; materialized text nodes keep baked fragment placement and expanded line boxes but omit internal expansion with typed \`html_materialized_justify_unsupported\`; semantic export emits \`text-align: justify\` on flattened lines with approximate \`html.text_align_justify\` parity. Docs/skills/warning tables and HTML/engine/CLI tests updated; Linux+Windows targeted CI green.
 
 ### Cross-milestone audit hardening (implemented 2026-12-24)
 
