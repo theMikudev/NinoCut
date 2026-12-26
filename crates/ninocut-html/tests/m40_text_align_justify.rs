@@ -362,7 +362,7 @@ cc dd ee</div>
     assert!(compilation.diagnostics.is_empty(), "{:?}", compilation.diagnostics.as_slice());
 
     let br_box = layout_box(&compilation, "br");
-    let br_runs = text_runs_in(&compilation, br_box);
+    let br_runs = text_runs_in(&compilation, box_id(&compilation, "br"));
     assert_eq!(br_runs.len(), 2, "{br_runs:?}");
     assert_eq!(line_texts(br_runs[0]), ["aa bb"]);
     assert_eq!(line_texts(br_runs[1]), ["cc dd", "ee"]);
