@@ -1,0 +1,53 @@
+name: Temp M40 CSS vertical-align verification
+
+on:
+  push:
+    branches: [feat/m40-css-vertical-align]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  linux:
+    name: Linux vertical-align check and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      NINOCUT_REQUIRE_GPU: "1"
+      RUST_TEST_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Install software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+      - name: Test html engine cli
+        run: cargo test --locked -p ninocut-html -p ninocut-engine -p ninocut-cli
+
+  windows:
+    name: Windows vertical-align check and tests
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      RUST_TEST_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+      - name: Test html engine cli
+        run: cargo test --locked -p ninocut-html -p ninocut-engine -p ninocut-cli
