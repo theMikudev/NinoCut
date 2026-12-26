@@ -537,6 +537,15 @@ fn emit_text_line(
         );
     }
     css.push("color", &css_color(style.color));
+    css.push("text-indent", "0px");
+    if html_bridge::effective_block_text_indent(compilation, layout_box.dom) != 0.0 {
+        add_feature(
+            features,
+            "html.text_indent",
+            HtmlParity::Approximate,
+            "text-indent applies to the first formatted line of each inline formatting run of a block container (inline span overrides do not change the enclosing block's first-line indent, while inline-block, flex, and grid items apply their own inherited or overridden computed value); the indent is baked into flattened text-line placement and first-line wrapping width, and lines emit text-indent:0px so browsers do not indent them again, while browser mixed-content anonymous-block, out-of-flow, RTL, and intrinsic sizing semantics may differ",
+        );
+    }
     css.push("text-align", text_align_css(style.text_align));
     css.push("white-space", "pre");
     if style.overflow_wrap != OverflowWrap::Normal {

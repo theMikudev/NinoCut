@@ -37,13 +37,13 @@
 //! * CSS Grid: fixed/percent/fr/auto tracks, \`repeat(<n>, ...)\`, row/column
 //!   gaps, explicit line and \`span\` placement, row-flow auto placement.
 //! * Typography: font family/size/weight/style, line height, inherited
-//!   `letter-spacing`/`word-spacing`, text alignment and transform; shapes come from the
-//!   measurer, no font files are loaded here. Font sizes must be finite,
-//!   positive, and at most `MAX_FONT_SIZE` (4096px, matching `ninocut-text`'s
-//!   native `MAX_FONT_SIZE`; the configured root font size is validated
-//!   against the same range). Authored `font-size` and `font` shorthand sizes
-//!   outside that range, including non-finite `calc()` results and
-//!   non-finite unit resolution, report `invalid_value` and fall back to the
+//!   `letter-spacing`/`word-spacing`/`text-indent`, text alignment and transform;
+//!   shapes come from the measurer, no font files are loaded here. Font sizes
+//!   must be finite, positive, and at most `MAX_FONT_SIZE` (4096px, matching
+//!   `ninocut-text`'s native `MAX_FONT_SIZE`; the configured root font size is
+//!   validated against the same range). Authored `font-size` and `font`
+//!   shorthand sizes outside that range, including non-finite `calc()` results
+//!   and non-finite unit resolution, report `invalid_value` and fall back to the
 //!   previous declaration or inherited/initial size. `letter-spacing` accepts
 //!   signed `px`/`em`/`rem` and `calc()` (viewport units resolve at computed time;
 //!   percentages, including inside `calc()`, are invalid) and inherits as
@@ -68,8 +68,18 @@
 //!   across wrapping, alignment, white-space modes, inline
 //!   inheritance/override, `overflow-wrap`/`word-break`, UTF-8 scalar
 //!   breaks, forced states, and flex/grid/inline-block intrinsic sizing.
-//!   `text-align: justify` currently lays out like `left`. `text-indent`
-//!   remains unsupported.
+//!   `text-indent` accepts the same signed px/em/rem and absolute-unit
+//!   `calc()` syntax and typed diagnostics, inheriting as computed pixels
+//!   with initial/`normal` = `0px`. It applies as a start-edge margin to
+//!   the first formatted line of each inline formatting run of a block
+//!   container in normal flow: the first line starts at the content left
+//!   edge plus `text-indent` and wraps within `max(0, width - text-indent)`,
+//!   while lines after a soft wrap or hard break use the full content
+//!   width; negative values shift left and widen the first line. Inline
+//!   element overrides do not change the enclosing block's first-line indent,
+//!   while inline-block/flex/grid items apply their own inherited or
+//!   overridden computed value. Alignment resolves within the indented
+//!   first-line box. `text-align: justify` currently lays out like `left`.
 //! * CSS `calc()` v1: case-insensitive `calc()` with nested parentheses/nested
 //!   `calc()`, unary `+`/`-`, binary `+`, `-`, `*`, `/` (standard
 //!   precedence; binary `+`/`-` require whitespace around them), decimal and
@@ -83,9 +93,9 @@
 //!   number), border radius longhands and shorthand, `gap`/`row-gap`/
 //!   `column-gap`, `flex-basis` and the basis part of `flex`, `translate()`/
 //!   `translateX()`/`translateY()` length arguments, border width longhands/
-//!   shorthands (absolute units only), `letter-spacing` and `word-spacing`
-//!   (signed absolute lengths; percentages rejected, including inside
-//!   `calc()`),
+//!   shorthands (absolute units only), `letter-spacing`, `word-spacing`, and
+//!   `text-indent` (signed absolute lengths; percentages rejected, including
+//!   inside `calc()`),
 //!   `grid-template-columns`/`grid-template-rows` track sizes,
 //!   `background-position`, `background-size`, `background-origin`,
 //!   `background-clip`, and `font` shorthand size/line-height.
@@ -129,8 +139,8 @@
 //!   containing block height is indefinite.
 //! * Percentage \`line-height\` computes to a pixel length against the element's
 //!   font size; unitless \`line-height\` remains an inherited multiplier.
-//! * \`letter-spacing\` and \`word-spacing\` percentages (even inside \`calc()\`),
-//!   unsupported units/keywords/functions, and CSS-wide
+//! * \`letter-spacing\`, \`word-spacing\`, and \`text-indent\` percentages (even
+//!   inside \`calc()\`), unsupported units/keywords/functions, and CSS-wide
 //!   \`inherit\`/\`initial\`/\`unset\` are unsupported and fall back with typed
 //!   diagnostics. \`letter-spacing\` applies to every measured Unicode
 //!   scalar/glyph advance including the final one and is included in line
@@ -144,8 +154,13 @@
 //!   deterministic finite half-font-size fallback when the measured space
 //!   advance is non-positive or non-finite. Each tab expands to at most eight
 //!   base space advances; non-finite space/tab width overflow uses a finite
-//!   deterministic stop instead of unbounded expansion. `text-indent` remains
-//!   unsupported.
+//!   deterministic stop instead of unbounded expansion. `text-indent` is
+//!   always applied from the left/start edge (no RTL indentation), percentage
+//!   indents are unsupported, out-of-flow descendants split inline runs in the
+//!   layout engine so an inline run after an out-of-flow child restarts
+//!   first-line indentation, and intrinsic width/height estimates add the
+//!   indent for inline-only content and adjust first-line soft-wrap counts
+//!   rather than simulating full multi-child inline flow.
 //! * Each text node is a single box whose fragments span lines; inline element
 //!   boxes are represented by one union box plus per-line fragments.
 //! * Grid `auto-flow: column` falls back to row flow with a diagnostic.

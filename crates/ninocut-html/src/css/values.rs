@@ -86,6 +86,7 @@ pub enum PropertyId {
     LineHeight,
     LetterSpacing,
     WordSpacing,
+    TextIndent,
     TextAlign,
     TextDecorationLine,
     TextDecorationColor,
@@ -193,6 +194,7 @@ impl PropertyId {
             Self::LineHeight => "line-height",
             Self::LetterSpacing => "letter-spacing",
             Self::WordSpacing => "word-spacing",
+            Self::TextIndent => "text-indent",
             Self::TextAlign => "text-align",
             Self::TextDecorationLine => "text-decoration-line",
             Self::TextDecorationColor => "text-decoration-color",
@@ -300,6 +302,7 @@ impl PropertyId {
             "line-height" => Self::LineHeight,
             "letter-spacing" => Self::LetterSpacing,
             "word-spacing" => Self::WordSpacing,
+            "text-indent" => Self::TextIndent,
             "text-align" => Self::TextAlign,
             "text-decoration-line" => Self::TextDecorationLine,
             "text-decoration-color" => Self::TextDecorationColor,
@@ -445,6 +448,7 @@ pub enum PropertyValue {
     LineHeight(LineHeight),
     LetterSpacing(f32),
     WordSpacing(f32),
+    TextIndent(f32),
     TextAlign(TextAlign),
     TextDecorationLine(TextDecorationLine),
     TextDecorationStyle(TextDecorationStyle),
@@ -3483,6 +3487,8 @@ pub(crate) fn parse_property(
             .map(PropertyValue::LetterSpacing),
         PropertyId::WordSpacing =>
             parse_glyph_spacing(components, context, name).map(PropertyValue::WordSpacing),
+        PropertyId::TextIndent =>
+            parse_glyph_spacing(components, context, name).map(PropertyValue::TextIndent),
         PropertyId::TextAlign => parse_text_align(components, name),
         PropertyId::TextDecorationLine => parse_text_decoration_line(components, name),
         PropertyId::TextDecorationColor => {
