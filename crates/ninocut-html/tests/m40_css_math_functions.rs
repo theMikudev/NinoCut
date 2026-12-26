@@ -105,7 +105,7 @@ fn public_value_parser_supports_min_max_clamp_and_collapses_linear_results() {
     );
     assert_eq!(
         parse_declared_value(PropertyId::Width, "min(10%, 25%)", context).expect("min percent"),
-        PropertyValue::Dimension(Dimension::Percent(0.25))
+        PropertyValue::Dimension(Dimension::Percent(0.1))
     );
     match parse_declared_value(
         PropertyId::Width,
