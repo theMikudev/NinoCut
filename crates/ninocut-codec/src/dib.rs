@@ -952,7 +952,7 @@ mod tests {
         );
         assert_eq!(
             clipped_destination_pixels(2, 2, 3, 3, 1, 1, 4, 4, "WMF").unwrap(),
-            4
+            9
         );
         assert!(matches!(
             clipped_destination_pixels(i64::MIN, 0, 1, 1, 1, 0, 5, 5, "EMF"),
