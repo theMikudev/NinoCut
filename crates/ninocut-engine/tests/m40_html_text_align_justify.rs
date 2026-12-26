@@ -573,7 +573,7 @@ CC DD WWWWWW</div></body>"#;
     let text = Mutex::new(TextRenderer::new(font_book()));
 
     let mut compilations = Vec::new();
-    for (label, markup) in [("left", &left_markup), ("justify", &justify_markup)] {
+    for (label, markup) in [("left", left_markup.as_str()), ("justify", justify_markup)] {
         let compilation = compile_plain(markup, size, &text);
         assert!(
             compilation.diagnostics.is_empty(),
