@@ -719,11 +719,17 @@ pivot:
   (vertical percentages behave as `auto` when its height is indefinite);
   percentage `line-height` computes to an inherited pixel length while unitless
   values stay multipliers; `currentColor` resolves against the final cascaded
-  `color`; inherited `white-space` supports `normal`, `nowrap`, `pre`,
-  `pre-wrap`, `pre-line`, and `break-spaces` with deterministic 8-space tab
-  stops, and `<pre>` defaults to UA `white-space: pre` unless an author rule
-  overrides it. Inherited `overflow-wrap` (legacy alias `word-wrap`) supports
-  `normal`, `break-word`, and `anywhere`; inherited `word-break` supports
+  `color`; CSS font sizes must be finite, positive, and at most `4096px`
+  (`MAX_FONT_SIZE`, matching native text `MAX_FONT_SIZE`), with invalid or
+  non-finite authored `font-size`/`font` shorthand sizes emitting
+  `html_invalid_value` and falling back (the configured root font size uses
+  the same maximum); inherited `white-space` supports `normal`, `nowrap`,
+  `pre`, `pre-wrap`, `pre-line`, and `break-spaces` with deterministic tab
+  stops of up to 8 base space advances (non-finite space measurements use a
+  finite fallback), and `<pre>` defaults to UA `white-space: pre` unless an
+  author rule overrides it. Inherited `overflow-wrap` (legacy alias
+  `word-wrap`) supports `normal`, `break-word`, and `anywhere`; inherited
+  `word-break` supports
   `normal`, `break-all`, and `keep-all`. `break-word`/`anywhere` break an
   unbreakable word only when it cannot fit on a line by itself (`anywhere`
   also reduces min-content widths; `break-word` keeps longest-word
@@ -768,8 +774,9 @@ pivot:
   `html.letter_spacing` parity when the computed value is non-zero. Default,
   unset, `normal`, and `0px` rendering is pixel-identical. Extremely negative
   values can collapse or invert glyph advances; space measurement for word
-  spacing and tab stops uses a deterministic half-font-size fallback when the
-  measured space advance is non-positive. See the `html-scenes` skill.
+  spacing and tab stops uses a deterministic finite half-font-size fallback
+  when the measured space advance is non-positive or non-finite, and tab
+  expansion is capped at eight base spaces per tab. See the `html-scenes` skill.
   CSS word-spacing v1 supports the inherited `word-spacing` property with the
   same syntax, inheritance, `calc()` context, and typed diagnostics as
   `letter-spacing`: initial `normal` and explicit `normal` compute to `0px`;

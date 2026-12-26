@@ -271,7 +271,7 @@ fn apply_value(
         }
         (PropertyId::FontFamily, PropertyValue::FontFamily(value)) => style.font_family = value,
         (PropertyId::FontSize, PropertyValue::FontSize(value)) => {
-            style.font_size = value.max(0.1)
+            style.font_size = bounded_font_size(value.max(0.1))
         }
         (PropertyId::FontWeight, PropertyValue::FontWeight(value)) => style.font_weight = value,
         (PropertyId::FontStyle, PropertyValue::FontStyle(value)) => style.font_style = value,
@@ -385,6 +385,20 @@ fn apply_value(
     Ok(())
 }
 
+/// Keep computed font sizes finite and within the HTML/native maximum.
+///
+/// Parsing already rejects invalid authored sizes; this defends computed
+/// values produced by user-agent scaling or direct value application.
+fn bounded_font_size(size: f32) -> f32 {
+    if size.is_finite() {
+        size.min(values::MAX_FONT_SIZE)
+    } else if size.is_nan() || size < 0.0 {
+        0.1
+    } else {
+        values::MAX_FONT_SIZE
+    }
+}
+
 fn apply_ua_defaults(style: &mut ComputedStyle, tag: &str, parent_font_size: f32) {
     let tag = tag.to_ascii_lowercase();
     let display = match tag.as_str() {
@@ -415,7 +429,7 @@ fn apply_ua_defaults(style: &mut ComputedStyle, tag: &str, parent_font_size: f32
                 "h5" => (0.83, 1.67),
                 _ => (0.67, 2.33),
             };
-            style.font_size = parent_font_size * factor;
+            style.font_size = bounded_font_size(parent_font_size * factor);
             style.font_weight = 700;
             style.margin.top = Dimension::Px(style.font_size * margin);
             style.margin.bottom = Dimension::Px(style.font_size * margin);
@@ -443,8 +457,8 @@ fn apply_ua_defaults(style: &mut ComputedStyle, tag: &str, parent_font_size: f32
         }
         "strong" | "b" => style.font_weight = 700,
         "em" | "i" => style.font_style = FontStyle::Italic,
-        "small" => style.font_size = parent_font_size * 0.83,
-        "big" => style.font_size = parent_font_size * 1.17,
+        "small" => style.font_size = bounded_font_size(parent_font_size * 0.83),
+        "big" => style.font_size = bounded_font_size(parent_font_size * 1.17),
         "hr" => {
             style.margin.top = Dimension::Px(parent_font_size * 0.5);
             style.margin.bottom = Dimension::Px(parent_font_size * 0.5);
@@ -641,6 +655,7 @@ fn compute_with_root(
         };
         let mut style = ComputedStyle::inherited_from(&parent_style);
         apply_ua_defaults(&mut style, tag, parent_font_size);
+        style.font_size = bounded_font_size(style.font_size);
 
         let inline_style = inline
             .get(element.index())

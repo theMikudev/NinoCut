@@ -89,7 +89,10 @@ backgrounds, typography (including inherited `letter-spacing`/`word-spacing`), t
 radius, borders, outline, opacity,
 overflow; linear/radial backgrounds, outer/inset box shadows, text shadows, and
 CSS transforms painted around the element center. Text is shaped and rasterized
-natively.
+natively. CSS font sizes are finite, positive values up to `MAX_FONT_SIZE`
+(4096px, matching native text `MAX_FONT_SIZE`); out-of-range or non-finite
+authored `font-size`/`font` shorthand sizes emit `html_invalid_value` and
+fall back, and the configured root font size must be in the same range.
 
 CSS fidelity details: transforms use CSS axes in y-down screen coordinates
 (`rotate()` is clockwise, `skewX()` shears x by y, `skewY()` shears y by x) and
@@ -215,7 +218,10 @@ wrapping), and `break-spaces` (preserve spaces including trailing spaces and
 explicit newlines; each preserved space is a wrap opportunity and space is
 never trimmed; approximated per-space wrapping rather than full browser
 break-spaces typography). Tabs expand deterministically to the next multiple
-of eight space advances from the start of the line and are emitted as spaces.
+of eight base space advances from the start of the line and are emitted as
+spaces; each tab advances at most eight base spaces, and non-finite or
+overflowing space-width measurements use a finite deterministic fallback
+instead of unbounded expansion.
 The `<pre>` element defaults to UA `white-space: pre`; an author rule with an
 explicit `white-space` overrides it, and descendants inherit the computed
 value. `overflow-wrap` (inherited; legacy alias `word-wrap` accepted) supports
@@ -267,8 +273,9 @@ semantic export emits computed `letter-spacing` on each flattened text line
 and reports approximate `html.letter_spacing` parity when non-zero. Default,
 unset, `normal`, and `0px` rendering is pixel-identical. Extremely negative
 values can collapse or invert advances; space measurement for word spacing and
-tab stops uses a deterministic half-font-size fallback when the measured space
-advance is non-positive.
+tab stops uses a deterministic finite half-font-size fallback when the measured
+space advance is non-positive or non-finite, and tab expansion is capped at
+eight base spaces per tab.
 
 **CSS word-spacing v1:** inherited `word-spacing` with the same parsing,
 inheritance, `calc()` context, and typed diagnostics as `letter-spacing`

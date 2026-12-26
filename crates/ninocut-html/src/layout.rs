@@ -99,7 +99,7 @@ impl TextMeasurer for DeterministicTextMeasurer {
             if combined.is_finite() && combined > 0.0 {
                 style.word_spacing
             } else {
-                style.font_size.max(1.0) * 0.5 - base_advance
+                fallback_space_width(style.font_size) - base_advance
             }
         } else {
             0.0
@@ -814,13 +814,26 @@ fn style_without_word_spacing(style: &TextStyle) -> TextStyle {
     base
 }
 
+/// Deterministic fallback space advance used when measurement fails or is
+/// non-positive. Non-finite font sizes fall back to a bounded finite advance
+/// so tab expansion never inherits an infinite base width.
+fn fallback_space_width(font_size: f32) -> f32 {
+    if font_size.is_finite() && font_size > 0.0 {
+        font_size.max(1.0) * 0.5
+    } else if font_size.is_sign_positive() && font_size.is_infinite() {
+        crate::css::values::MAX_FONT_SIZE * 0.5
+    } else {
+        0.5
+    }
+}
+
 /// Width of one word-separator space including word-spacing.
 fn measure_space(measurer: &dyn TextMeasurer, style: &TextStyle) -> f32 {
     let width = measurer.measure(" ", style).width;
     if width.is_finite() && width > 0.0 {
         width
     } else {
-        style.font_size.max(1.0) * 0.5
+        fallback_space_width(style.font_size)
     }
 }
 
@@ -832,7 +845,7 @@ fn measure_tab_space(measurer: &dyn TextMeasurer, style: &TextStyle) -> f32 {
     if width.is_finite() && width > 0.0 {
         width
     } else {
-        style.font_size.max(1.0) * 0.5
+        fallback_space_width(style.font_size)
     }
 }
 
@@ -860,7 +873,7 @@ fn expand_tabs<'a>(
     let space_width = if space_width.is_finite() && space_width > 0.0 {
         space_width
     } else {
-        style.font_size.max(1.0) * 0.5
+        fallback_space_width(style.font_size)
     };
     let tab_width = space_width * TAB_STOP_COLUMNS as f32;
     let mut column = if start_width.is_finite() && start_width > 0.0 {
@@ -875,26 +888,55 @@ fn expand_tabs<'a>(
         let span = &rest[..index];
         if !span.is_empty() {
             out.push_str(span);
-            column += clamped_measured_width(measurer.measure(span, style).width);
+            let span_width = clamped_measured_width(measurer.measure(span, style).width);
+            let next = column + span_width;
+            column = if next.is_finite() { next } else { f32::MAX };
         }
-        let remainder = column.rem_euclid(tab_width);
-        let advance = if remainder <= 0.01 {
-            tab_width
-        } else {
-            tab_width - remainder
-        };
-        let count = ((advance / space_width).round() as usize).max(1);
+        let count = tab_space_count(column, space_width, tab_width);
         for _ in 0..count {
             generated_spaces.push(out.len());
             out.push(' ');
         }
-        column += count as f32 * space_width;
+        let step = count as f32 * space_width;
+        let next = column + step;
+        column = if next.is_finite() { next } else { f32::MAX };
         rest = &rest[index + 1..];
     }
     out.push_str(rest);
     ExpandedTabs {
         text: Cow::Owned(out),
         generated_spaces,
+    }
+}
+
+/// Number of base spaces a tab advances at `column`, clamped to the eight
+/// columns of a tab stop so non-finite or overflowing advances cannot expand
+/// unboundedly. Normal finite inputs keep the original f32 tab-stop result;
+/// when `space_width * 8` overflows f32 the same stop is computed in f64.
+fn tab_space_count(column: f32, space_width: f32, tab_width: f32) -> usize {
+    let spaces = if tab_width.is_finite() && tab_width > 0.0 {
+        let remainder = column.rem_euclid(tab_width);
+        let advance = if remainder <= 0.01 {
+            tab_width
+        } else {
+            tab_width - remainder
+        };
+        f64::from(advance / space_width)
+    } else {
+        let tab_width = f64::from(space_width) * TAB_STOP_COLUMNS as f64;
+        let column = f64::from(column);
+        let remainder = column.rem_euclid(tab_width);
+        let advance = if remainder <= 0.01 {
+            tab_width
+        } else {
+            tab_width - remainder
+        };
+        advance / f64::from(space_width)
+    };
+    if spaces.is_finite() && spaces >= 1.0 {
+        (spaces.round() as usize).clamp(1, TAB_STOP_COLUMNS)
+    } else {
+        1
     }
 }
 
@@ -919,7 +961,7 @@ fn measure_expanded(
         let spacing = if combined.is_finite() && combined > 0.0 {
             style.word_spacing
         } else {
-            style.font_size.max(1.0) * 0.5 - base_space
+            fallback_space_width(style.font_size) - base_space
         };
         let adjusted = metrics.width + original_spaces as f32 * spacing;
         metrics.width = if adjusted.is_finite() { adjusted } else { 0.0 };
@@ -4031,8 +4073,29 @@ pub(crate) fn layout_document(
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_placement, DeterministicTextMeasurer, TextMeasurer};
+    use super::{
+        expand_tabs, fallback_space_width, measure_preformatted_line, measure_tab_space,
+        resolve_placement, tab_space_count, DeterministicTextMeasurer, TextMeasurer,
+    };
     use crate::style::GridPlacement;
+
+    fn test_style(font_size: f32) -> crate::style::TextStyle {
+        crate::style::TextStyle {
+            font_family: vec!["sans-serif".to_owned()],
+            font_size,
+            font_weight: 400,
+            font_style: crate::style::FontStyle::Normal,
+            line_height: 12.0,
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
+            color: ninocut_core::Color::BLACK,
+            text_align: crate::style::TextAlign::Left,
+            text_transform: crate::style::TextTransform::None,
+            white_space: crate::style::WhiteSpace::Pre,
+            overflow_wrap: crate::style::OverflowWrap::Normal,
+            word_break: crate::style::WordBreak::Normal,
+        }
+    }
 
     #[test]
     fn deterministic_measurer_scales_with_font_size() {
@@ -4071,6 +4134,79 @@ mod tests {
             resolve_placement(GridPlacement::Line(1), GridPlacement::Line(3), 4),
             (Some(0), 2)
         );
+    }
+
+    #[test]
+    fn fallback_space_width_handles_non_finite_sizes() {
+        assert_eq!(fallback_space_width(16.0), 8.0);
+        assert_eq!(fallback_space_width(0.5), 0.5);
+        assert_eq!(fallback_space_width(-4.0), 0.5);
+        assert_eq!(fallback_space_width(f32::NAN), 0.5);
+        assert_eq!(fallback_space_width(f32::NEG_INFINITY), 0.5);
+        assert_eq!(
+            fallback_space_width(f32::INFINITY),
+            crate::css::values::MAX_FONT_SIZE * 0.5
+        );
+        for value in [
+            16.0,
+            0.5,
+            -4.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let fallback = fallback_space_width(value);
+            assert!(fallback.is_finite());
+            assert!(fallback > 0.0);
+        }
+    }
+
+    #[test]
+    fn tab_space_count_preserves_normal_stops_and_clamps_overflow() {
+        assert_eq!(tab_space_count(0.0, 8.0, 64.0), 8);
+        assert_eq!(tab_space_count(8.0, 8.0, 64.0), 7);
+        assert_eq!(tab_space_count(16.0, 8.0, 64.0), 6);
+        assert_eq!(tab_space_count(0.0, 3.0e38, f32::INFINITY), 8);
+        assert!(tab_space_count(f32::MAX, 3.0e38, f32::INFINITY) <= 8);
+        assert_eq!(tab_space_count(f32::NAN, 8.0, 64.0), 1);
+        for (column, space, tab) in [
+            (0.0, 8.0, 64.0),
+            (8.0, 8.0, 64.0),
+            (0.0, 3.0e38, f32::INFINITY),
+            (f32::MAX, 3.0e38, f32::INFINITY),
+            (f32::NAN, 8.0, 64.0),
+        ] {
+            let count = tab_space_count(column, space, tab);
+            assert!((1..=8).contains(&count));
+        }
+    }
+
+    #[test]
+    fn expand_tabs_bounds_huge_font_size_and_non_finite_space_widths() {
+        let measurer = DeterministicTextMeasurer::default();
+
+        let huge = test_style(1.0e38);
+        let space_width = measure_tab_space(&measurer, &huge);
+        assert!(space_width.is_finite() && space_width > 0.0);
+        let expanded = expand_tabs("a\tb\tc", 0.0, space_width, &huge, &measurer);
+        assert!((2..=16).contains(&expanded.generated_spaces.len()));
+        assert!(expanded.text.ends_with('c'));
+        assert!(measure_preformatted_line("a\tb\tc", &huge, &measurer).is_finite());
+
+        let infinite = test_style(f32::INFINITY);
+        let space_width = measure_tab_space(&measurer, &infinite);
+        assert_eq!(space_width, crate::css::values::MAX_FONT_SIZE * 0.5);
+        let expanded = expand_tabs("a\tb", 0.0, space_width, &infinite, &measurer);
+        assert!((1..=8).contains(&expanded.generated_spaces.len()));
+        assert!(expanded.text.starts_with('a'));
+        assert!(measure_preformatted_line("a\tb", &infinite, &measurer).is_finite());
+
+        let nan = test_style(f32::NAN);
+        let space_width = measure_tab_space(&measurer, &nan);
+        assert!(space_width.is_finite() && space_width > 0.0);
+        let expanded = expand_tabs("a\tb", 0.0, f32::NAN, &nan, &measurer);
+        assert!((1..=8).contains(&expanded.generated_spaces.len()));
+        assert!(measure_preformatted_line("a\tb", &nan, &measurer).is_finite());
     }
 }
 
