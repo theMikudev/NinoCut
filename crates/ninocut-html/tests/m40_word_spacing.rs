@@ -186,7 +186,7 @@ fn word_spacing_parses_units_calc_and_rejects_invalid_and_unsupported_values() {
         ("min(1px, 2em)", 1.0),
         ("max(1px, 2em)", 40.0),
         ("clamp(10px, 1em, 30px)", 20.0),
-        ("calc(min(2em, 100px) + max(1px, 10px))", 30.0),
+        ("calc(min(2em, 100px) + max(1px, 10px))", 50.0),
     ] {
         let value = parse_word_spacing(input, context);
         assert!(
