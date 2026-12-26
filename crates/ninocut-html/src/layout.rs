@@ -271,38 +271,22 @@ impl LayoutTree {
     }
 }
 
-fn resolve(dimension: Dimension, base: f32) -> Option<f32> {
-    match dimension {
-        Dimension::Px(value) => Some(value),
-        Dimension::Percent(fraction) => Some(base * fraction),
-        Dimension::Calc { px, percent } => {
-            let value = f64::from(px) + f64::from(base) * f64::from(percent);
-            if value.is_nan() {
-                None
-            } else if value > f64::from(f32::MAX) {
-                Some(f32::MAX)
-            } else if value < f64::from(f32::MIN) {
-                Some(f32::MIN)
-            } else {
-                Some(value as f32)
-            }
-        }
-        Dimension::Auto | Dimension::None => None,
-    }
+fn resolve(dimension: &Dimension, base: f32) -> Option<f32> {
+    dimension.resolve(base)
 }
 
 /// Resolve an inset against an optional containing-block base. Percentage
 /// vertical insets need a definite base; otherwise they behave as auto.
-fn resolve_inset(dimension: Dimension, base: Option<f32>) -> Option<f32> {
+fn resolve_inset(dimension: &Dimension, base: Option<f32>) -> Option<f32> {
     match dimension {
-        Dimension::Px(value) => Some(value),
-        Dimension::Percent(fraction) => base.map(|base| base * fraction),
+        Dimension::Px(value) => Some(*value),
+        Dimension::Percent(fraction) => base.map(|base| base * *fraction),
         Dimension::Calc { px, percent } => {
-            if percent == 0.0 {
-                Some(px)
+            if *percent == 0.0 {
+                Some(*px)
             } else {
                 base.map(|base| {
-                    let value = f64::from(px) + f64::from(base) * f64::from(percent);
+                    let value = f64::from(*px) + f64::from(base) * f64::from(*percent);
                     if value.is_nan() {
                         0.0
                     } else if value > f64::from(f32::MAX) {
@@ -315,24 +299,35 @@ fn resolve_inset(dimension: Dimension, base: Option<f32>) -> Option<f32> {
                 })
             }
         }
+        Dimension::Math(function) => {
+            if function.has_percentage() {
+                base.map(|base| function.resolve(base).unwrap_or(0.0))
+            } else {
+                Some(function.resolve(0.0).unwrap_or(0.0))
+            }
+        }
         Dimension::Auto | Dimension::None => None,
     }
 }
 
-fn clamp_dimension(value: f32, min: Dimension, max: Dimension, base: f32) -> f32 {
+fn clamp_dimension(value: f32, min: &Dimension, max: &Dimension, base: f32) -> f32 {
     let min = resolve(min, base).unwrap_or(0.0).max(0.0);
     let max = resolve(max, base).unwrap_or(f32::INFINITY).max(min);
     value.max(min).min(max)
 }
 
 fn used_margins(style: &ComputedStyle, base: f32) -> crate::style::Edges<f32> {
-    style.margin.map(|dimension| resolve(dimension, base).unwrap_or(0.0))
+    style
+        .margin
+        .clone()
+        .map(|dimension| resolve(&dimension, base).unwrap_or(0.0))
 }
 
 fn used_padding(style: &ComputedStyle, base: f32) -> crate::style::Edges<f32> {
     style
         .padding
-        .map(|dimension| resolve(dimension, base).unwrap_or(0.0).max(0.0))
+        .clone()
+        .map(|dimension| resolve(&dimension, base).unwrap_or(0.0).max(0.0))
 }
 
 fn border_widths(style: &ComputedStyle) -> crate::style::Edges<f32> {
@@ -1492,7 +1487,7 @@ impl<'a> Engine<'a> {
         let mut width_auto = false;
         let mut content_width = if let Some(hint_width) = hint.width {
             hint_width.max(0.0)
-        } else if let Some(specified) = resolve(style.width, available_width) {
+        } else if let Some(specified) = resolve(&style.width, available_width) {
             content_from_specified(&style, specified, padding_h)
         } else if fill_width {
             width_auto = true;
@@ -1506,13 +1501,13 @@ impl<'a> Engine<'a> {
         }
         content_width = clamp_dimension(
             content_width,
-            style.min_width,
-            style.max_width,
+            &style.min_width,
+            &style.max_width,
             available_width,
         );
         if !width_auto {
-            if resolve(style.margin.left, available_width).is_none()
-                && resolve(style.margin.right, available_width).is_none()
+            if resolve(&style.margin.left, available_width).is_none()
+                && resolve(&style.margin.right, available_width).is_none()
                 && style.margin.left.is_auto()
                 && style.margin.right.is_auto()
             {
@@ -1529,7 +1524,7 @@ impl<'a> Engine<'a> {
             }
         }
 
-        let height_specified = resolve(style.height, available_height.unwrap_or(0.0));
+        let height_specified = resolve(&style.height, available_height.unwrap_or(0.0));
         let mut content_height = if let Some(hint_height) = hint.height {
             hint_height.max(0.0)
         } else if let Some(specified) = height_specified {
@@ -1554,10 +1549,13 @@ impl<'a> Engine<'a> {
         // insets of relatively positioned descendants. A percentage height is
         // only definite when the available containing-block height is known.
         let used_height_definite = hint.height.is_some()
-            || match style.height {
+            || match &style.height {
                 Dimension::Px(_) => true,
                 Dimension::Percent(_) => available_height.is_some(),
-                Dimension::Calc { percent, .. } => percent == 0.0 || available_height.is_some(),
+                Dimension::Calc { percent, .. } => *percent == 0.0 || available_height.is_some(),
+                Dimension::Math(function) => {
+                    !function.has_percentage() || available_height.is_some()
+                }
                 Dimension::Auto | Dimension::None => false,
             };
         if let Some(entry) = self.definite_heights.get_mut(id.index()) {
@@ -1592,8 +1590,8 @@ impl<'a> Engine<'a> {
         };
         let used_height = clamp_dimension(
             used_height,
-            style.min_height,
-            style.max_height,
+            &style.min_height,
+            &style.max_height,
             available_height.unwrap_or(used_height),
         );
         self.set_content(
@@ -1743,14 +1741,14 @@ impl<'a> Engine<'a> {
         let row = style.flex_direction.is_row();
         let reverse = style.flex_direction.is_reverse();
         let gap_main = if row {
-            resolve(style.column_gap, content_width).unwrap_or(0.0)
+            resolve(&style.column_gap, content_width).unwrap_or(0.0)
         } else {
-            resolve(style.row_gap, content_width).unwrap_or(0.0)
+            resolve(&style.row_gap, content_width).unwrap_or(0.0)
         };
         let gap_cross = if row {
-            resolve(style.row_gap, content_width).unwrap_or(0.0)
+            resolve(&style.row_gap, content_width).unwrap_or(0.0)
         } else {
-            resolve(style.column_gap, content_width).unwrap_or(0.0)
+            resolve(&style.column_gap, content_width).unwrap_or(0.0)
         };
         if !row && !matches!(style.flex_wrap, FlexWrap::NoWrap) {
             self.fallback(id, "column flex containers do not wrap; wrapping was ignored");
@@ -1760,9 +1758,9 @@ impl<'a> Engine<'a> {
             let item_style = self.style_of(*item);
             let margins = used_margins(&item_style, content_width);
             let base = if row {
-                if let Some(basis) = resolve(item_style.flex_basis, content_width) {
+                if let Some(basis) = resolve(&item_style.flex_basis, content_width) {
                     basis
-                } else if let Some(width) = resolve(item_style.width, content_width) {
+                } else if let Some(width) = resolve(&item_style.width, content_width) {
                     content_from_specified(
                         &item_style,
                         width,
@@ -1772,10 +1770,10 @@ impl<'a> Engine<'a> {
                 } else {
                     self.max_content_width(*item, content_width, depth + 1)
                 }
-            } else if let Some(basis) = resolve(item_style.flex_basis, available_height.unwrap_or(0.0))
+            } else if let Some(basis) = resolve(&item_style.flex_basis, available_height.unwrap_or(0.0))
             {
                 basis
-            } else if let Some(height) = resolve(item_style.height, available_height.unwrap_or(0.0)) {
+            } else if let Some(height) = resolve(&item_style.height, available_height.unwrap_or(0.0)) {
                 content_from_specified(
                     &item_style,
                     height,
@@ -1894,7 +1892,7 @@ impl<'a> Engine<'a> {
                 let item_style = self.style_of(*item);
                 let item_width = if row {
                     *base_main
-                } else if let Some(width) = resolve(item_style.width, content_width) {
+                } else if let Some(width) = resolve(&item_style.width, content_width) {
                     content_from_specified(
                         &item_style,
                         width,
@@ -1906,7 +1904,7 @@ impl<'a> Engine<'a> {
                         - used_margins(&item_style, content_width).horizontal_f32())
                     .max(0.0)
                 };
-                let height = if let Some(height) = resolve(item_style.height, available_height.unwrap_or(0.0))
+                let height = if let Some(height) = resolve(&item_style.height, available_height.unwrap_or(0.0))
                 {
                     content_from_specified(
                         &item_style,
@@ -1995,7 +1993,7 @@ impl<'a> Engine<'a> {
                 let item_style = self.style_of(*item);
                 let margins = used_margins(&item_style, content_width);
                 let height = *base_main;
-                let hint_width = if resolve(item_style.width, content_width).is_none() {
+                let hint_width = if resolve(&item_style.width, content_width).is_none() {
                     Some(
                         (content_width
                             - margins.horizontal_f32()
@@ -2103,7 +2101,7 @@ impl<'a> Engine<'a> {
                     AlignSelf::FlexEnd => AlignItems::FlexEnd,
                     AlignSelf::Center => AlignItems::Center,
                 };
-                let item_height = if let Some(height) = resolve(item_style.height, available_height.unwrap_or(0.0)) {
+                let item_height = if let Some(height) = resolve(&item_style.height, available_height.unwrap_or(0.0)) {
                     content_from_specified(
                         &item_style,
                         height,
@@ -2114,7 +2112,7 @@ impl<'a> Engine<'a> {
                     self.intrinsic_height(*item, base_main.max(1.0), depth + 1)
                 };
                 let stretch = matches!(align, AlignItems::Stretch)
-                    && resolve(item_style.height, available_height.unwrap_or(0.0)).is_none();
+                    && resolve(&item_style.height, available_height.unwrap_or(0.0)).is_none();
                 let extra_v = used_padding(&item_style, content_width).vertical_f32()
                     + border_widths(&item_style).vertical_f32();
                 let hint_height = if stretch {
@@ -2206,8 +2204,8 @@ impl<'a> Engine<'a> {
             columns.push(TrackSize::Auto);
         }
         let column_count = columns.len().max(1);
-        let gap_x = resolve(style.column_gap, content_width).unwrap_or(0.0);
-        let gap_y = resolve(style.row_gap, content_width).unwrap_or(0.0);
+        let gap_x = resolve(&style.column_gap, content_width).unwrap_or(0.0);
+        let gap_y = resolve(&style.row_gap, content_width).unwrap_or(0.0);
         let mut placed: Vec<(BoxId, usize, usize, usize, usize)> = Vec::new();
         let mut occupied: std::collections::BTreeSet<(usize, usize)> = std::collections::BTreeSet::new();
         let mut pending: Vec<BoxId> = Vec::new();
@@ -2307,7 +2305,7 @@ impl<'a> Engine<'a> {
         for (index, track) in columns.iter().enumerate() {
             match track {
                 TrackSize::Fixed(dimension) => {
-                    if let Some(value) = resolve(*dimension, content_width) {
+                    if let Some(value) = resolve(dimension, content_width) {
                         column_widths[index] = value.max(0.0);
                     }
                 }
@@ -2362,7 +2360,7 @@ impl<'a> Engine<'a> {
         for (index, track) in rows.iter().enumerate() {
             match track {
                 TrackSize::Fixed(dimension) => {
-                    if let Some(value) = resolve(*dimension, definite_height.unwrap_or(0.0)) {
+                    if let Some(value) = resolve(dimension, definite_height.unwrap_or(0.0)) {
                         row_heights[index] = value.max(0.0);
                     }
                 }
@@ -2443,12 +2441,12 @@ impl<'a> Engine<'a> {
                 + gap_y * row_span.saturating_sub(1) as f32;
             let extra_h = padding.horizontal_f32() + border.horizontal_f32();
             let extra_v = padding.vertical_f32() + border.vertical_f32();
-            let hint_width = if resolve(item_style.width, content_width).is_none() {
+            let hint_width = if resolve(&item_style.width, content_width).is_none() {
                 Some((cell_width - margins.horizontal_f32() - extra_h).max(0.0))
             } else {
                 None
             };
-            let hint_height = if resolve(item_style.height, available_height.unwrap_or(0.0)).is_none() {
+            let hint_height = if resolve(&item_style.height, available_height.unwrap_or(0.0)).is_none() {
                 Some((cell_height - margins.vertical_f32() - extra_v).max(0.0))
             } else {
                 None
@@ -2517,12 +2515,12 @@ impl<'a> Engine<'a> {
             let margin = used_margins(&style, containing.width);
             let extra_h = padding.horizontal_f32() + border.horizontal_f32();
             let extra_v = padding.vertical_f32() + border.vertical_f32();
-            let left = resolve(style.inset_left, containing.width);
-            let right = resolve(style.inset_right, containing.width);
-            let top = resolve(style.inset_top, containing.height);
-            let bottom = resolve(style.inset_bottom, containing.height);
-            let specified_width = resolve(style.width, containing.width);
-            let specified_height = resolve(style.height, containing.height);
+            let left = resolve(&style.inset_left, containing.width);
+            let right = resolve(&style.inset_right, containing.width);
+            let top = resolve(&style.inset_top, containing.height);
+            let bottom = resolve(&style.inset_bottom, containing.height);
+            let specified_width = resolve(&style.width, containing.width);
+            let specified_height = resolve(&style.height, containing.height);
             let content_width = if let Some(width) = specified_width {
                 content_from_specified(&style, width, extra_h)
             } else if let (Some(left), Some(right)) = (left, right) {
@@ -2632,10 +2630,10 @@ impl<'a> Engine<'a> {
                 continue;
             }
             let (block_width, block_height) = self.relative_containing_block(id);
-            let right = resolve_inset(style.inset_right, Some(block_width));
-            let left = resolve_inset(style.inset_left, Some(block_width));
-            let bottom = resolve_inset(style.inset_bottom, block_height);
-            let top = resolve_inset(style.inset_top, block_height);
+            let right = resolve_inset(&style.inset_right, Some(block_width));
+            let left = resolve_inset(&style.inset_left, Some(block_width));
+            let bottom = resolve_inset(&style.inset_bottom, block_height);
+            let top = resolve_inset(&style.inset_top, block_height);
             let dx = left.unwrap_or_else(|| right.map_or(0.0, |value| -value));
             let dy = top.unwrap_or_else(|| bottom.map_or(0.0, |value| -value));
             if dx != 0.0 || dy != 0.0 {
@@ -3817,7 +3815,7 @@ impl<'a> Engine<'a> {
         let padding = used_padding(&style, available_width);
         let border = border_widths(&style);
         let extra = padding.horizontal_f32() + border.horizontal_f32();
-        if let Some(specified) = resolve(style.width, available_width) {
+        if let Some(specified) = resolve(&style.width, available_width) {
             return content_from_specified(&style, specified, extra);
         }
         let children = layout_box.children.clone();
@@ -3833,7 +3831,7 @@ impl<'a> Engine<'a> {
         };
         match style.display {
             Display::Flex => {
-                let gap = resolve(style.column_gap, available_width).unwrap_or(0.0);
+                let gap = resolve(&style.column_gap, available_width).unwrap_or(0.0);
                 if style.flex_direction.is_row() {
                     let mut total = 0.0f32;
                     let mut count = 0usize;
@@ -3936,14 +3934,14 @@ impl<'a> Engine<'a> {
         let padding = used_padding(&style, available_width);
         let border = border_widths(&style);
         let extra = padding.horizontal_f32() + border.horizontal_f32();
-        if let Some(specified) = resolve(style.width, available_width) {
+        if let Some(specified) = resolve(&style.width, available_width) {
             return content_from_specified(&style, specified, extra);
         }
         let children = layout_box.children.clone();
         let mut content = 0.0f32;
         match style.display {
             Display::Flex => {
-                let gap = resolve(style.column_gap, available_width).unwrap_or(0.0);
+                let gap = resolve(&style.column_gap, available_width).unwrap_or(0.0);
                 if style.flex_direction.is_row() {
                     for child in &children {
                         content += self.intrinsic_width(*child, available_width, depth + 1);
@@ -4056,14 +4054,14 @@ impl<'a> Engine<'a> {
         let padding = used_padding(&style, width);
         let border = border_widths(&style);
         let extra = padding.vertical_f32() + border.vertical_f32();
-        if let Some(specified) = resolve(style.height, 0.0) {
+        if let Some(specified) = resolve(&style.height, 0.0) {
             return content_from_specified(&style, specified, extra);
         }
         let children = layout_box.children.clone();
         let mut content = 0.0f32;
         match style.display {
             Display::Flex => {
-                let gap = resolve(style.row_gap, width).unwrap_or(0.0);
+                let gap = resolve(&style.row_gap, width).unwrap_or(0.0);
                 if style.flex_direction.is_row() {
                     for child in &children {
                         content = content.max(self.intrinsic_height(*child, width, depth + 1));
@@ -4076,7 +4074,7 @@ impl<'a> Engine<'a> {
                 }
             }
             Display::Grid => {
-                let gap = resolve(style.row_gap, width).unwrap_or(0.0);
+                let gap = resolve(&style.row_gap, width).unwrap_or(0.0);
                 let rows = if style.grid_template_rows.is_empty() {
                     1
                 } else {
@@ -4126,8 +4124,8 @@ impl<'a> Engine<'a> {
                         self.intrinsic_height(*child, width, depth + 1)
                     };
                     content += child_height
-                        + resolve(child_style.margin.top, width).unwrap_or(0.0)
-                        + resolve(child_style.margin.bottom, width).unwrap_or(0.0);
+                        + resolve(&child_style.margin.top, width).unwrap_or(0.0)
+                        + resolve(&child_style.margin.bottom, width).unwrap_or(0.0);
                 }
             }
         }

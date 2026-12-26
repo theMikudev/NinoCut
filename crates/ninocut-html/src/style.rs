@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use ninocut_core::Color;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::css::calc::{MathExpr, MathFunction};
+
 /// Viewport or content-box size in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Size {
@@ -39,7 +41,7 @@ pub struct Edges<T> {
     pub left: T,
 }
 
-impl<T: Copy> Edges<T> {
+impl<T> Edges<T> {
     /// Build edges from four values.
     #[must_use]
     pub const fn new(top: T, right: T, bottom: T, left: T) -> Self {
@@ -53,26 +55,29 @@ impl<T: Copy> Edges<T> {
 
     /// Use the same value on every edge.
     #[must_use]
-    pub const fn all(value: T) -> Self {
-        Self::new(value, value, value, value)
+    pub fn all(value: T) -> Self
+    where
+        T: Clone,
+    {
+        Self::new(value.clone(), value.clone(), value.clone(), value)
     }
 
     /// Sum of the horizontal edges.
     #[must_use]
     pub fn horizontal(&self) -> T
     where
-        T: std::ops::Add<Output = T>,
+        T: Clone + std::ops::Add<Output = T>,
     {
-        self.left + self.right
+        self.left.clone() + self.right.clone()
     }
 
     /// Sum of the vertical edges.
     #[must_use]
     pub fn vertical(&self) -> T
     where
-        T: std::ops::Add<Output = T>,
+        T: Clone + std::ops::Add<Output = T>,
     {
-        self.top + self.bottom
+        self.top.clone() + self.bottom.clone()
     }
 
     /// Map every edge.
@@ -115,7 +120,7 @@ pub struct Corners<T> {
 }
 
 /// A CSS length after cascade-time unit resolution.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Dimension {
     /// `auto`.
     Auto,
@@ -132,6 +137,8 @@ pub enum Dimension {
         /// Percentage fraction component (0.5 = 50%).
         percent: f32,
     },
+    /// Deferred `min()`, `max()` or `clamp()` length math.
+    Math(MathFunction),
 }
 
 impl Dimension {
@@ -140,24 +147,24 @@ impl Dimension {
 
     /// Whether the dimension is `auto`.
     #[must_use]
-    pub const fn is_auto(self) -> bool {
+    pub const fn is_auto(&self) -> bool {
         matches!(self, Self::Auto)
     }
 
     /// Whether the dimension is `none`.
     #[must_use]
-    pub const fn is_none(self) -> bool {
+    pub const fn is_none(&self) -> bool {
         matches!(self, Self::None)
     }
 
     /// Resolve against a base size. `auto` and `none` return `None`.
     #[must_use]
-    pub fn resolve(self, base: f32) -> Option<f32> {
+    pub fn resolve(&self, base: f32) -> Option<f32> {
         match self {
-            Self::Px(value) => Some(value),
-            Self::Percent(fraction) => Some(base * fraction),
+            Self::Px(value) => Some(*value),
+            Self::Percent(fraction) => Some(base * *fraction),
             Self::Calc { px, percent } => {
-                let value = f64::from(px) + f64::from(base) * f64::from(percent);
+                let value = f64::from(*px) + f64::from(base) * f64::from(*percent);
                 if value.is_nan() {
                     None
                 } else if value > f64::from(f32::MAX) {
@@ -168,38 +175,52 @@ impl Dimension {
                     Some(value as f32)
                 }
             }
+            Self::Math(function) => function.resolve(base),
             Self::Auto | Self::None => None,
         }
     }
 
     /// Resolve, treating `auto` and `none` as zero.
     #[must_use]
-    pub fn resolve_or_zero(self, base: f32) -> f32 {
+    pub fn resolve_or_zero(&self, base: f32) -> f32 {
         self.resolve(base).unwrap_or(0.0)
     }
 
     /// Clamp negative lengths to zero; keywords are unchanged.
     #[must_use]
-    pub fn non_negative(self) -> Self {
+    pub fn non_negative(&self) -> Self {
         match self {
-            Self::Px(value) => Self::Px(value.max(0.0)),
-            Self::Percent(fraction) => Self::Percent(fraction.max(0.0)),
+            Self::Px(value) => Self::Px((*value).max(0.0)),
+            Self::Percent(fraction) => Self::Percent((*fraction).max(0.0)),
             Self::Calc { px, percent } => Self::Calc {
-                px: px.max(0.0),
-                percent: percent.max(0.0),
+                px: (*px).max(0.0),
+                percent: (*percent).max(0.0),
             },
-            other => other,
+            Self::Math(function) => Self::Math(function.clone()),
+            other => other.clone(),
         }
     }
 
     /// Whether this dimension is negative for every non-negative base.
     #[must_use]
-    pub(crate) fn is_definitely_negative(self) -> bool {
+    pub(crate) fn is_definitely_negative(&self) -> bool {
         match self {
-            Self::Px(value) => value < 0.0,
-            Self::Percent(fraction) => fraction < 0.0,
-            Self::Calc { px, percent } => px <= 0.0 && percent <= 0.0 && (px < 0.0 || percent < 0.0),
+            Self::Px(value) => *value < 0.0,
+            Self::Percent(fraction) => *fraction < 0.0,
+            Self::Calc { px, percent } => {
+                *px <= 0.0 && *percent <= 0.0 && (*px < 0.0 || *percent < 0.0)
+            }
+            Self::Math(function) => function.is_definitely_negative(),
             Self::Auto | Self::None => false,
+        }
+    }
+
+    /// Canonical CSS for deferred `min()`, `max()` and `clamp()` expressions.
+    #[must_use]
+    pub fn math_css(&self) -> Option<String> {
+        match self {
+            Self::Math(function) => Some(function.to_css()),
+            _ => None,
         }
     }
 }
@@ -218,16 +239,18 @@ enum DimensionRepr {
     Px { value: f32 },
     Percent { fraction: f32 },
     Calc { px: f32, percent: f32 },
+    Math { expr: MathExpr },
 }
 
 impl Serialize for Dimension {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let repr = match *self {
+        let repr = match self {
             Self::Auto => DimensionRepr::Auto,
             Self::None => DimensionRepr::None,
-            Self::Px(value) => DimensionRepr::Px { value },
-            Self::Percent(fraction) => DimensionRepr::Percent { fraction },
-            Self::Calc { px, percent } => DimensionRepr::Calc { px, percent },
+            Self::Px(value) => DimensionRepr::Px { value: *value },
+            Self::Percent(fraction) => DimensionRepr::Percent { fraction: *fraction },
+            Self::Calc { px, percent } => DimensionRepr::Calc { px: *px, percent: *percent },
+            Self::Math(function) => DimensionRepr::Math { expr: function.to_expr() },
         };
         repr.serialize(serializer)
     }
@@ -242,6 +265,7 @@ impl<'de> Deserialize<'de> for Dimension {
             DimensionRepr::Px { value } => Self::Px(value),
             DimensionRepr::Percent { fraction } => Self::Percent(fraction),
             DimensionRepr::Calc { px, percent } => Self::Calc { px, percent },
+            DimensionRepr::Math { expr } => Self::Math(MathFunction::from_expr(expr)),
         })
     }
 }
@@ -370,7 +394,7 @@ fn default_outline_width() -> f32 {
 }
 
 /// One corner radius.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Radius {
     /// Horizontal radius.
     pub x: Dimension,
@@ -830,7 +854,7 @@ pub enum BackgroundEdge {
 /// (positioning_area - image_size) * percent + px. Edge is the four-value
 /// edge-offset syntax: the offset is measured inward from the named edge and
 /// its percentage resolves against the positioning area size.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BackgroundPositionComponent {
     /// Percentage, length, or calc in the CSS position formula.
@@ -851,7 +875,7 @@ impl Default for BackgroundPositionComponent {
 }
 
 /// Computed background-position (initial 0% 0%).
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct BackgroundPosition {
     /// Horizontal axis.
     pub x: BackgroundPositionComponent,
@@ -865,7 +889,7 @@ pub struct BackgroundPosition {
 /// intrinsic size as the background positioning area so auto auto, cover,
 /// and contain resolve to the positioning area and one explicit dimension
 /// with auto preserves the positioning area aspect ratio.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BackgroundSize {
     /// auto auto: the positioning area size.
@@ -1127,7 +1151,7 @@ pub struct TextShadow {
 }
 
 /// One transform operation.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", content = "value", rename_all = "snake_case")]
 pub enum TransformOp {
     /// Two-dimensional translation.
@@ -1287,7 +1311,7 @@ pub enum GridAutoFlow {
 }
 
 /// A grid track size.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum TrackSize {
     /// Fixed or percentage size.

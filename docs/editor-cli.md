@@ -1045,14 +1045,22 @@ pivot:
   parity; materialized nodes clip the background color to the computed box and
   still drop gradients with `html_materialized_background_image_unsupported`).
   See the `html-scenes` skill.
-  CSS `calc()` v1 is supported with case-insensitive `calc()`, nested
-  `calc()`/parentheses, unary `+`/`-`, binary `+`, `-`, `*`, `/`
-  (standard precedence; binary `+`/`-` require whitespace around them),
-  decimal/exponent numbers, and operands `px`, `%`, `em`, `rem`, `vw`,
-  `vh` plus unitless numbers where valid. `vw`/`vh` resolve against the HTML
-  node viewport, `em`/`rem` against computed font context, and
-  length+percentage expressions resolve deterministically during layout against
-  each property's containing-block base (`Dimension::Calc`). Supported
+  CSS `calc()` v1 and math functions are supported with case-insensitive
+  `calc()`, `min()`, `max()`, and `clamp()`, nested math functions/parentheses,
+  unary `+`/`-`, binary `+`, `-`, `*`, `/` (standard precedence; binary
+  `+`/`-` require whitespace around them), decimal/exponent numbers, and
+  operands `px`, `%`, `em`, `rem`, `vw`, `vh` plus unitless numbers where
+  valid. `min()`/`max()` take one or more comma-separated arguments and
+  `clamp()` takes exactly three (minimum, value, maximum); arguments must be
+  all lengths or all numbers, and mixing number and length types is rejected.
+  `vw`/`vh` resolve against the HTML node viewport, `em`/`rem` against
+  computed font context, and length+percentage expressions resolve
+  deterministically during layout against each property's containing-block base
+  (`Dimension::Calc`). Collapsible math expressions (single arguments,
+  equal-slope or dominating arguments, and linear `px`+`%` forms) collapse to
+  `Dimension::Px`/`Dimension::Percent`/`Dimension::Calc`; remaining
+  layout-dependent length expressions stay deferred as `Dimension::Math` and
+  evaluate deterministically against the layout base. Supported
   properties: `width`, `height`, `min-width`, `max-width`, `min-height`,
   `max-height`, `margin`/`padding` longhands and shorthand,
   `top`/`right`/`bottom`/`left`, `font-size`, `line-height` (length or
@@ -1062,28 +1070,29 @@ pivot:
   `outline-width`/`outline-offset` (absolute lengths; negative offsets
   allowed, negative widths rejected), `letter-spacing`, `word-spacing`, and
   `text-indent` (signed absolute lengths; percentages rejected, including inside
-  `calc()`),
+  `calc()` and math functions),
   `text-decoration-thickness`/`text-underline-offset` (resolved against font
   size at cascade; negative offsets allowed, negative thickness rejected),
   `grid-template-columns`/
   `grid-template-rows` track sizes,
   `background-position`/`background-size`, and `font` shorthand
   size/line-height. `var()` substitutes before value parsing, so
-  cascade variables and fallbacks work inside `calc()`. Non-negative
-  constraints reject definitely negative calc values and clamp mixed values at
-  used-value time where layout already clamps; unsupported functions/units,
-  malformed expressions, division by zero, and overflow emit contextual
+  cascade variables and fallbacks work inside `calc()` and math functions.
+  Wrong argument counts/types, unsupported functions/units, malformed
+  expressions, division by zero, and overflow emit contextual
   `html_invalid_value`/`html_unsupported_value` diagnostics (selector, source
   location, element) and fall back to the previous declaration or initial
-  value. Limits: nesting is bounded at 64 `calc()`/parenthesis levels and 64
+  value. Non-negative constraints reject definitely negative calc/math values
+  and clamp mixed values at used-value time where layout already clamps.
+  Limits: nesting is bounded at 64 `calc()`/math-function/parenthesis levels and 64
   leading unary signs per factor, and CSS component/block nesting at 72 levels;
   deeper input reports a typed `html_invalid_value`/`html_malformed_css`
   diagnostic with deterministic fallback instead of recursing without bound.
-  Also unsupported: `min()`, `max()`, `clamp()`, `env()`, `attr()`,
-  trigonometry/advanced math, other units (`ch`, `ex`, `vmin`, `vmax`,
-  `cm`, `mm`, `in`, `pt`), plain `vw`/`vh` outside `calc()`, `inset`
-  shorthand, `calc()` in colors/shadows/gradients/opacity/`flex-grow`/
-  `flex-shrink`, or properties outside this list; line breaking remains without
+  Also unsupported: `env()`, `attr()`, trigonometry/advanced math, other
+  units (`ch`, `ex`, `vmin`, `vmax`, `cm`, `mm`, `in`, `pt`), plain
+  `vw`/`vh` outside math functions, `inset` shorthand, `calc()`/math
+  functions in colors/shadows/gradients/opacity/`flex-grow`/`flex-shrink`,
+  or properties outside this list; line breaking remains without
   full UAX #14, CJK per-character, or bidi rules.
   Selector and `var()` complexity is bounded deterministically: each rule
   selector prelude is limited to 4096 bytes, each complex selector to 64

@@ -794,7 +794,7 @@ pub(crate) fn css_transform_affine(
     let center = Vec2::new(origin.x + border.x + border.width * 0.5, origin.y + border.y + border.height * 0.5);
     let mut matrix = Affine::IDENTITY;
     for operation in &style.transform {
-        let local = match *operation {
+        let local = match operation {
             TransformOp::Translate { x, y } => {
                 let dx = x.resolve(border.width).unwrap_or(0.0);
                 let dy = y.resolve(border.height).unwrap_or(0.0);
@@ -806,9 +806,9 @@ pub(crate) fn css_transform_affine(
             }
             TransformOp::TranslateX(x) => Affine { tx: x.resolve(border.width).unwrap_or(0.0), ..Affine::IDENTITY },
             TransformOp::TranslateY(y) => Affine { ty: y.resolve(border.height).unwrap_or(0.0), ..Affine::IDENTITY },
-            TransformOp::Scale { x, y } => Affine { m11: x, m22: y, ..Affine::IDENTITY },
-            TransformOp::ScaleX(x) => Affine { m11: x, ..Affine::IDENTITY },
-            TransformOp::ScaleY(y) => Affine { m22: y, ..Affine::IDENTITY },
+            TransformOp::Scale { x, y } => Affine { m11: *x, m22: *y, ..Affine::IDENTITY },
+            TransformOp::ScaleX(x) => Affine { m11: *x, ..Affine::IDENTITY },
+            TransformOp::ScaleY(y) => Affine { m22: *y, ..Affine::IDENTITY },
             TransformOp::Rotate(degrees) => {
                 // CSS angles are clockwise in y-down screen coordinates, and
                 // Affine stores the column-vector matrix [m11 m21; m12 m22].
@@ -1940,10 +1940,10 @@ fn paint_inset_box_shadows(
 
 fn has_any_border_radius(style: &ComputedStyle, border: Rect) -> bool {
     let corners = [
-        style.border_radius.top_left,
-        style.border_radius.top_right,
-        style.border_radius.bottom_right,
-        style.border_radius.bottom_left,
+        &style.border_radius.top_left,
+        &style.border_radius.top_right,
+        &style.border_radius.bottom_right,
+        &style.border_radius.bottom_left,
     ];
     corners.iter().any(|corner| {
         corner.x.resolve_or_zero(border.width).max(0.0) > 0.0
@@ -1953,7 +1953,7 @@ fn has_any_border_radius(style: &ComputedStyle, border: Rect) -> bool {
 
 const MAX_BACKGROUND_REPEAT_TILES: usize = 256;
 
-pub(crate) fn resolve_background_size(size: BackgroundSize, area: Vec2) -> Option<Vec2> {
+pub(crate) fn resolve_background_size(size: &BackgroundSize, area: Vec2) -> Option<Vec2> {
     if !area.x.is_finite() || !area.y.is_finite() || !(area.x > 0.0) || !(area.y > 0.0) {
         return None;
     }
@@ -2000,7 +2000,7 @@ pub(crate) fn resolve_background_size(size: BackgroundSize, area: Vec2) -> Optio
 }
 
 fn resolve_background_position_axis(
-    component: BackgroundPositionComponent,
+    component: &BackgroundPositionComponent,
     area: f32,
     image: f32,
 ) -> Option<f32> {
@@ -2018,12 +2018,12 @@ fn resolve_background_position_axis(
 }
 
 pub(crate) fn resolve_background_position(
-    position: BackgroundPosition,
+    position: &BackgroundPosition,
     area: Vec2,
     image: Vec2,
 ) -> Option<Vec2> {
-    let x = resolve_background_position_axis(position.x, area.x, image.x)?;
-    let y = resolve_background_position_axis(position.y, area.y, image.y)?;
+    let x = resolve_background_position_axis(&position.x, area.x, image.x)?;
+    let y = resolve_background_position_axis(&position.y, area.y, image.y)?;
     Some(Vec2::new(x, y))
 }
 
@@ -2355,10 +2355,10 @@ fn paint_background_gradient(
         return;
     }
     let area = Vec2::new(origin_rect.width, origin_rect.height);
-    let Some(image_size) = resolve_background_size(style.background_size, area) else {
+    let Some(image_size) = resolve_background_size(&style.background_size, area) else {
         return;
     };
-    let Some(offset) = resolve_background_position(style.background_position, area, image_size)
+    let Some(offset) = resolve_background_position(&style.background_position, area, image_size)
     else {
         return;
     };

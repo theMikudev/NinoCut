@@ -599,7 +599,7 @@ fn resolve_length(token: LengthToken, context: ResolveContext) -> Dimension {
 fn resolve_absolute(token: LengthToken, context: ResolveContext, property: &str) -> Result<f32, ValueError> {
     match resolve_length(token, context) {
         Dimension::Px(value) => Ok(value),
-        Dimension::Percent(_) | Dimension::Calc { .. } => Err(ValueError::invalid(
+        Dimension::Percent(_) | Dimension::Calc { .. } | Dimension::Math(_) => Err(ValueError::invalid(
             property,
             "percentage is not supported for this property",
         )),
@@ -612,7 +612,7 @@ fn calc_value(
     context: ResolveContext,
     property: &str,
 ) -> Result<Option<CalcValue>, ValueError> {
-    if calc::is_calc(component) {
+    if calc::is_math_function(component) {
         Ok(Some(calc::evaluate(
             component,
             context.calc_context(),
@@ -660,12 +660,21 @@ fn calc_absolute(
     let Some(value) = calc_value(component, context, property)? else {
         return Ok(None);
     };
+    if value.has_percentage() {
+        return Err(ValueError::invalid(
+            property,
+            format!("calc() in {property}: percentage is not supported for this property"),
+        ));
+    }
     match value.into_dimension(property)? {
         Dimension::Px(value) => Ok(Some(value)),
         Dimension::Percent(_) | Dimension::Calc { .. } => Err(ValueError::invalid(
             property,
             format!("calc() in {property}: percentage is not supported for this property"),
         )),
+        Dimension::Math(function) => Ok(Some(function.resolve(0.0).ok_or_else(|| {
+            calc_invalid_value(property, "result is out of range")
+        })?)),
         Dimension::Auto | Dimension::None => Err(ValueError::invalid(
             property,
             format!("calc() in {property}: expected a length"),
@@ -788,20 +797,22 @@ trait NonNegativeDimension {
 
 impl NonNegativeDimension for Dimension {
     fn non_negative_for_property(self, property: &str) -> Result<Dimension, ValueError> {
-        match self {
-            Dimension::Px(value) if value < 0.0 => Err(ValueError::invalid(
+        match &self {
+            Dimension::Px(value) if *value < 0.0 => Err(ValueError::invalid(
                 property,
                 "negative lengths are not supported here",
             )),
-            Dimension::Percent(fraction) if fraction < 0.0 => Err(ValueError::invalid(
+            Dimension::Percent(fraction) if *fraction < 0.0 => Err(ValueError::invalid(
                 property,
                 "negative percentages are not supported here",
             )),
-            Dimension::Calc { .. } if self.is_definitely_negative() => Err(calc_invalid_value(
-                property,
-                "negative values are not supported for this property",
-            )),
-            other => Ok(other),
+            Dimension::Calc { .. } | Dimension::Math(_) if self.is_definitely_negative() => {
+                Err(calc_invalid_value(
+                    property,
+                    "negative values are not supported for this property",
+                ))
+            }
+            _ => Ok(self),
         }
     }
 }
@@ -991,6 +1002,9 @@ fn font_relative_length(
         Dimension::Calc { px, percent } => {
             f64::from(px) + f64::from(percent) * f64::from(context.font_size)
         }
+        Dimension::Math(function) => f64::from(function.resolve(context.font_size).ok_or_else(
+            || ValueError::invalid(property, "length must be finite"),
+        )?),
         Dimension::Auto | Dimension::None => {
             return Err(ValueError::invalid(property, "expected a length"));
         }
@@ -1050,7 +1064,7 @@ fn parse_glyph_spacing(
             Component::Function(_, _) => {
                 return Err(ValueError::unsupported(
                     property,
-                    format!("only calc() is supported as a function in {property}"),
+                    format!("only calc(), min(), max(), and clamp() are supported as functions in {property}"),
                 ));
             }
             _ => {
@@ -1362,7 +1376,7 @@ fn parse_text_decoration_shorthand(
             seen_color = true;
             continue;
         }
-        if calc::is_calc(component) || length_token(component).is_some() {
+        if calc::is_math_function(component) || length_token(component).is_some() {
             if seen_thickness {
                 return Err(ValueError::invalid(property, "duplicate text-decoration thickness"));
             }
@@ -1820,10 +1834,10 @@ fn parse_radial_gradient(inner: &[Component], context: ResolveContext) -> Option
                 }
             }
             if let Some(x) = positions.first() {
-                center_x = *x;
+                center_x = x.clone();
             }
             if let Some(y) = positions.get(1) {
-                center_y = *y;
+                center_y = y.clone();
             }
             start = 1;
         }
@@ -1903,7 +1917,7 @@ fn background_position_dimension(
     Ok(resolve_length(token, context))
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum BackgroundPositionToken {
     Left,
     Right,
@@ -1945,7 +1959,7 @@ fn background_position_token(
 }
 
 fn horizontal_position_component(
-    token: BackgroundPositionToken,
+    token: &BackgroundPositionToken,
     property: &str,
 ) -> Result<BackgroundPositionComponent, ValueError> {
     match token {
@@ -1959,7 +1973,7 @@ fn horizontal_position_component(
             Ok(BackgroundPositionComponent::Relative(Dimension::Percent(0.5)))
         }
         BackgroundPositionToken::Value(dimension) => {
-            Ok(BackgroundPositionComponent::Relative(dimension))
+            Ok(BackgroundPositionComponent::Relative(dimension.clone()))
         }
         BackgroundPositionToken::Top | BackgroundPositionToken::Bottom => Err(ValueError::invalid(
             property,
@@ -1969,7 +1983,7 @@ fn horizontal_position_component(
 }
 
 fn vertical_position_component(
-    token: BackgroundPositionToken,
+    token: &BackgroundPositionToken,
     property: &str,
 ) -> Result<BackgroundPositionComponent, ValueError> {
     match token {
@@ -1983,7 +1997,7 @@ fn vertical_position_component(
             Ok(BackgroundPositionComponent::Relative(Dimension::Percent(0.5)))
         }
         BackgroundPositionToken::Value(dimension) => {
-            Ok(BackgroundPositionComponent::Relative(dimension))
+            Ok(BackgroundPositionComponent::Relative(dimension.clone()))
         }
         BackgroundPositionToken::Left | BackgroundPositionToken::Right => Err(ValueError::invalid(
             property,
@@ -2001,7 +2015,7 @@ fn parse_background_position_edges(
     let mut y: Option<BackgroundPositionComponent> = None;
     let mut index = 0;
     while index < tokens.len() {
-        match tokens[index] {
+        match &tokens[index] {
             BackgroundPositionToken::Center => {
                 if matches!(
                     tokens.get(index + 1),
@@ -2013,9 +2027,9 @@ fn parse_background_position_edges(
                     ));
                 }
                 if x.is_none() {
-                    x = Some(center);
+                    x = Some(center.clone());
                 } else if y.is_none() {
-                    y = Some(center);
+                    y = Some(center.clone());
                 } else {
                     return Err(ValueError::invalid(
                         property,
@@ -2031,7 +2045,7 @@ fn parse_background_position_edges(
                         "duplicate horizontal background-position axis",
                     ));
                 }
-                let edge = if matches!(tokens[index], BackgroundPositionToken::Left) {
+                let edge = if matches!(&tokens[index], BackgroundPositionToken::Left) {
                     BackgroundEdge::Left
                 } else {
                     BackgroundEdge::Right
@@ -2039,7 +2053,7 @@ fn parse_background_position_edges(
                 let offset = match tokens.get(index + 1) {
                     Some(BackgroundPositionToken::Value(dimension)) => {
                         index += 2;
-                        *dimension
+                        dimension.clone()
                     }
                     _ => {
                         index += 1;
@@ -2055,7 +2069,7 @@ fn parse_background_position_edges(
                         "duplicate vertical background-position axis",
                     ));
                 }
-                let edge = if matches!(tokens[index], BackgroundPositionToken::Top) {
+                let edge = if matches!(&tokens[index], BackgroundPositionToken::Top) {
                     BackgroundEdge::Top
                 } else {
                     BackgroundEdge::Bottom
@@ -2063,7 +2077,7 @@ fn parse_background_position_edges(
                 let offset = match tokens.get(index + 1) {
                     Some(BackgroundPositionToken::Value(dimension)) => {
                         index += 2;
-                        *dimension
+                        dimension.clone()
                     }
                     _ => {
                         index += 1;
@@ -2081,7 +2095,7 @@ fn parse_background_position_edges(
         }
     }
     Ok(BackgroundPosition {
-        x: x.unwrap_or(center),
+        x: x.unwrap_or_else(|| center.clone()),
         y: y.unwrap_or(center),
     })
 }
@@ -2111,7 +2125,7 @@ fn parse_background_position(
     let position = match parsed.as_slice() {
         [one] => {
             let center = BackgroundPositionComponent::Relative(Dimension::Percent(0.5));
-            match *one {
+            match one.clone() {
                 BackgroundPositionToken::Left => BackgroundPosition {
                     x: BackgroundPositionComponent::Relative(Dimension::Percent(0.0)),
                     y: center,
@@ -2121,7 +2135,7 @@ fn parse_background_position(
                     y: center,
                 },
                 BackgroundPositionToken::Center => BackgroundPosition {
-                    x: center,
+                    x: center.clone(),
                     y: center,
                 },
                 BackgroundPositionToken::Top => BackgroundPosition {
@@ -2139,7 +2153,7 @@ fn parse_background_position(
             }
         }
         [first, second] => {
-            let (x_token, y_token) = match (*first, *second) {
+            let (x_token, y_token) = match (first.clone(), second.clone()) {
                 (
                     BackgroundPositionToken::Left | BackgroundPositionToken::Right,
                     BackgroundPositionToken::Left | BackgroundPositionToken::Right,
@@ -2176,8 +2190,8 @@ fn parse_background_position(
                 (first, second) => (first, second),
             };
             BackgroundPosition {
-                x: horizontal_position_component(x_token, property)?,
-                y: vertical_position_component(y_token, property)?,
+                x: horizontal_position_component(&x_token, property)?,
+                y: vertical_position_component(&y_token, property)?,
             }
         }
         tokens => parse_background_position_edges(tokens, property)?,
@@ -2798,7 +2812,7 @@ fn parse_track_list(components: &[Component], context: ResolveContext, property:
                     return Err(ValueError::invalid(property, "repeat() has no tracks"));
                 }
                 for _ in 0..count {
-                    tracks.extend(repeated.iter().copied());
+                    tracks.extend(repeated.iter().cloned());
                 }
                 continue;
             }
@@ -2895,27 +2909,25 @@ fn parse_line_height(components: &[Component], context: ResolveContext, property
         return Ok(PropertyValue::LineHeight(LineHeight::Normal));
     }
     if let Some(value) = calc_value(component, context, property)? {
-        return match value {
-            CalcValue::Number(_) => {
-                let number = value.into_number(property)?;
-                if number < 0.0 {
-                    return Err(calc_invalid_value(
-                        property,
-                        "line height must not be negative",
-                    ));
-                }
-                Ok(PropertyValue::LineHeight(LineHeight::Number(number)))
+        let is_number = matches!(&value, CalcValue::Number(_));
+        return if is_number {
+            let number = value.into_number(property)?;
+            if number < 0.0 {
+                return Err(calc_invalid_value(
+                    property,
+                    "line height must not be negative",
+                ));
             }
-            CalcValue::Length { .. } => {
-                let px = value.into_px(context.font_size, property)?;
-                if px < 0.0 {
-                    return Err(calc_invalid_value(
-                        property,
-                        "line height must not be negative",
-                    ));
-                }
-                Ok(PropertyValue::LineHeight(LineHeight::Px(px)))
+            Ok(PropertyValue::LineHeight(LineHeight::Number(number)))
+        } else {
+            let px = value.into_px(context.font_size, property)?;
+            if px < 0.0 {
+                return Err(calc_invalid_value(
+                    property,
+                    "line height must not be negative",
+                ));
             }
+            Ok(PropertyValue::LineHeight(LineHeight::Px(px)))
         };
     }
     if let Some(value) = number(component) {
@@ -3416,14 +3428,15 @@ fn parse_radius(components: &[Component], context: ResolveContext, property: &st
         let token = length_token(component)
             .ok_or_else(|| ValueError::invalid(property, "expected a radius"))?;
         let dimension = resolve_length(token, context);
-        if let Dimension::Px(value) = dimension {
-            if value < 0.0 {
+        if let Dimension::Px(value) = &dimension {
+            if *value < 0.0 {
                 return Err(ValueError::invalid(property, "radius must not be negative"));
             }
         }
         dimension
     };
-    Ok(PropertyValue::Radius(Radius { x: dimension, y: dimension }))
+    let y = dimension.clone();
+    Ok(PropertyValue::Radius(Radius { x: dimension, y }))
 }
 
 /// Parse one longhand value.
@@ -3554,12 +3567,12 @@ pub(crate) fn parse_property(
     }
 }
 
-fn expand_four<T: Copy>(values: &[T]) -> Option<[T; 4]> {
+fn expand_four<T: Clone>(values: &[T]) -> Option<[T; 4]> {
     match values {
-        [a] => Some([*a, *a, *a, *a]),
-        [a, b] => Some([*a, *b, *a, *b]),
-        [a, b, c] => Some([*a, *b, *c, *b]),
-        [a, b, c, d] => Some([*a, *b, *c, *d]),
+        [a] => Some([a.clone(), a.clone(), a.clone(), a.clone()]),
+        [a, b] => Some([a.clone(), b.clone(), a.clone(), b.clone()]),
+        [a, b, c] => Some([a.clone(), b.clone(), c.clone(), b.clone()]),
+        [a, b, c, d] => Some([a.clone(), b.clone(), c.clone(), d.clone()]),
         _ => None,
     }
 }
@@ -3572,17 +3585,17 @@ fn margin_token(component: &Component, context: ResolveContext) -> Option<Dimens
 }
 
 fn non_negative_dimension(dimension: Dimension, property: &str) -> Result<Dimension, ValueError> {
-    match dimension {
-        Dimension::Px(value) if value < 0.0 => {
+    match &dimension {
+        Dimension::Px(value) if *value < 0.0 => {
             Err(ValueError::invalid(property, "negative values are not supported here"))
         }
-        Dimension::Percent(fraction) if fraction < 0.0 => {
+        Dimension::Percent(fraction) if *fraction < 0.0 => {
             Err(ValueError::invalid(property, "negative values are not supported here"))
         }
-        Dimension::Calc { .. } if dimension.is_definitely_negative() => {
+        Dimension::Calc { .. } | Dimension::Math(_) if dimension.is_definitely_negative() => {
             Err(calc_invalid_value(property, "negative values are not supported for this property"))
         }
-        other => Ok(other),
+        _ => Ok(dimension),
     }
 }
 
@@ -3910,34 +3923,24 @@ fn parse_border_radius(
         .ok_or_else(|| ValueError::invalid(property, "expected one to four radii"))?;
     let vertical_four = expand_four(&vertical)
         .ok_or_else(|| ValueError::invalid(property, "expected one to four radii"))?;
+    let [h0, h1, h2, h3] = horizontal_four;
+    let [v0, v1, v2, v3] = vertical_four;
     Ok(vec![
         (
             PropertyId::BorderTopLeftRadius,
-            PropertyValue::Radius(Radius {
-                x: horizontal_four[0],
-                y: vertical_four[0],
-            }),
+            PropertyValue::Radius(Radius { x: h0, y: v0 }),
         ),
         (
             PropertyId::BorderTopRightRadius,
-            PropertyValue::Radius(Radius {
-                x: horizontal_four[1],
-                y: vertical_four[1],
-            }),
+            PropertyValue::Radius(Radius { x: h1, y: v1 }),
         ),
         (
             PropertyId::BorderBottomRightRadius,
-            PropertyValue::Radius(Radius {
-                x: horizontal_four[2],
-                y: vertical_four[2],
-            }),
+            PropertyValue::Radius(Radius { x: h2, y: v2 }),
         ),
         (
             PropertyId::BorderBottomLeftRadius,
-            PropertyValue::Radius(Radius {
-                x: horizontal_four[3],
-                y: vertical_four[3],
-            }),
+            PropertyValue::Radius(Radius { x: h3, y: v3 }),
         ),
     ])
 }
@@ -4110,7 +4113,7 @@ fn parse_background_shorthand(
                     layer_image = Some(parsed);
                     continue;
                 }
-                if !name.eq_ignore_ascii_case("calc") {
+                if !calc::is_math_function(component) {
                     return Err(ValueError::unsupported(
                         property,
                         "background images other than linear-gradient() and radial-gradient() are not supported",
@@ -4340,27 +4343,25 @@ fn parse_font_shorthand(
             } else if let Component::Percentage(fraction) = component {
                 line_height = Some(LineHeight::Px(fraction * context.font_size));
             } else if let Some(value) = calc_value(component, context, property)? {
-                line_height = Some(match value {
-                    CalcValue::Number(_) => {
-                        let number = value.into_number(property)?;
-                        if number < 0.0 {
-                            return Err(calc_invalid_value(
-                                property,
-                                "line height must not be negative",
-                            ));
-                        }
-                        LineHeight::Number(number)
+                let is_number = matches!(&value, CalcValue::Number(_));
+                line_height = Some(if is_number {
+                    let number = value.into_number(property)?;
+                    if number < 0.0 {
+                        return Err(calc_invalid_value(
+                            property,
+                            "line height must not be negative",
+                        ));
                     }
-                    CalcValue::Length { .. } => {
-                        let px = value.into_px(context.font_size, property)?;
-                        if px < 0.0 {
-                            return Err(calc_invalid_value(
-                                property,
-                                "line height must not be negative",
-                            ));
-                        }
-                        LineHeight::Px(px)
+                    LineHeight::Number(number)
+                } else {
+                    let px = value.into_px(context.font_size, property)?;
+                    if px < 0.0 {
+                        return Err(calc_invalid_value(
+                            property,
+                            "line height must not be negative",
+                        ));
                     }
+                    LineHeight::Px(px)
                 });
             } else if let Some(token) = length_token(component) {
                 line_height = Some(LineHeight::Px(resolve_absolute(token, context, property)?));
@@ -4648,21 +4649,23 @@ pub(crate) fn expand_shorthand(
 ) -> Result<Vec<(PropertyId, PropertyValue)>, ValueError> {
     match kind {
         Shorthand::Margin => {
-            let sides = parse_four_sides(components, context, "margin", true)?;
+            let [top, right, bottom, left] =
+                parse_four_sides(components, context, "margin", true)?;
             Ok(vec![
-                (PropertyId::MarginTop, PropertyValue::Dimension(sides[0])),
-                (PropertyId::MarginRight, PropertyValue::Dimension(sides[1])),
-                (PropertyId::MarginBottom, PropertyValue::Dimension(sides[2])),
-                (PropertyId::MarginLeft, PropertyValue::Dimension(sides[3])),
+                (PropertyId::MarginTop, PropertyValue::Dimension(top)),
+                (PropertyId::MarginRight, PropertyValue::Dimension(right)),
+                (PropertyId::MarginBottom, PropertyValue::Dimension(bottom)),
+                (PropertyId::MarginLeft, PropertyValue::Dimension(left)),
             ])
         }
         Shorthand::Padding => {
-            let sides = parse_four_sides(components, context, "padding", false)?;
+            let [top, right, bottom, left] =
+                parse_four_sides(components, context, "padding", false)?;
             Ok(vec![
-                (PropertyId::PaddingTop, PropertyValue::Dimension(sides[0])),
-                (PropertyId::PaddingRight, PropertyValue::Dimension(sides[1])),
-                (PropertyId::PaddingBottom, PropertyValue::Dimension(sides[2])),
-                (PropertyId::PaddingLeft, PropertyValue::Dimension(sides[3])),
+                (PropertyId::PaddingTop, PropertyValue::Dimension(top)),
+                (PropertyId::PaddingRight, PropertyValue::Dimension(right)),
+                (PropertyId::PaddingBottom, PropertyValue::Dimension(bottom)),
+                (PropertyId::PaddingLeft, PropertyValue::Dimension(left)),
             ])
         }
         Shorthand::BorderWidth => {
@@ -4862,8 +4865,8 @@ pub(crate) fn expand_shorthand(
                 }
             }
             let (row, column) = match values.as_slice() {
-                [one] => (*one, *one),
-                [row, column] => (*row, *column),
+                [one] => (one.clone(), one.clone()),
+                [row, column] => (row.clone(), column.clone()),
                 _ => return Err(ValueError::invalid("gap", "expected one or two lengths")),
             };
             Ok(vec![

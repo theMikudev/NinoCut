@@ -169,10 +169,10 @@ fn box_dimensions_min_max_padding_and_margin_resolve_calc_through_layout() {
     approx(pad.content.width, 380.0);
 
     let clamp_style = style(&compilation, "clamp");
-    match clamp_style.padding.left {
+    match &clamp_style.padding.left {
         Dimension::Calc { px, percent } => {
-            approx(px, -100.0);
-            approx(percent, 0.1);
+            approx(*px, -100.0);
+            approx(*percent, 0.1);
         }
         other => panic!("expected mixed calc padding, got {other:?}"),
     }
@@ -310,10 +310,10 @@ fn flex_grid_border_radius_and_inline_block_use_calc_sizing_and_gaps() {
     approx(ib.content.height, 20.0);
 
     let radius = style(&compilation, "radius");
-    match radius.border_radius.top_left.x {
+    match &radius.border_radius.top_left.x {
         Dimension::Calc { px, percent } => {
-            approx(px, 10.0);
-            approx(percent, 0.05);
+            approx(*px, 10.0);
+            approx(*percent, 0.05);
         }
         other => panic!("expected mixed calc radius, got {other:?}"),
     }
@@ -394,7 +394,7 @@ fn transform_translate_accepts_calc_lengths() {
     );
     let operations = &style(&compilation, "t").transform;
     assert_eq!(operations.len(), 3);
-    match operations[0] {
+    match &operations[0] {
         TransformOp::Translate { x, y } => {
             approx(x.resolve(100.0).expect("x"), 40.0);
             approx(y.resolve(100.0).expect("y"), 18.0);
@@ -402,11 +402,11 @@ fn transform_translate_accepts_calc_lengths() {
         }
         other => panic!("expected translate, got {other:?}"),
     }
-    match operations[1] {
+    match &operations[1] {
         TransformOp::TranslateX(x) => approx(x.resolve(100.0).expect("x"), 40.0),
         other => panic!("expected translateX, got {other:?}"),
     }
-    match operations[2] {
+    match &operations[2] {
         TransformOp::TranslateY(y) => approx(y.resolve(100.0).expect("y"), 4.0),
         other => panic!("expected translateY, got {other:?}"),
     }
@@ -511,7 +511,7 @@ fn invalid_and_unsupported_calc_values_emit_contextual_diagnostics_and_fallback(
     height: calc(10ch);
     padding: calc(1px + 2);
     margin: calc(1px * 2px);
-    gap: calc(min(1px, 2px));
+    gap: calc(foo(1px));
     font-size: calc(1px / 0);
     border-radius: calc(1px +);
     line-height: calc(1e38px * 1e38);
@@ -548,7 +548,7 @@ fn invalid_and_unsupported_calc_values_emit_contextual_diagnostics_and_fallback(
     assert!(height.message.contains("unit"), "{}", height.message);
     assert!(height.message.contains("ch"), "{}", height.message);
     let gap = calc_diagnostic(&compilation, DiagnosticCode::UnsupportedValue, "gap", ".bad");
-    assert!(gap.message.contains("min"), "{}", gap.message);
+    assert!(gap.message.contains("foo"), "{}", gap.message);
     calc_diagnostic(&compilation, DiagnosticCode::InvalidValue, "padding", ".bad");
     calc_diagnostic(&compilation, DiagnosticCode::InvalidValue, "margin", ".bad");
     calc_diagnostic(&compilation, DiagnosticCode::InvalidValue, "font-size", ".bad");
@@ -576,12 +576,12 @@ fn invalid_and_unsupported_calc_values_emit_contextual_diagnostics_and_fallback(
     assert_eq!(fallback_style.width, Dimension::Px(120.0));
     approx(layout_box(&compilation, "fallback").content.width, 120.0);
     for side in [
-        fallback_style.padding.top,
-        fallback_style.padding.right,
-        fallback_style.padding.bottom,
-        fallback_style.padding.left,
+        &fallback_style.padding.top,
+        &fallback_style.padding.right,
+        &fallback_style.padding.bottom,
+        &fallback_style.padding.left,
     ] {
-        assert_eq!(side, Dimension::Px(10.0));
+        assert_eq!(*side, Dimension::Px(10.0));
     }
     let bad_style = style(&compilation, "bad");
     assert_eq!(bad_style.width, Dimension::Auto);
@@ -636,10 +636,10 @@ fn negative_calc_values_follow_property_constraints() {
     assert_eq!(style(&compilation, "neg").line_height, LineHeight::Normal);
 
     let margin_neg = style(&compilation, "margin-neg");
-    match margin_neg.margin.left {
+    match &margin_neg.margin.left {
         Dimension::Calc { px, percent } => {
-            approx(px, -5.0);
-            approx(percent, -0.1);
+            approx(*px, -5.0);
+            approx(*percent, -0.1);
         }
         other => panic!("expected negative calc margin to remain valid, got {other:?}"),
     }
