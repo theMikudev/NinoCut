@@ -3136,14 +3136,14 @@ fn validate_font_size(size: f32, property: &str, from_calc: bool) -> Result<f32,
         }
     };
     if !size.is_finite() {
-        return Err(invalid("font size must be finite".to_owned()));
+        return Err(invalid("font-size must be finite".to_owned()));
     }
     if size <= 0.0 {
-        return Err(invalid("font size must be positive".to_owned()));
+        return Err(invalid("font-size must be positive".to_owned()));
     }
     if size > MAX_FONT_SIZE {
         return Err(invalid(format!(
-            "font size must not exceed {MAX_FONT_SIZE}px"
+            "font-size must not exceed {MAX_FONT_SIZE}px"
         )));
     }
     Ok(size)
