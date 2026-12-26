@@ -11,7 +11,7 @@ use crate::dom::{Dom, NodeId, SceneId};
 use crate::style::{
     AlignItems, AlignSelf, BoxSizing, ComputedStyle, Dimension, Display, FlexWrap, GridAutoFlow,
     GridPlacement, JustifyContent, OverflowWrap, Position, TextAlign, TextDecoration,
-    TextTransform, TextStyle, TrackSize, WhiteSpace, WordBreak,
+    TextTransform, TextStyle, TrackSize, VerticalAlign, WhiteSpace, WordBreak,
 };
 
 /// Index into [\`LayoutTree::boxes\`].
@@ -1352,6 +1352,41 @@ enum PieceKind {
     Break,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VerticalKeyword {
+    Baseline,
+    Middle,
+    Top,
+    Bottom,
+    TextTop,
+    TextBottom,
+    Sub,
+    Super,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PieceVerticalAlign {
+    keyword: VerticalKeyword,
+    /// Accumulated signed length/percentage offsets from the owner and inline
+    /// ancestors; positive values raise the box.
+    offset_px: f32,
+    /// Font size of the element that supplied the non-baseline keyword.
+    element_font_size: f32,
+    /// Font size of the parent of the element that supplied the keyword.
+    parent_font_size: f32,
+}
+
+impl Default for PieceVerticalAlign {
+    fn default() -> Self {
+        Self {
+            keyword: VerticalKeyword::Baseline,
+            offset_px: 0.0,
+            element_font_size: 16.0,
+            parent_font_size: 16.0,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Piece {
     kind: PieceKind,
@@ -1383,9 +1418,12 @@ struct Piece {
     metrics_pending: bool,
     atomic_origin: Option<(f32, f32)>,
     atomic_outer: Rect,
+    vertical_align: PieceVerticalAlign,
 }
 
 const MAX_GRID_TRACKS: usize = 10_000;
+/// Upper bound for accumulated computed vertical-align offsets in pixels.
+const MAX_VERTICAL_ALIGN_OFFSET: f32 = 1_000_000.0;
 
 #[derive(Clone, Copy, Default)]
 struct SizeHint {
@@ -1410,12 +1448,185 @@ struct Engine<'a> {
 
 impl<'a> Engine<'a> {
     fn style_of(&self, id: BoxId) -> ComputedStyle {
-        self.boxes
-            .get(id.index())
-            .and_then(|layout_box| self.styles.get(layout_box.dom.index()))
-            .and_then(Option::as_ref)
-            .cloned()
-            .unwrap_or_default()
+        self.computed_style(id).cloned().unwrap_or_default()
+    }
+
+    fn computed_style(&self, id: BoxId) -> Option<&ComputedStyle> {
+        let dom = self.boxes.get(id.index())?.dom;
+        self.styles.get(dom.index())?.as_ref()
+    }
+
+    fn finite_font_size(style: Option<&ComputedStyle>, fallback: f32) -> f32 {
+        style
+            .map(|style| style.font_size)
+            .filter(|size| size.is_finite() && *size > 0.0)
+            .unwrap_or(fallback)
+    }
+
+    /// Resolve the effective vertical-align of one inline-level box from its
+    /// own computed style and its inline ancestors. Offsets accumulate from
+    /// every level (innermost first); the nearest non-baseline keyword wins.
+    /// The owner is a text box for text pieces (whose computed style has the
+    /// non-inherited initial baseline) and the element box for inline
+    /// spacers and atomic inline-level boxes.
+    fn resolve_piece_vertical_align(
+        &self,
+        owner: BoxId,
+        ancestors: &[BoxId],
+    ) -> PieceVerticalAlign {
+        let mut result = PieceVerticalAlign::default();
+        let mut keyword_owner: Option<BoxId> = None;
+        for id in std::iter::once(owner).chain(ancestors.iter().rev().copied()) {
+            let Some(style) = self.computed_style(id) else {
+                continue;
+            };
+            let keyword = match &style.vertical_align {
+                VerticalAlign::Baseline => None,
+                VerticalAlign::Offset(dimension) => {
+                    let line_height = style.line_height.to_px(style.font_size);
+                    let base = if line_height.is_finite() && line_height > 0.0 {
+                        line_height
+                    } else {
+                        0.0
+                    };
+                    let offset = dimension
+                        .resolve(base)
+                        .filter(|value| value.is_finite())
+                        .unwrap_or(0.0)
+                        .clamp(-MAX_VERTICAL_ALIGN_OFFSET, MAX_VERTICAL_ALIGN_OFFSET);
+                    let accumulated = result.offset_px + offset;
+                    result.offset_px = if accumulated.is_finite() {
+                        accumulated.clamp(-MAX_VERTICAL_ALIGN_OFFSET, MAX_VERTICAL_ALIGN_OFFSET)
+                    } else if accumulated.is_sign_negative() {
+                        -MAX_VERTICAL_ALIGN_OFFSET
+                    } else {
+                        MAX_VERTICAL_ALIGN_OFFSET
+                    };
+                    None
+                }
+                VerticalAlign::Middle => Some(VerticalKeyword::Middle),
+                VerticalAlign::Top => Some(VerticalKeyword::Top),
+                VerticalAlign::Bottom => Some(VerticalKeyword::Bottom),
+                VerticalAlign::TextTop => Some(VerticalKeyword::TextTop),
+                VerticalAlign::TextBottom => Some(VerticalKeyword::TextBottom),
+                VerticalAlign::Sub => Some(VerticalKeyword::Sub),
+                VerticalAlign::Super => Some(VerticalKeyword::Super),
+            };
+            if keyword.is_some() && keyword_owner.is_none() {
+                keyword_owner = Some(id);
+                if let Some(keyword) = keyword {
+                    result.keyword = keyword;
+                }
+            }
+        }
+        if let Some(owner) = keyword_owner {
+            let element_font_size = Self::finite_font_size(self.computed_style(owner), 16.0);
+            let parent_font_size = self
+                .boxes
+                .get(owner.index())
+                .and_then(|layout_box| self.dom.parent(layout_box.dom))
+                .and_then(|parent| self.styles.get(parent.index()))
+                .and_then(Option::as_ref)
+                .map(|style| Self::finite_font_size(Some(style), element_font_size))
+                .unwrap_or(element_font_size);
+            result.element_font_size = element_font_size;
+            result.parent_font_size = parent_font_size;
+        }
+        result
+    }
+
+    /// Deterministic estimate of the extra height an inline leaf contributes
+    /// to its line box because of `vertical-align`. Intrinsic sizing uses the
+    /// same keyword constants and box geometry as inline layout. It is only
+    /// called for leaves with non-baseline alignment, so baseline intrinsic
+    /// sizing stays bit-for-bit identical.
+    fn intrinsic_vertical_align_extra(
+        &self,
+        child: BoxId,
+        total_height: f32,
+        ancestors: &[BoxId],
+        base_line_height: f32,
+    ) -> f32 {
+        let align = self.resolve_piece_vertical_align(child, ancestors);
+        if align.keyword == VerticalKeyword::Baseline && align.offset_px == 0.0 {
+            return 0.0;
+        }
+        let base_line_height = if base_line_height.is_finite() && base_line_height > 0.0 {
+            base_line_height
+        } else {
+            16.0
+        };
+        let total_height = if total_height.is_finite() {
+            total_height.max(0.0)
+        } else {
+            0.0
+        };
+        let is_text = self
+            .boxes
+            .get(child.index())
+            .is_some_and(|layout_box| matches!(layout_box.kind, BoxKind::Text));
+        let (line_box, box_top, box_height, repeats) = if is_text {
+            let style = self
+                .boxes
+                .get(child.index())
+                .and_then(|layout_box| layout_box.text.as_ref())
+                .map(|run| &run.style);
+            let line_factor = style
+                .map(|style| style.line_height.max(metrics_height(style)))
+                .unwrap_or(0.0);
+            if !line_factor.is_finite() || line_factor <= 0.0 {
+                return 0.0;
+            }
+            let line_box = base_line_height.max(1.0).max(line_factor);
+            let box_top = (line_box - line_factor) / 2.0;
+            let lines = (total_height / line_factor).round().max(1.0);
+            (line_box, box_top, line_factor, lines)
+        } else {
+            let line_box = base_line_height.max(1.0).max(total_height);
+            (line_box, line_box - total_height, total_height, 1.0)
+        };
+        let reference_baseline = 0.8 * line_box;
+        let offset = align.offset_px;
+        let shift = match align.keyword {
+            VerticalKeyword::Baseline => -offset,
+            VerticalKeyword::Sub => align.element_font_size * 0.2 - offset,
+            VerticalKeyword::Super => -align.element_font_size * 0.4 - offset,
+            VerticalKeyword::Middle => {
+                reference_baseline + align.parent_font_size * 0.25 - box_height / 2.0 - box_top
+                    - offset
+            }
+            VerticalKeyword::TextTop => {
+                reference_baseline - align.parent_font_size * 0.8 - box_top - offset
+            }
+            VerticalKeyword::TextBottom => {
+                reference_baseline + align.parent_font_size * 0.2 - box_height - box_top - offset
+            }
+            VerticalKeyword::Top | VerticalKeyword::Bottom => 0.0,
+        };
+        let shift = if shift.is_finite() { shift } else { 0.0 };
+        let top = box_top + shift;
+        let bottom = top + box_height;
+        let min_top = 0.0f32.min(top);
+        let max_bottom = line_box.max(bottom);
+        let expand_above = (0.0 - min_top).max(0.0);
+        let expand_below = (max_bottom - line_box).max(0.0);
+        let mut final_height = line_box + expand_above + expand_below;
+        if matches!(
+            align.keyword,
+            VerticalKeyword::Top | VerticalKeyword::Bottom
+        ) && box_height > final_height
+        {
+            final_height = box_height;
+        }
+        if !final_height.is_finite() {
+            return 0.0;
+        }
+        let extra = ((final_height - line_box).max(0.0) * repeats).max(0.0);
+        if extra.is_finite() {
+            extra
+        } else {
+            0.0
+        }
     }
 
     fn element_path(&self, id: BoxId) -> String {
@@ -2810,6 +3021,7 @@ impl<'a> Engine<'a> {
                                 metrics_pending: false,
                                 atomic_origin: None,
                                 atomic_outer: Rect::new(0.0, 0.0, 0.0, 0.0),
+                                vertical_align: self.resolve_piece_vertical_align(id, ancestors),
                             });
                         }
                         space_pending = trailing;
@@ -2854,6 +3066,7 @@ impl<'a> Engine<'a> {
                             metrics_pending: false,
                             atomic_origin: None,
                             atomic_outer: Rect::new(0.0, 0.0, 0.0, 0.0),
+                            vertical_align: self.resolve_piece_vertical_align(id, ancestors),
                         });
                     }
                     *pending_space = trailing;
@@ -2905,6 +3118,7 @@ impl<'a> Engine<'a> {
                 metrics_pending: false,
                 atomic_origin: None,
                 atomic_outer: Rect::new(0.0, 0.0, 0.0, 0.0),
+                vertical_align: PieceVerticalAlign::default(),
             });
             *pending_space = false;
             return;
@@ -2949,6 +3163,7 @@ impl<'a> Engine<'a> {
                     metrics_pending: false,
                     atomic_origin: None,
                     atomic_outer: Rect::new(0.0, 0.0, 0.0, 0.0),
+                    vertical_align: self.resolve_piece_vertical_align(id, ancestors),
                 });
             }
             let before = pieces.len();
@@ -2992,6 +3207,7 @@ impl<'a> Engine<'a> {
                     metrics_pending: false,
                     atomic_origin: None,
                     atomic_outer: Rect::new(0.0, 0.0, 0.0, 0.0),
+                    vertical_align: self.resolve_piece_vertical_align(id, ancestors),
                 });
             }
             if extra_right > 0.0 {
@@ -3021,6 +3237,7 @@ impl<'a> Engine<'a> {
                     metrics_pending: false,
                     atomic_origin: None,
                     atomic_outer: Rect::new(0.0, 0.0, 0.0, 0.0),
+                    vertical_align: self.resolve_piece_vertical_align(id, ancestors),
                 });
             }
             return;
@@ -3070,6 +3287,7 @@ impl<'a> Engine<'a> {
             metrics_pending: false,
             atomic_origin: Some((outer.x, outer.y)),
             atomic_outer: outer,
+            vertical_align: self.resolve_piece_vertical_align(id, ancestors),
         });
         *pending_space = false;
     }
@@ -3116,6 +3334,7 @@ impl<'a> Engine<'a> {
             metrics_pending: false,
             atomic_origin: None,
             atomic_outer: Rect::new(0.0, 0.0, 0.0, 0.0),
+            vertical_align: self.resolve_piece_vertical_align(id, ancestors),
         });
     }
 
@@ -3153,6 +3372,7 @@ impl<'a> Engine<'a> {
             metrics_pending: false,
             atomic_origin: None,
             atomic_outer: Rect::new(0.0, 0.0, 0.0, 0.0),
+            vertical_align: PieceVerticalAlign::default(),
         });
     }
 
@@ -3245,6 +3465,7 @@ impl<'a> Engine<'a> {
             metrics_pending: true,
             atomic_origin: prefix.atomic_origin,
             atomic_outer: prefix.atomic_outer,
+            vertical_align: prefix.vertical_align,
         };
         (prefix, suffix)
     }
@@ -3314,7 +3535,7 @@ impl<'a> Engine<'a> {
             if matches!(piece.kind, PieceKind::Break) {
                 let height = line_height.max(base_line_height).max(piece.height);
                 if !line.is_empty() {
-                    self.place_inline_line(
+                    let placed_height = self.place_inline_line(
                         &mut line,
                         line_x,
                         line_top,
@@ -3323,10 +3544,13 @@ impl<'a> Engine<'a> {
                         height,
                         false,
                     );
+                    total_height += placed_height;
+                    line_top += placed_height;
                     line.clear();
+                } else {
+                    total_height += height;
+                    line_top += height;
                 }
-                total_height += height;
-                line_top += height;
                 line_height = base_line_height.max(1.0);
                 line_width = 0.0;
                 line_has_content = false;
@@ -3480,7 +3704,7 @@ impl<'a> Engine<'a> {
 
             if should_wrap {
                 let height = line_height.max(base_line_height);
-                self.place_inline_line(
+                let placed_height = self.place_inline_line(
                     &mut line,
                     line_x,
                     line_top,
@@ -3489,8 +3713,8 @@ impl<'a> Engine<'a> {
                     height,
                     true,
                 );
-                total_height += height;
-                line_top += height;
+                total_height += placed_height;
+                line_top += placed_height;
                 line.clear();
                 line_width = 0.0;
                 line_height = base_line_height.max(1.0);
@@ -3536,7 +3760,7 @@ impl<'a> Engine<'a> {
         }
         if !line.is_empty() {
             let height = line_height.max(base_line_height);
-            self.place_inline_line(
+            let placed_height = self.place_inline_line(
                 &mut line,
                 line_x,
                 line_top,
@@ -3545,7 +3769,7 @@ impl<'a> Engine<'a> {
                 height,
                 false,
             );
-            total_height += height;
+            total_height += placed_height;
         }
         self.finalize_inline_boxes();
         total_height
@@ -3561,7 +3785,7 @@ impl<'a> Engine<'a> {
         align: TextAlign,
         line_height: f32,
         soft_wrapped: bool,
-    ) {
+    ) -> f32 {
         let mut line_width = 0.0;
         for (index, piece) in line.iter().enumerate() {
             let mut advance = piece.width;
@@ -3600,6 +3824,162 @@ impl<'a> Engine<'a> {
             TextAlign::Right => (available_width - line_width).max(0.0),
             TextAlign::Left | TextAlign::Justify => 0.0,
         };
+        // Resolve per-piece vertical alignment before emitting fragments. The
+        // legacy baseline-only placement is kept exact by skipping the shift
+        // and expansion pass whenever no piece is affected.
+        let has_non_baseline = line.iter().any(|piece| {
+            !matches!(piece.kind, PieceKind::Break)
+                && (piece.vertical_align.keyword != VerticalKeyword::Baseline
+                    || piece.vertical_align.offset_px != 0.0)
+        });
+        // Base placement for each piece. `box_top`/`box_height` describe the
+        // inline box used for vertical alignment (the text line-height box
+        // centered in the line box, the full line box for spacing fragments,
+        // or the atomic margin box sitting on the baseline); `glyph_top` is
+        // the exact legacy text rectangle origin so the baseline path stays
+        // bit-for-bit identical.
+        let mut base_boxes: Vec<(f32, f32, f32)> = Vec::with_capacity(line.len());
+        let mut reference_baseline: Option<f32> = None;
+        for piece in line.iter() {
+            let (box_top, box_height, glyph_top) = match piece.kind {
+                PieceKind::Text => {
+                    let glyph_top = line_top + (line_height - piece.metrics.height) / 2.0;
+                    let box_height = piece.height.max(piece.metrics.height);
+                    let box_top = line_top + (line_height - box_height) / 2.0;
+                    (box_top, box_height, glyph_top)
+                }
+                PieceKind::Space => {
+                    let box_height = piece.height.max(0.0);
+                    let box_top = line_top + (line_height - box_height) / 2.0;
+                    (box_top, box_height, line_top)
+                }
+                PieceKind::Atomic => {
+                    let box_height = piece.atomic_outer.height;
+                    (line_top + line_height - box_height, box_height, line_top)
+                }
+                PieceKind::Break => (line_top, 0.0, line_top),
+            };
+            base_boxes.push((box_top, box_height, glyph_top));
+            if reference_baseline.is_none()
+                && piece.vertical_align.keyword == VerticalKeyword::Baseline
+            {
+                match piece.kind {
+                    PieceKind::Text => {
+                        let candidate = glyph_top + piece.metrics.ascent;
+                        if candidate.is_finite() {
+                            reference_baseline = Some(candidate);
+                        }
+                    }
+                    PieceKind::Atomic => {
+                        let candidate = box_top + box_height;
+                        if candidate.is_finite() {
+                            reference_baseline = Some(candidate);
+                        }
+                    }
+                    PieceKind::Space | PieceKind::Break => {}
+                }
+            }
+        }
+        let reference_baseline =
+            reference_baseline.unwrap_or(line_top + 0.8 * line_height);
+        let mut shifts: Vec<f32> = vec![0.0; line.len()];
+        let mut final_height = line_height;
+        if has_non_baseline {
+            let mut min_top = line_top;
+            let mut max_bottom = line_top + line_height;
+            for (index, piece) in line.iter().enumerate() {
+                if matches!(piece.kind, PieceKind::Break) {
+                    continue;
+                }
+                let (box_top, box_height, _) = base_boxes[index];
+                let align = piece.vertical_align;
+                let offset = align.offset_px;
+                let shift = match align.keyword {
+                    VerticalKeyword::Baseline => -offset,
+                    VerticalKeyword::Sub => align.element_font_size * 0.2 - offset,
+                    VerticalKeyword::Super => -align.element_font_size * 0.4 - offset,
+                    VerticalKeyword::Middle => {
+                        let target = reference_baseline
+                            + align.parent_font_size * 0.25
+                            - box_height / 2.0;
+                        target - box_top - offset
+                    }
+                    VerticalKeyword::TextTop => {
+                        let target = reference_baseline - align.parent_font_size * 0.8;
+                        target - box_top - offset
+                    }
+                    VerticalKeyword::TextBottom => {
+                        let target =
+                            reference_baseline + align.parent_font_size * 0.2 - box_height;
+                        target - box_top - offset
+                    }
+                    VerticalKeyword::Top | VerticalKeyword::Bottom => 0.0,
+                };
+                let shift = if shift.is_finite() { shift } else { 0.0 };
+                shifts[index] = shift;
+                if !matches!(
+                    align.keyword,
+                    VerticalKeyword::Top | VerticalKeyword::Bottom
+                ) {
+                    let top = box_top + shift;
+                    let bottom = top + box_height;
+                    if top.is_finite() {
+                        min_top = min_top.min(top);
+                    }
+                    if bottom.is_finite() {
+                        max_bottom = max_bottom.max(bottom);
+                    }
+                }
+            }
+            let expand_above = (line_top - min_top).max(0.0);
+            let expand_below = (max_bottom - (line_top + line_height)).max(0.0);
+            let expand_above = if expand_above.is_finite() {
+                expand_above
+            } else {
+                0.0
+            };
+            let expand_below = if expand_below.is_finite() {
+                expand_below
+            } else {
+                0.0
+            };
+            let core_height = line_height + expand_above + expand_below;
+            final_height = core_height;
+            for (index, piece) in line.iter().enumerate() {
+                if matches!(piece.kind, PieceKind::Break) {
+                    continue;
+                }
+                if matches!(
+                    piece.vertical_align.keyword,
+                    VerticalKeyword::Top | VerticalKeyword::Bottom
+                ) {
+                    let (_, box_height, _) = base_boxes[index];
+                    if box_height > final_height {
+                        final_height = box_height;
+                    }
+                } else {
+                    shifts[index] += expand_above;
+                }
+            }
+            for (index, piece) in line.iter().enumerate() {
+                if matches!(piece.kind, PieceKind::Break) {
+                    continue;
+                }
+                let (box_top, box_height, _) = base_boxes[index];
+                match piece.vertical_align.keyword {
+                    VerticalKeyword::Top => {
+                        shifts[index] = line_top - box_top;
+                    }
+                    VerticalKeyword::Bottom => {
+                        shifts[index] = line_top + final_height - box_height - box_top;
+                    }
+                    _ => {}
+                }
+            }
+            if !final_height.is_finite() {
+                final_height = line_height;
+            }
+        }
         let mut cursor = x + offset;
         for (index, piece) in line.iter().enumerate() {
             let gap_extra =
@@ -3617,9 +3997,10 @@ impl<'a> Engine<'a> {
             }
             match piece.kind {
                 PieceKind::Text => {
+                    let shift = shifts[index];
                     let rect = Rect::new(
                         cursor,
-                        line_top + (line_height - piece.metrics.height) / 2.0,
+                        base_boxes[index].2 + shift,
                         piece.metrics.width,
                         piece.metrics.height,
                     );
@@ -3647,12 +4028,21 @@ impl<'a> Engine<'a> {
                         gap_extra,
                     );
                     for ancestor in &piece.ancestors {
-                        self.push_fragment(*ancestor, Rect::new(cursor, line_top, piece.metrics.width, line_height));
+                        self.push_fragment(
+                            *ancestor,
+                            Rect::new(
+                                cursor,
+                                line_top + shift,
+                                piece.metrics.width,
+                                line_height,
+                            ),
+                        );
                     }
                     cursor += piece.metrics.width;
                 }
                 PieceKind::Space => {
-                    let rect = Rect::new(cursor, line_top, piece.width, line_height);
+                    let rect =
+                        Rect::new(cursor, line_top + shifts[index], piece.width, line_height);
                     self.push_fragment(piece.owner, rect);
                     for ancestor in &piece.ancestors {
                         self.push_fragment(*ancestor, rect);
@@ -3661,7 +4051,7 @@ impl<'a> Engine<'a> {
                 }
                 PieceKind::Atomic => {
                     let outer = piece.atomic_outer;
-                    let target_y = line_top + line_height - outer.height;
+                    let target_y = base_boxes[index].0 + shifts[index];
                     if let Some((origin_x, origin_y)) = piece.atomic_origin {
                         let dx = cursor - origin_x;
                         let dy = target_y - origin_y;
@@ -3676,6 +4066,7 @@ impl<'a> Engine<'a> {
                 PieceKind::Break => {}
             }
         }
+        final_height
     }
 
     fn justifiable_gap(piece: &Piece) -> bool {
@@ -4023,7 +4414,7 @@ impl<'a> Engine<'a> {
     }
 
     fn intrinsic_height(&mut self, id: BoxId, width: f32, depth: usize) -> f32 {
-        self.intrinsic_height_indented(id, width, depth, None)
+        self.intrinsic_height_indented(id, width, depth, None, &[], None)
     }
 
     fn intrinsic_height_indented(
@@ -4032,6 +4423,8 @@ impl<'a> Engine<'a> {
         width: f32,
         depth: usize,
         inherited_first_indent: Option<f32>,
+        inline_ancestors: &[BoxId],
+        inherited_line_height: Option<f32>,
     ) -> f32 {
         if depth > 64 {
             return 0.0;
@@ -4096,25 +4489,65 @@ impl<'a> Engine<'a> {
                     finite_text_indent(&style)
                 };
                 let mut next_first_indent = Some(own_indent);
+                let mut run_line_height = inherited_line_height;
                 for child in &children {
                     let child_style = self.style_of(*child);
                     let is_text = self
                         .boxes
                         .get(child.index())
                         .is_some_and(|layout_box| matches!(layout_box.kind, BoxKind::Text));
+                    let is_inline_element = !is_text && matches!(child_style.display, Display::Inline);
                     let is_inline = is_text
                         || matches!(
                             child_style.display,
                             Display::Inline | Display::InlineBlock
                         );
+                    if !is_inline {
+                        run_line_height = inherited_line_height;
+                    }
+                    let base_line_height = if is_inline {
+                        if let Some(height) = run_line_height {
+                            height
+                        } else {
+                            // Mirrors layout_inline_run: a text box has no
+                            // element style, so the fallback is 16px.
+                            let height = if is_text {
+                                16.0
+                            } else {
+                                let line_height = child_style.line_height.to_px(child_style.font_size);
+                                if line_height.is_finite() && line_height > 0.0 {
+                                    line_height
+                                } else {
+                                    16.0
+                                }
+                            };
+                            run_line_height = Some(height);
+                            height
+                        }
+                    } else {
+                        16.0
+                    };
                     let child_height = if is_inline {
                         let passed = next_first_indent.take().unwrap_or(0.0);
-                        if is_text || matches!(child_style.display, Display::Inline) {
+                        if is_text {
                             self.intrinsic_height_indented(
                                 *child,
                                 width,
                                 depth + 1,
                                 Some(passed),
+                                inline_ancestors,
+                                Some(base_line_height),
+                            )
+                        } else if is_inline_element {
+                            let mut nested = inline_ancestors.to_vec();
+                            nested.push(*child);
+                            self.intrinsic_height_indented(
+                                *child,
+                                width,
+                                depth + 1,
+                                Some(passed),
+                                &nested,
+                                Some(base_line_height),
                             )
                         } else {
                             self.intrinsic_height(*child, width, depth + 1)
@@ -4123,9 +4556,19 @@ impl<'a> Engine<'a> {
                         next_first_indent = Some(own_indent);
                         self.intrinsic_height(*child, width, depth + 1)
                     };
-                    content += child_height
-                        + resolve(&child_style.margin.top, width).unwrap_or(0.0)
+                    let margins_v = resolve(&child_style.margin.top, width).unwrap_or(0.0)
                         + resolve(&child_style.margin.bottom, width).unwrap_or(0.0);
+                    let align_extra = if is_inline && !is_inline_element {
+                        self.intrinsic_vertical_align_extra(
+                            *child,
+                            child_height + margins_v,
+                            inline_ancestors,
+                            base_line_height,
+                        )
+                    } else {
+                        0.0
+                    };
+                    content += child_height + margins_v + align_extra;
                 }
             }
         }

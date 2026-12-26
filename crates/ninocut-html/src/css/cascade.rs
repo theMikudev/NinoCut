@@ -286,6 +286,9 @@ fn apply_value(
             style.text_indent = value
         }
         (PropertyId::TextAlign, PropertyValue::TextAlign(value)) => style.text_align = value,
+        (PropertyId::VerticalAlign, PropertyValue::VerticalAlign(value)) => {
+            style.vertical_align = value
+        }
         (PropertyId::TextDecorationLine, PropertyValue::TextDecorationLine(value)) => {
             style.text_decoration_line = value
         }

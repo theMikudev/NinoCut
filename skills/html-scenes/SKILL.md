@@ -85,7 +85,7 @@ ninocut node update html-card --markup-file scene.html --size 640,360 --session-
 Supported subset: HTML parsing; type/class/id/attribute selectors,
 combinators, basic pseudo-classes; cascade, specificity, inheritance,
 `!important`, variables; block/inline/flex/grid/absolute/relative layout; colors,
-backgrounds, typography (including inherited `letter-spacing`/`word-spacing`/`text-indent` and `text-align: justify`), text decoration,
+backgrounds, typography (including inherited `letter-spacing`/`word-spacing`/`text-indent`, `text-align: justify`, and non-inherited `vertical-align`), text decoration,
 radius, borders, outline, opacity,
 overflow; linear/radial backgrounds, outer/inset box shadows, text shadows, and
 CSS transforms painted around the element center. Text is shaped and rasterized
@@ -361,6 +361,8 @@ carries justification expansion. HTML frame semantic export emits
 `text-align: justify` on flattened lines and approximate
 `html.text_align_justify` parity when computed `text-align` is justify.
 
+**CSS vertical-align v1:** non-inherited `vertical-align` (initial `baseline`) accepts keywords `baseline`, `middle`, `top`, `bottom`, `text-top`, `text-bottom`, `sub`, `super`, plus a single signed `px`/`em`/`rem`/`%` offset or `calc()`/`min()`/`max()`/`clamp()` expression; percentages resolve during layout against the element's own computed line-height in pixels, and negative offsets are allowed. Empty/malformed/multiple-token/unitless non-zero values emit `html_invalid_value`; unknown keywords (including CSS-wide `inherit`/`initial`/`unset`), unsupported units, and non-math functions emit `html_unsupported_value`; both fall back to the previous declaration or `baseline`. Offsets accumulate across inline ancestors and the nearest non-baseline keyword wins. Inline layout applies deterministic constants (`sub` +0.2em down, `super` -0.4em up, `middle` midpoint at baseline + 0.25em of parent font size, `text-top`/`text-bottom` at 0.8em/0.2em parent content-area edges, `top`/`bottom` at expanded line edges ignoring offsets) and expands line boxes so shifted text, inline fragments, decorators/shadows, and inline-block margin boxes stay together. It composes with `line-height`, wrapping, `<br>`, `text-indent`, `text-align` (including justify), white-space modes, text decorations/shadows, nested inline runs, forced states, and inline-block/flex/grid intrinsic sizing; default/unset/`baseline` output stays pixel-identical. Limits: no table-cell alignment, writing modes, or RTL alignment; intrinsic-height estimates use one expanded line per text factor rather than full multi-child inline-flow simulation. Materialized HTML nodes bake shifted placement and expanded line boxes but native nodes carry no vertical-align semantics, so any element with non-baseline computed `vertical-align` emits `html_materialized_vertical_align_unsupported` (render the HTML node statically for exact painting); HTML frame semantic export adds approximate `html.vertical_align` parity.
+
 **CSS borders v1:** `border`, `border-top/right/bottom/left`,
 `border-width/style/color` shorthands and all per-side longhands are
 supported with `solid`, `dashed`, `dotted`, `none`, and `hidden`
@@ -528,6 +530,8 @@ longhands/shorthands (absolute units), `outline-width`/`outline-offset`
 (absolute lengths; negative offsets allowed, negative widths rejected),
 `letter-spacing`/`word-spacing`/`text-indent` (signed absolute lengths;
 percentages rejected, including inside `calc()` and math functions),
+`vertical-align` (signed lengths/percentages; percentage components resolve
+against the element's own computed line-height during layout),
 `text-decoration-thickness`/`text-underline-offset`
 (resolved against font size at cascade; negative offsets allowed, negative
 thickness rejected), `grid-template-columns`/`grid-template-rows` tracks,
@@ -618,7 +622,10 @@ materialized text also emits `html_materialized_text_indent_unsupported`.
 Justified lines keep their baked text-node placement and expanded line box,
 but native `SceneTextStyle` has no per-line justification expansion, so any
 line with justified collapsed-space expansion emits
-`html_materialized_justify_unsupported`.
+`html_materialized_justify_unsupported`. Non-baseline CSS `vertical-align` is
+baked into materialized text-line and element placement, but native scene
+nodes carry no vertical-align semantics, so any element with a non-baseline
+computed value emits `html_materialized_vertical_align_unsupported`.
 After materialization the `html`
 node is a container: its own markup is ignored, and its node opacity/blend
 compose the materialized child subtree as one isolated group, with each

@@ -15,7 +15,7 @@ use crate::style::{
     JustifyContent, LineHeight, LinearGradient, OutlineStyle, Overflow, OverflowWrap, Position,
     RadialGradient, RadialShape, Radius, TextAlign, TextDecorationLine, TextDecorationStyle,
     TextDecorationThickness, TextTransform, TextShadow, TextUnderlineOffset, TrackSize,
-    TransformOp, WhiteSpace, WordBreak,
+    TransformOp, VerticalAlign, WhiteSpace, WordBreak,
 };
 
 use super::calc::{self, CalcValue};
@@ -88,6 +88,7 @@ pub enum PropertyId {
     WordSpacing,
     TextIndent,
     TextAlign,
+    VerticalAlign,
     TextDecorationLine,
     TextDecorationColor,
     TextDecorationStyle,
@@ -196,6 +197,7 @@ impl PropertyId {
             Self::WordSpacing => "word-spacing",
             Self::TextIndent => "text-indent",
             Self::TextAlign => "text-align",
+            Self::VerticalAlign => "vertical-align",
             Self::TextDecorationLine => "text-decoration-line",
             Self::TextDecorationColor => "text-decoration-color",
             Self::TextDecorationStyle => "text-decoration-style",
@@ -304,6 +306,7 @@ impl PropertyId {
             "word-spacing" => Self::WordSpacing,
             "text-indent" => Self::TextIndent,
             "text-align" => Self::TextAlign,
+            "vertical-align" => Self::VerticalAlign,
             "text-decoration-line" => Self::TextDecorationLine,
             "text-decoration-color" => Self::TextDecorationColor,
             "text-decoration-style" => Self::TextDecorationStyle,
@@ -450,6 +453,7 @@ pub enum PropertyValue {
     WordSpacing(f32),
     TextIndent(f32),
     TextAlign(TextAlign),
+    VerticalAlign(VerticalAlign),
     TextDecorationLine(TextDecorationLine),
     TextDecorationStyle(TextDecorationStyle),
     TextDecorationThickness(TextDecorationThickness),
@@ -2965,6 +2969,91 @@ fn parse_text_align(components: &[Component], property: &str) -> Result<Property
     }
 }
 
+fn parse_vertical_align(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<PropertyValue, ValueError> {
+    let component = single(components).ok_or_else(|| {
+        ValueError::invalid(
+            property,
+            "expected a single vertical-align keyword or length",
+        )
+    })?;
+    if let Component::Ident(word) = component {
+        let lower = word.to_ascii_lowercase();
+        let align = match lower.as_str() {
+            "baseline" => VerticalAlign::Baseline,
+            "middle" => VerticalAlign::Middle,
+            "top" => VerticalAlign::Top,
+            "bottom" => VerticalAlign::Bottom,
+            "text-top" => VerticalAlign::TextTop,
+            "text-bottom" => VerticalAlign::TextBottom,
+            "sub" => VerticalAlign::Sub,
+            "super" => VerticalAlign::Super,
+            _ => {
+                return Err(ValueError::unsupported(
+                    property,
+                    format!("vertical-align: {lower} is not supported"),
+                ))
+            }
+        };
+        return Ok(PropertyValue::VerticalAlign(align));
+    }
+    let dimension = if let Some(dimension) = calc_dimension(component, context, property)? {
+        dimension
+    } else {
+        match component {
+            Component::Function(_, _) => {
+                return Err(ValueError::unsupported(
+                    property,
+                    "only calc(), min(), max(), and clamp() are supported as functions in vertical-align",
+                ));
+            }
+            Component::Number(value) if *value != 0.0 => {
+                return Err(ValueError::invalid(
+                    property,
+                    "vertical-align requires a length (only unitless 0 is allowed)",
+                ));
+            }
+            _ => {
+                let token = length_token(component).ok_or_else(|| {
+                    ValueError::unsupported(
+                        property,
+                        "expected a vertical-align keyword or a px, em, rem, percentage, or calc() length",
+                    )
+                })?;
+                resolve_length(token, context)
+            }
+        }
+    };
+    let finite = match &dimension {
+        Dimension::Px(value) => value.is_finite(),
+        Dimension::Percent(fraction) => fraction.is_finite(),
+        Dimension::Calc { px, percent } => px.is_finite() && percent.is_finite(),
+        Dimension::Math(function) => {
+            function.resolve(0.0).is_some() && function.resolve(1.0).is_some()
+        }
+        Dimension::Auto | Dimension::None => false,
+    };
+    if !finite {
+        return Err(ValueError::invalid(
+            property,
+            "vertical-align length must be finite",
+        ));
+    }
+    let dimension = match dimension {
+        Dimension::Px(value) if value == 0.0 => Dimension::Px(0.0),
+        Dimension::Percent(value) if value == 0.0 => Dimension::Percent(0.0),
+        Dimension::Calc { px, percent } => Dimension::Calc {
+            px: if px == 0.0 { 0.0 } else { px },
+            percent: if percent == 0.0 { 0.0 } else { percent },
+        },
+        other => other,
+    };
+    Ok(PropertyValue::VerticalAlign(VerticalAlign::Offset(dimension)))
+}
+
 fn parse_text_transform(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
     match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
         Some(value) => match value.as_str() {
@@ -3503,6 +3592,7 @@ pub(crate) fn parse_property(
         PropertyId::TextIndent =>
             parse_glyph_spacing(components, context, name).map(PropertyValue::TextIndent),
         PropertyId::TextAlign => parse_text_align(components, name),
+        PropertyId::VerticalAlign => parse_vertical_align(components, context, name),
         PropertyId::TextDecorationLine => parse_text_decoration_line(components, name),
         PropertyId::TextDecorationColor => {
             Ok(PropertyValue::Color(parse_color(components, context, name)?))

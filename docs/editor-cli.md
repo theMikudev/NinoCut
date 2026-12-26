@@ -866,6 +866,42 @@ pivot:
   `text-align: justify` on flattened text lines and adds approximate
   `html.text_align_justify` parity when computed `text-align` is justify. See
   the `html-scenes` skill.
+  CSS vertical-align v1 supports the non-inherited `vertical-align` property
+  (initial `baseline`): keywords `baseline`, `middle`, `top`, `bottom`,
+  `text-top`, `text-bottom`, `sub`, `super`, and signed single offsets in
+  `px`/`em`/`rem`/`%` or `calc()`/`min()`/`max()`/`clamp()` expressions.
+  Percentages and `calc()`/math expressions with a percentage component
+  resolve during layout against the declaring element's own computed
+  `line-height` in pixels; negative offsets are allowed. Malformed, empty,
+  multiple-token, and unitless non-zero values report `html_invalid_value`;
+  unknown keywords (including CSS-wide `inherit`/`initial`/`unset`),
+  unsupported units, and non-`calc()`/math functions report
+  `html_unsupported_value`; both fall back to the previous declaration or
+  initial `baseline`, and supported values never emit
+  `html_unsupported_property`. Offsets accumulate from the owner and inline
+  ancestors, and the nearest non-baseline keyword wins. Inline layout shifts
+  text pieces, inline-element fragments, and inline-block margin boxes and
+  expands affected line boxes deterministically: `sub` shifts down 0.2em and
+  `super` up 0.4em of the keyword owner's font size; `middle` aligns the box
+  midpoint with the line baseline plus 0.25em of the parent font size;
+  `text-top`/`text-bottom` align against the baseline minus 0.8em / plus 0.2em
+  of the parent font size; `top`/`bottom` align with the expanded line edges
+  and ignore offsets. Line-height expansion raises the line top for content
+  above the baseline (shifting non-top/bottom content down together) and
+  extends the bottom for content below it. Alignment interacts with
+  `line-height`, wrapping, `<br>` lines, `text-indent`, `text-align`
+  (including justify), white-space modes, decorations and text shadows,
+  nested inline runs, forced states, and inline-block/flex/grid intrinsic
+  sizing; baseline/default/unset rendering stays pixel-identical. Limits:
+  table-cell alignment, writing modes, and RTL alignment are outside v1, and
+  intrinsic-height estimates assume one expanded line per text factor rather
+  than simulating multi-child inline flow. Materialized HTML scene nodes bake
+  shifted placement and expanded line boxes, but native scene nodes carry no
+  vertical-align semantics, so any element with a non-baseline computed
+  `vertical-align` emits `html_materialized_vertical_align_unsupported`;
+  render the HTML node statically for those effects. HTML frame semantic
+  export adds approximate `html.vertical_align` parity when any element has
+  a non-baseline computed value. See the `html-scenes` skill.
   CSS borders v1 supports `border`, per-side `border-top/right/bottom/left`,
   `border-width/style/color` shorthands and longhands with `solid`,
   `dashed`, `dotted`, `none`, and `hidden` (`hidden` behaves as `none`;
@@ -1068,9 +1104,11 @@ pivot:
   `flex-basis` and the basis part of `flex`, `translate()`/`translateX()`/
   `translateY()` lengths, border-width longhands/shorthands (absolute units),
   `outline-width`/`outline-offset` (absolute lengths; negative offsets
-  allowed, negative widths rejected), `letter-spacing`, `word-spacing`, and
+  allowed, negative widths rejected), `letter-spacing`, `word-spacing`,
   `text-indent` (signed absolute lengths; percentages rejected, including inside
-  `calc()` and math functions),
+  `calc()` and math functions), and `vertical-align` (signed lengths or
+  percentages; percentage components resolve against the element's own
+  computed line-height in pixels during layout),
   `text-decoration-thickness`/`text-underline-offset` (resolved against font
   size at cascade; negative offsets allowed, negative thickness rejected),
   `grid-template-columns`/
@@ -3314,7 +3352,7 @@ removes incomplete output created by the failed render. Render warning codes:
 | `invalid_index`, `degenerate_triangle`, `missing_uv_set`, `missing_normal_uv_set`, `missing_skin_attributes`, `incomplete_primitive_data`, `unsupported_primitive_mode`, `texture_unavailable`, `texture_decode_failed`, `invalid_material_value`, `unsupported_texture_uv_set`, `invalid_light`, `light_budget_exceeded` | 3D renderer diagnostics forwarded from CPU/GPU 3D: invalid indices, degenerate triangles, missing UV/skin attributes, incomplete primitives, skipped primitive modes, missing/undecodable textures, invalid material/light values, texture maps using a non-base UV set sampled with the base UV set, light budget exceeded. |
 | `html_compile_error`, `html_empty_box`, `html_clip_approximated`, `html_overflow`, `html_blur_clamped`, `html_text_shadow_error`, `html_text_error`, `html_border`, `html_outline`, `html_box_shadow_inset`, `html_background_repeat_capped` | HTML/CSS subset warnings: compile failure, non-positive box, rotated overflow clipping approximation, overflow clipping to node box, clamped text/box shadow blur, text-shadow/text rasterization failure, `html_border` only for border approximations (dashed/dotted side exceeding 256 segments scales its period; dashed/dotted or differing per-side borders with `border-radius > 0` are clipped to the rounded outer rect; uniform solid rounded borders and zero-radius per-side/pattern borders are exact), `html_outline` only for outline approximations (dashed/dotted outline side exceeding 256 segments scales its period; dashed/dotted outlines with `border-radius > 0` are clipped to the rounded outer rect; solid rounded outlines and zero-radius outline patterns are exact), `html_box_shadow_inset` only for inset box-shadow rounded-corner approximation (uniform circular radius derived from the top-left border-radius; elliptical/non-uniform corners and exact inner corner curves are not modeled), `html_background_repeat_capped` when repeated gradient tiles exceed 256 per element (only the first 256 deterministic row-major tiles are painted; `space` and `round` tile counts are also clamped so a sub-pixel tile cannot explode the grid). |
 | `html_unsupported_property`, `html_unsupported_value`, `html_unsupported_at_rule`, `html_unsupported_element`, `html_invalid_selector`, `html_invalid_declaration`, `html_invalid_value`, `html_undefined_custom_property`, `html_malformed_css`, `html_malformed_html`, `html_duplicate_id`, `html_sanitized_id`, `html_grid_placement_fallback`, `html_layout_fallback`, `html_complexity_limit` | HTML/CSS parser/layout diagnostics prefixed `html_` (message includes selector/source position where available). `html_complexity_limit` reports deterministic selector or `var()` complexity budgets (`html_` diag message names the budget; selectors are skipped/non-matching and declarations fall back). Text-decoration styles `dashed`/`dotted`/`double`/`wavy` and `from-font` emit `html_unsupported_value` and fall back; invalid/duplicate/negative values emit `html_invalid_value` and fall back; propagation beyond 16 active decorations per text run is capped with `html_layout_fallback`. |
-| `html_materialized_text_shadow_unsupported`, `html_materialized_background_image_unsupported`, `html_materialized_box_shadow_unsupported`, `html_materialized_border_unsupported`, `html_materialized_outline_unsupported`, `html_materialized_word_spacing_unsupported`, `html_materialized_text_indent_unsupported`, `html_materialized_justify_unsupported` | Materialized HTML scene nodes cannot paint these properties (including outer and inset box-shadow); rounded per-side or dashed/dotted borders are skipped in materialization (uniform solid borders including uniform radius become a native stroke rect, zero-radius per-side/pattern borders become `border-<n>` fill rects); rounded dashed/dotted outlines are skipped in materialization (uniform solid outlines including uniform radius become a native stroke rect, zero-radius outline patterns become `outline-<n>` fill rects); non-zero CSS word-spacing is omitted from materialized text because native `SceneTextStyle` has no word-spacing field; non-zero CSS text-indent on the enclosing block container is baked into materialized text-line placement and wrapping geometry, but native `SceneTextStyle` has no text-indent field, so materialized text also emits `html_materialized_text_indent_unsupported`; justified lines keep baked fragment placement and expanded line boxes, but native `SceneTextStyle` has no per-line justification expansion, so lines with justified collapsed-space expansion also emit `html_materialized_justify_unsupported`. |
+| `html_materialized_text_shadow_unsupported`, `html_materialized_background_image_unsupported`, `html_materialized_box_shadow_unsupported`, `html_materialized_border_unsupported`, `html_materialized_outline_unsupported`, `html_materialized_word_spacing_unsupported`, `html_materialized_text_indent_unsupported`, `html_materialized_justify_unsupported`, `html_materialized_vertical_align_unsupported` | Materialized HTML scene nodes cannot paint these properties (including outer and inset box-shadow); rounded per-side or dashed/dotted borders are skipped in materialization (uniform solid borders including uniform radius become a native stroke rect, zero-radius per-side/pattern borders become `border-<n>` fill rects); rounded dashed/dotted outlines are skipped in materialization (uniform solid outlines including uniform radius become a native stroke rect, zero-radius outline patterns become `outline-<n>` fill rects); non-zero CSS word-spacing is omitted from materialized text because native `SceneTextStyle` has no word-spacing field; non-zero CSS text-indent on the enclosing block container is baked into materialized text-line placement and wrapping geometry, but native `SceneTextStyle` has no text-indent field, so materialized text also emits `html_materialized_text_indent_unsupported`; justified lines keep baked fragment placement and expanded line boxes, but native `SceneTextStyle` has no per-line justification expansion, so lines with justified collapsed-space expansion also emit `html_materialized_justify_unsupported`; non-baseline CSS vertical-align is baked into materialized placement and expanded line boxes, but native scene nodes carry no vertical-align semantics, so any element with a non-baseline computed vertical-align also emits `html_materialized_vertical_align_unsupported`. |
 | `timeline_clip_without_asset`, `timeline_missing_asset`, `timeline_video_decode`, `timeline_invalid_clip_id` | Timeline clip skipped: no asset reference, asset missing from map, video decode failed, or clip id not usable as overlay node id. |
 | `scene_video_probe`, `scene_video_source_time`, `scene_video_asset_conflict`, `scene_video_decode` | Scene video prepare warnings: asset probe failed/no video stream, invalid/non-finite/overflow source time, multiple scene nodes using the same video asset at different source frames (asset map holds one frame; last node wins), frame decode failed. |
 | `timeline_audio_decode`, `timeline_audio_stream` | Timeline audio asset probe/decode failed or has no audio stream; clip skipped. |

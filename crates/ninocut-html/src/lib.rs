@@ -91,6 +91,26 @@
 //!   inline padding/margin/borders, and atomic inline boxes are not
 //!   justifiable. Justification changes only glyph and fragment placement
 //!   (and emitted line geometry); it never changes intrinsic sizes.
+//!   `vertical-align` is non-inherited with initial `baseline`; it accepts
+//!   `baseline`, `middle`, `top`, `bottom`, `text-top`, `text-bottom`, `sub`,
+//!   `super`, and signed `px`/`em`/`rem`/percentage offsets or `calc()`/`min()`/
+//!   `max()`/`clamp()` expressions. Percentages resolve during layout against
+//!   the declaring element's own computed line-height in pixels. Malformed,
+//!   multiple-token, and unitless non-zero values report `invalid_value`;
+//!   unsupported keywords (including CSS-wide `inherit`/`initial`/`unset`),
+//!   units, and functions report `unsupported_value`, falling back to the
+//!   previous declaration or `baseline`. Offsets accumulate across inline
+//!   ancestors and the nearest non-baseline keyword wins. Inline layout applies
+//!   deterministic keyword constants (`sub` shifts down 0.2em, `super` shifts
+//!   up 0.4em, `middle` aligns the box midpoint to the line baseline plus 0.25em
+//!   of the parent font size, and `text-top`/`text-bottom` use 0.8em/0.2em
+//!   parent content-area edges) and expands line boxes in a two-pass shift so
+//!   text, inline-element fragments, and inline-block atomics move and expand
+//!   together; `baseline` rendering stays pixel-identical. Non-baseline values
+//!   are baked into materialized placement and emit
+//!   `html_materialized_vertical_align_unsupported`, and add approximate
+//!   `html.vertical_align` HTML frame semantic parity. Table-cell alignment,
+//!   writing modes, and RTL alignment are outside v1.
 //! * CSS `calc()` v1 and math functions: case-insensitive `calc()`, `min()`,
 //!   `max()`, and `clamp()` with nested parentheses and nested
 //!   `calc()`/math functions, unary `+`/`-`, binary `+`, `-`, `*`, `/`
@@ -523,5 +543,5 @@ pub use style::{
     Overflow, OverflowWrap, Position, RadialGradient, RadialShape, Radius, Size, TextAlign,
     TextDecoration, TextDecorationLine, TextDecorationStyle, TextDecorationThickness, TextShadow,
     TextTransform, TextStyle, TextUnderlineOffset, TrackSize, TransformOp, TransitionSpec,
-    WhiteSpace, WordBreak,
+    VerticalAlign, WhiteSpace, WordBreak,
 };
