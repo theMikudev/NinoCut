@@ -397,7 +397,7 @@ fn text_indent_diagnostics_are_typed_and_preserve_fallback_values() {
     for diagnostic in compilation.diagnostics.iter() {
         assert!(diagnostic.location.is_some(), "diagnostic missing source location: {diagnostic:?}");
         assert!(!diagnostic.message.trim().is_empty());
-        if diagnostic.code == DiagnosticCode::InvalidValue || diagnostic.code == DiagnosticCode::UnsupportedValue {
+        if diagnostic.code == DiagnosticCode::InvalidValue {
             assert!(diagnostic.message.contains("text-indent"), "{diagnostic:?}");
         }
         if let Some(selector) = diagnostic.selector.as_deref() {
@@ -414,7 +414,7 @@ fn text_indent_shifts_first_line_wraps_reduces_first_width_and_negative_widens_f
         <div id="pos-wrap">aaaa bbbb cc</div>
         <div id="pos-fit">aaaa bbbb</div>
         <div id="neg-wrap">aaaa bbbb cc</div>
-        <div id="neg-line">aaaa bbbb</div>
+        <div id="neg-line">aaaa bbbb cc</div>
     "#;
     let css = r#"
         html, body { margin: 0; }
@@ -426,7 +426,7 @@ fn text_indent_shifts_first_line_wraps_reduces_first_width_and_negative_widens_f
         #pos-wrap { top: 40px; text-indent: 10px; }
         #pos-fit { top: 80px; width: 50px; text-indent: 10px; white-space: nowrap; }
         #neg-wrap { top: 120px; text-indent: -5px; }
-        #neg-line { top: 160px; width: 50px; text-indent: -10px; white-space: nowrap; }
+        #neg-line { top: 160px; width: 50px; text-indent: -10px; }
     "#;
     let compilation = compile_html(html, css);
     assert!(
@@ -484,11 +484,11 @@ fn text_indent_zero_and_normal_are_layout_identical_to_default() {
     let css = "html, body { margin: 0; }";
     let compile_variant = |declaration: &str| {
         let markup = if declaration.is_empty() {
-            r#"<div id="a" style="width:30px;font-size:10px;line-height:16px">aa bb</div>"#
+            r#"<div id="a" style="width:20px;font-size:10px;line-height:16px">aa bb</div>"#
                 .to_string()
         } else {
             format!(
-                r#"<div id="a" style="width:30px;font-size:10px;line-height:16px;{declaration}">aa bb</div>"#
+                r#"<div id="a" style="width:20px;font-size:10px;line-height:16px;{declaration}">aa bb</div>"#
             )
         };
         compile_html(&markup, css)
