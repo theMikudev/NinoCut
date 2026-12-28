@@ -463,10 +463,17 @@ fn text_keywords_apply_deterministic_math_and_expand_line_boxes() {
             .filter(|y| (*y - row.content.y - base_delta).abs() <= 0.05)
             .next()
             .unwrap_or_else(|| {
+                let all: Vec<f32> = compilation
+                    .layout
+                    .iter()
+                    .filter_map(|(_, layout_box)| layout_box.text.as_ref())
+                    .filter(|run| run.text.trim() == "AA")
+                    .flat_map(|run| run.lines.iter())
+                    .map(|line| line.rect.y)
+                    .collect();
                 panic!(
-                    "{row_id}: missing base AA at delta {base_delta} from row top {} (all AA lines: {:?})",
-                    row.content.y,
-                    base.lines
+                    "{row_id}: missing base AA at delta {base_delta} from row top {} (all AA lines: {all:?})",
+                    row.content.y
                 )
             });
         let target_y = target.lines[0].rect.y;
