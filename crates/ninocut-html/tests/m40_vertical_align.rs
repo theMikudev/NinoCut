@@ -796,7 +796,7 @@ fn vertical_align_applies_in_preserved_whitespace_modes() {
     let html = r#"
         <div id="pre" class="mode" style="white-space: pre; top: 10px;"><span id="pre-base">AA</span>  <span id="pre-target" class="super">BB</span>  <span id="pre-tail">CC</span></div>
         <div id="preline" class="mode" style="white-space: pre-line; top: 80px;">AA<span id="preline-target" class="super">BB</span>
-CC</div>
+<span id="preline-next">CC</span></div>
     "#;
     let css = r#"
         html, body { margin: 0; }
@@ -828,7 +828,7 @@ CC</div>
 
     let preline = layout_box(&compilation, "preline");
     let preline_target = first_text_run(&compilation, "preline-target");
-    let preline_next = run_exact(&compilation, "CC");
+    let preline_next = first_text_run(&compilation, "preline-next");
     approx(preline_target.lines[0].rect.y - preline.content.y, 2.0);
     approx(preline_next.lines[0].rect.y - preline.content.y, 22.0);
     approx(preline.content.height, 36.0);
