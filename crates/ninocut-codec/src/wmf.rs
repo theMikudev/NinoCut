@@ -38,9 +38,13 @@
 //!   without-bitmap variant (`RecordSize == high_byte + 3`) returns
 //!   `CodecError::Unsupported`.
 //! - `META_SETDIBTODEV` (low byte `0x33`, 24-byte fixed header plus packed
-//!   DIB): copies `ScanCount` scanlines starting at `StartScan` from `xDib`
-//!   into `(xDest, yDest, Width, ScanCount)` using `SRCCOPY` semantics and
-//!   `DIB_RGB_COLORS`.
+//!   DIB): signed destination `(xDest, yDest)` and signed source
+//!   `(xDib, yDib)`/`Width`/`Height`, unsigned `StartScan`/`ScanCount`, and
+//!   destination size `Width` by `Height`. Scanline clamping, lower-left
+//!   source mapping, effective band height, source clipping, and no-draw
+//!   cases follow the Wine `SetDIBitsToDevice` behavior with `SRCCOPY`
+//!   semantics and `DIB_RGB_COLORS`; records that draw nothing are valid
+//!   no-ops.
 //! - `META_STRETCHDIB` (low byte `0x43`, 28-byte fixed header plus packed
 //!   DIB): `SRCCOPY` only, `(xSrc, ySrc, SrcWidth, SrcHeight)` scaled to
 //!   `(xDest, yDest, DestWidth, DestHeight)`; opposite signs of source and
@@ -52,7 +56,10 @@
 //! (40, 52, 56, 108, 124 bytes), 1/4/8-bit indexed palettes, 16-bit 5-5-5 or
 //! `BI_BITFIELDS`, 24-bit BGR, and 32-bit BGRA or `BI_BITFIELDS`, with
 //! 4-byte aligned rows. The packed header, masks, palette, and pixel bits must
-//! consume the record payload, with at most one trailing zero pad byte.
+//! consume the record payload, with at most one trailing zero pad byte; full-
+//! bitmap records require the exact full pixel byte count, while
+//! `META_SETDIBTODEV` also accepts a partial/banded DIB containing exactly
+//! the effective band rows of its header layout.
 //! Color usage other than `DIB_RGB_COLORS` (0), ROPs other than `SRCCOPY`,
 //! RLE/JPEG/PNG/CMYK/compressed DIB layouts, and without-bitmap blits return
 //! `CodecError::Unsupported`. Only safe cosmetic/object/palette metadata
@@ -60,6 +67,9 @@
 //! clipping, save/restore, vector, text, flood-fill, pattern-blit, escape, and
 //! unknown records return `CodecError::Unsupported` naming the function. A
 //! stream with no raster records returns `CodecError::Unsupported`.
+//! Probing validates the header, records, raster plans, packed-DIB payloads,
+//! readable source pixels, canvas limits, and work budget without allocating
+//! pixels, and returns media info only for streams that decode accepts.
 //!
 //! Encoding writes a deterministic 22-byte placeable header (`bbox (0, 0,
 //! width, height)`, `Inch=1440`, valid XOR checksum), an 18-byte standard
@@ -74,8 +84,9 @@
 
 use crate::dib::{
     DibInfo, RasterOp, RasterWorkBudget, clipped_destination_pixels, compose_raster,
-    parse_dib_header, put_u16, put_u32, read_i16, read_u16, read_u32, validate_source_rect,
-    write_bgra_bottom_up, write_bitmap_info_header_40,
+    parse_dib_header, plan_setdibits, put_u16, put_u32, read_i16, read_u16, read_u32,
+    validate_raster_pixels, validate_source_rect, write_bgra_bottom_up,
+    write_bitmap_info_header_40,
 };
 use crate::{CodecError, ContainerFormat, Frame, MediaInfo};
 
@@ -108,7 +119,6 @@ const DIBBITBLT_FIXED_WORDS: u32 = 11;
 const DIBSTRETCHBLT_FIXED_BYTES: usize = 26;
 const DIBSTRETCHBLT_FIXED_WORDS: u32 = 13;
 const SETDIBTODEV_FIXED_BYTES: usize = 24;
-const SETDIBTODEV_FIXED_WORDS: u32 = 12;
 const STRETCHDIB_FIXED_BYTES: usize = 28;
 const STRETCHDIB_FIXED_WORDS: u32 = 14;
 const WMF_ENCODE_STRETCHDIB_FIXED_AND_HEADER_BYTES: usize = 68;
@@ -136,6 +146,18 @@ struct WmfScan {
     raster_records: usize,
     extent_right: i64,
     extent_bottom: i64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SetDibtodevGeometry {
+    scan_count: u32,
+    start_scan: u32,
+    y_dib: i64,
+    x_dib: i64,
+    height: u32,
+    width: u32,
+    y_dest: i64,
+    x_dest: i64,
 }
 
 fn decode_error(message: impl AsRef<str>) -> CodecError {
@@ -297,7 +319,7 @@ fn parse_wmf_header(bytes: &[u8]) -> Result<WmfHeader, CodecError> {
     })
 }
 
-fn parse_packed_dib<'a>(
+fn parse_packed_dib_sections<'a>(
     dib: &'a [u8],
     record_name: &str,
 ) -> Result<(DibInfo, &'a [u8]), CodecError> {
@@ -307,15 +329,29 @@ fn parse_packed_dib<'a>(
             "{record_name} packed DIB is missing its pixel data"
         ))
     })?;
-    if bits_region.len() < info.bits_bytes {
+    Ok((info, bits_region))
+}
+
+fn validate_packed_dib_payload<'a>(
+    record_name: &str,
+    expected_bytes: usize,
+    bits_region: &'a [u8],
+) -> Result<&'a [u8], CodecError> {
+    if bits_region.len() < expected_bytes {
         return Err(decode_error(format!(
-            "{record_name} packed DIB pixel data is truncated (need {} bytes, got {})",
-            info.bits_bytes,
+            "{record_name} packed DIB pixel data is truncated (need {expected_bytes} bytes, got {})",
             bits_region.len()
         )));
     }
-    let bits = &bits_region[..info.bits_bytes];
-    let trailing = &bits_region[info.bits_bytes..];
+    let bits = bits_region.get(..expected_bytes).ok_or_else(|| {
+        decode_error(format!(
+            "{record_name} packed DIB pixel data is truncated (need {expected_bytes} bytes, got {})",
+            bits_region.len()
+        ))
+    })?;
+    let trailing = bits_region.get(expected_bytes..).ok_or_else(|| {
+        decode_error(format!("{record_name} packed DIB pixel data is truncated"))
+    })?;
     if trailing.len() > 1 {
         return Err(decode_error(format!(
             "{record_name} packed DIB has {} trailing bytes after pixel data",
@@ -329,7 +365,51 @@ fn parse_packed_dib<'a>(
             )));
         }
     }
+    Ok(bits)
+}
+
+fn parse_packed_dib<'a>(
+    dib: &'a [u8],
+    record_name: &str,
+) -> Result<(DibInfo, &'a [u8]), CodecError> {
+    let (info, bits_region) = parse_packed_dib_sections(dib, record_name)?;
+    let bits = validate_packed_dib_payload(record_name, info.bits_bytes, bits_region)?;
     Ok((info, bits))
+}
+
+fn validate_setdibtodev_bits<'a>(
+    record_name: &str,
+    bits_region: &'a [u8],
+    full_bytes: usize,
+    band_bytes: usize,
+    effective_height: u32,
+) -> Result<&'a [u8], CodecError> {
+    if effective_height == 0 || band_bytes == full_bytes {
+        return validate_packed_dib_payload(record_name, full_bytes, bits_region);
+    }
+    let len = bits_region.len();
+    let full_matches = len == full_bytes || full_bytes.checked_add(1) == Some(len);
+    let band_matches = len == band_bytes || band_bytes.checked_add(1) == Some(len);
+    if full_matches {
+        return validate_packed_dib_payload(record_name, full_bytes, bits_region);
+    }
+    if band_matches {
+        return validate_packed_dib_payload(record_name, band_bytes, bits_region);
+    }
+    if len > full_bytes {
+        return Err(decode_error(format!(
+            "{record_name} packed DIB has {} trailing bytes after pixel data",
+            len - full_bytes
+        )));
+    }
+    if len < band_bytes {
+        return Err(decode_error(format!(
+            "{record_name} packed DIB pixel data is truncated (need {band_bytes} bytes, got {len})"
+        )));
+    }
+    Err(decode_error(format!(
+        "{record_name} packed DIB pixel data size {len} does not match the expected {band_bytes} band bytes ({effective_height} scanline(s)) or full bitmap {full_bytes} bytes"
+    )))
 }
 
 fn require_src_copy(record_name: &str, rop: u32) -> Result<(), CodecError> {
@@ -461,7 +541,7 @@ fn dibstretchblt_geometry(
     ))
 }
 
-fn setdibtodev_geometry(record: &[u8]) -> Result<(i64, i64, u32, u32), CodecError> {
+fn setdibtodev_geometry(record: &[u8]) -> Result<SetDibtodevGeometry, CodecError> {
     const NAME: &str = "META_SETDIBTODEV";
     if record.len() < SETDIBTODEV_FIXED_BYTES {
         return Err(decode_error(format!(
@@ -470,28 +550,31 @@ fn setdibtodev_geometry(record: &[u8]) -> Result<(i64, i64, u32, u32), CodecErro
     }
     let color_usage = read_u16(record, 6, CODEC)?;
     require_rgb_colors(NAME, color_usage)?;
-    let scan_count = read_u16(record, 8, CODEC)?;
-    let start_scan = read_u16(record, 10, CODEC)?;
-    let _y_dib = read_u16(record, 12, CODEC)?;
-    let _x_dib = read_u16(record, 14, CODEC)?;
-    let height = read_u16(record, 16, CODEC)?;
-    let width = read_u16(record, 18, CODEC)?;
-    let y_dest = i64::from(read_u16(record, 20, CODEC)?);
-    let x_dest = i64::from(read_u16(record, 22, CODEC)?);
-    if width == 0 || height == 0 || scan_count == 0 {
+    let scan_count = u32::from(read_u16(record, 8, CODEC)?);
+    let start_scan = u32::from(read_u16(record, 10, CODEC)?);
+    let y_dib = i64::from(read_i16(record, 12, CODEC)?);
+    let x_dib = i64::from(read_i16(record, 14, CODEC)?);
+    let height_i = read_i16(record, 16, CODEC)?;
+    let width_i = read_i16(record, 18, CODEC)?;
+    let y_dest = i64::from(read_i16(record, 20, CODEC)?);
+    let x_dest = i64::from(read_i16(record, 22, CODEC)?);
+    if width_i <= 0 || height_i <= 0 {
         return Err(decode_error(format!(
-            "{NAME} width, height, and ScanCount must be positive"
+            "{NAME} width and height must be positive"
         )));
     }
-    let scan_end = u32::from(start_scan)
-        .checked_add(u32::from(scan_count))
-        .ok_or_else(|| decode_error(format!("{NAME} scan range overflows")))?;
-    if scan_end > u32::from(height) {
-        return Err(decode_error(format!(
-            "{NAME} StartScan+ScanCount exceeds Height {height}"
-        )));
-    }
-    Ok((x_dest, y_dest, u32::from(width), u32::from(scan_count)))
+    let width = u32::try_from(width_i).map_err(|_| decode_error("width overflows"))?;
+    let height = u32::try_from(height_i).map_err(|_| decode_error("height overflows"))?;
+    Ok(SetDibtodevGeometry {
+        scan_count,
+        start_scan,
+        y_dib,
+        x_dib,
+        height,
+        width,
+        y_dest,
+        x_dest,
+    })
 }
 
 fn stretchdib_geometry(record: &[u8]) -> Result<(i64, i64, u32, u32, bool, bool), CodecError> {
@@ -523,6 +606,25 @@ fn stretchdib_geometry(record: &[u8]) -> Result<(i64, i64, u32, u32, bool, bool)
     let dest_w = u32::from(dest_width_i.unsigned_abs());
     let dest_h = u32::from(dest_height_i.unsigned_abs());
     Ok((x_dest, y_dest, dest_w, dest_h, mirror_x, mirror_y))
+}
+
+fn update_wmf_extent(
+    extent_right: &mut i64,
+    extent_bottom: &mut i64,
+    x_dest: i64,
+    y_dest: i64,
+    dest_w: u32,
+    dest_h: u32,
+) -> Result<(), CodecError> {
+    let right = x_dest
+        .checked_add(i64::from(dest_w))
+        .ok_or_else(|| decode_error("destination right edge overflows"))?;
+    let bottom = y_dest
+        .checked_add(i64::from(dest_h))
+        .ok_or_else(|| decode_error("destination bottom edge overflows"))?;
+    *extent_right = (*extent_right).max(right.max(0));
+    *extent_bottom = (*extent_bottom).max(bottom.max(0));
+    Ok(())
 }
 
 fn scan_wmf_records(bytes: &[u8], header: &WmfHeader) -> Result<WmfScan, CodecError> {
@@ -576,62 +678,58 @@ fn scan_wmf_records(bytes: &[u8], header: &WmfHeader) -> Result<WmfScan, CodecEr
         let low = (function & 0x00FF) as u8;
         match low {
             FN_META_DIBBITBLT => {
-                let (_sx, _sy, _sw, _sh, x_dest, y_dest) =
-                    dibbitblt_geometry(record, rd_size, function)?;
-                let (_sx, _sy, width, height, _xd, _yd) =
-                    dibbitblt_geometry(record, rd_size, function)?;
-                let right = x_dest
-                    .checked_add(i64::from(width))
-                    .ok_or_else(|| decode_error("destination right edge overflows"))?;
-                let bottom = y_dest
-                    .checked_add(i64::from(height))
-                    .ok_or_else(|| decode_error("destination bottom edge overflows"))?;
-                extent_right = extent_right.max(right.max(0));
-                extent_bottom = extent_bottom.max(bottom.max(0));
+                let op = plan_dibbitblt(record)?;
+                update_wmf_extent(
+                    &mut extent_right,
+                    &mut extent_bottom,
+                    op.dest_x,
+                    op.dest_y,
+                    op.dest_w,
+                    op.dest_h,
+                )?;
                 raster_records = raster_records
                     .checked_add(1)
                     .ok_or_else(|| decode_error("raster record count overflows"))?;
             }
             FN_META_DIBSTRETCHBLT => {
-                let (_sx, _sy, _sw, _sh, x_dest, y_dest, dest_w, dest_h) =
-                    dibstretchblt_geometry(record, rd_size, function)?;
-                let right = x_dest
-                    .checked_add(i64::from(dest_w))
-                    .ok_or_else(|| decode_error("destination right edge overflows"))?;
-                let bottom = y_dest
-                    .checked_add(i64::from(dest_h))
-                    .ok_or_else(|| decode_error("destination bottom edge overflows"))?;
-                extent_right = extent_right.max(right.max(0));
-                extent_bottom = extent_bottom.max(bottom.max(0));
+                let op = plan_dibstretchblt(record)?;
+                update_wmf_extent(
+                    &mut extent_right,
+                    &mut extent_bottom,
+                    op.dest_x,
+                    op.dest_y,
+                    op.dest_w,
+                    op.dest_h,
+                )?;
                 raster_records = raster_records
                     .checked_add(1)
                     .ok_or_else(|| decode_error("raster record count overflows"))?;
             }
             FN_META_SETDIBTODEV => {
-                let _ = SETDIBTODEV_FIXED_WORDS;
-                let (x_dest, y_dest, width, scan_count) = setdibtodev_geometry(record)?;
-                let right = x_dest
-                    .checked_add(i64::from(width))
-                    .ok_or_else(|| decode_error("destination right edge overflows"))?;
-                let bottom = y_dest
-                    .checked_add(i64::from(scan_count))
-                    .ok_or_else(|| decode_error("destination bottom edge overflows"))?;
-                extent_right = extent_right.max(right.max(0));
-                extent_bottom = extent_bottom.max(bottom.max(0));
+                let _ = plan_setdibtodev(record)?;
+                let geometry = setdibtodev_geometry(record)?;
+                update_wmf_extent(
+                    &mut extent_right,
+                    &mut extent_bottom,
+                    geometry.x_dest,
+                    geometry.y_dest,
+                    geometry.width,
+                    geometry.height,
+                )?;
                 raster_records = raster_records
                     .checked_add(1)
                     .ok_or_else(|| decode_error("raster record count overflows"))?;
             }
             FN_META_STRETCHDIB => {
-                let (x_dest, y_dest, dest_w, dest_h, _mx, _my) = stretchdib_geometry(record)?;
-                let right = x_dest
-                    .checked_add(i64::from(dest_w))
-                    .ok_or_else(|| decode_error("destination right edge overflows"))?;
-                let bottom = y_dest
-                    .checked_add(i64::from(dest_h))
-                    .ok_or_else(|| decode_error("destination bottom edge overflows"))?;
-                extent_right = extent_right.max(right.max(0));
-                extent_bottom = extent_bottom.max(bottom.max(0));
+                let op = plan_stretchdib(record)?;
+                update_wmf_extent(
+                    &mut extent_right,
+                    &mut extent_bottom,
+                    op.dest_x,
+                    op.dest_y,
+                    op.dest_w,
+                    op.dest_h,
+                )?;
                 raster_records = raster_records
                     .checked_add(1)
                     .ok_or_else(|| decode_error("raster record count overflows"))?;
@@ -802,53 +900,58 @@ fn plan_dibstretchblt(record: &[u8]) -> Result<RasterOp<'_>, CodecError> {
     })
 }
 
-fn plan_setdibtodev(record: &[u8]) -> Result<RasterOp<'_>, CodecError> {
+fn plan_setdibtodev(record: &[u8]) -> Result<Option<RasterOp<'_>>, CodecError> {
     const NAME: &str = "META_SETDIBTODEV";
-    let (x_dest, y_dest, width, scan_count) = setdibtodev_geometry(record)?;
-    let _color_usage = read_u16(record, 6, CODEC)?;
-    let start_scan = read_u16(record, 10, CODEC)?;
-    let _y_dib = read_u16(record, 12, CODEC)?;
-    let x_dib = u32::from(read_u16(record, 14, CODEC)?);
-    let declared_height = u32::from(read_u16(record, 16, CODEC)?);
-    let (info, bits) = parse_packed_dib(&record[SETDIBTODEV_FIXED_BYTES..], NAME)?;
-    if declared_height > info.height {
-        return Err(decode_error(format!(
-            "{NAME} Height {declared_height} exceeds the source bitmap height {}",
-            info.height
-        )));
-    }
-    let scan_end = u32::from(start_scan)
-        .checked_add(scan_count)
-        .ok_or_else(|| decode_error(format!("{NAME} scan range overflows")))?;
-    if scan_end > declared_height || scan_end > info.height {
-        return Err(decode_error(format!(
-            "{NAME} StartScan+ScanCount exceeds the source bitmap height {}",
-            info.height
-        )));
-    }
-    let (src_x, src_y) = validate_source_rect(
-        &info,
-        i64::from(x_dib),
-        i64::from(start_scan),
-        width,
-        scan_count,
-        CODEC,
+    let geometry = setdibtodev_geometry(record)?;
+    let (info, bits_region) = parse_packed_dib_sections(
+        &record[SETDIBTODEV_FIXED_BYTES..],
+        NAME,
     )?;
-    Ok(RasterOp {
+    let plan = plan_setdibits(
+        &info,
+        geometry.x_dest,
+        geometry.y_dest,
+        geometry.x_dib,
+        geometry.y_dib,
+        geometry.width,
+        geometry.height,
+        geometry.start_scan,
+        geometry.scan_count,
+        CODEC,
+        NAME,
+    )?;
+    let band_bytes = usize::try_from(plan.effective_height)
+        .ok()
+        .and_then(|rows| rows.checked_mul(info.row_stride))
+        .ok_or_else(|| decode_error("packed DIB band size overflows"))?;
+    let bits = validate_setdibtodev_bits(
+        NAME,
+        bits_region,
+        info.bits_bytes,
+        band_bytes,
+        plan.effective_height,
+    )?;
+    let Some(draw) = plan.draw else {
+        return Ok(None);
+    };
+    let mut info = info;
+    info.height = plan.effective_height;
+    info.bits_bytes = band_bytes;
+    Ok(Some(RasterOp {
         info,
         bits,
-        src_x,
-        src_y,
-        src_w: width,
-        src_h: scan_count,
-        dest_x: x_dest,
-        dest_y: y_dest,
-        dest_w: width,
-        dest_h: scan_count,
+        src_x: draw.src_x,
+        src_y: draw.src_y,
+        src_w: draw.width,
+        src_h: draw.height,
+        dest_x: draw.dest_x,
+        dest_y: draw.dest_y,
+        dest_w: draw.width,
+        dest_h: draw.height,
         mirror_x: false,
         mirror_y: false,
         blend: None,
-    })
+    }))
 }
 
 fn plan_stretchdib(record: &[u8]) -> Result<RasterOp<'_>, CodecError> {
@@ -895,6 +998,7 @@ fn process_wmf_records(
     width: u32,
     height: u32,
     mut canvas: Option<&mut [u8]>,
+    validate_pixels: bool,
     budget: &mut RasterWorkBudget,
 ) -> Result<(), CodecError> {
     let mut offset = header.records_start;
@@ -919,13 +1023,15 @@ fn process_wmf_records(
         let op = match low {
             FN_META_DIBBITBLT => Some(plan_dibbitblt(record)?),
             FN_META_DIBSTRETCHBLT => Some(plan_dibstretchblt(record)?),
-            FN_META_SETDIBTODEV => Some(plan_setdibtodev(record)?),
+            FN_META_SETDIBTODEV => plan_setdibtodev(record)?,
             FN_META_STRETCHDIB => Some(plan_stretchdib(record)?),
             _ => None,
         };
         if let Some(op) = op {
             if let Some(canvas) = canvas.as_deref_mut() {
                 compose_raster(canvas, width, height, &op, 0, 0, budget, CODEC)?;
+            } else if validate_pixels {
+                validate_raster_pixels(&op, 0, 0, width, height, budget, CODEC)?;
             } else {
                 let pixels = clipped_destination_pixels(
                     op.dest_x,
@@ -974,7 +1080,15 @@ pub fn decode_wmf(bytes: &[u8]) -> Result<Frame, CodecError> {
         )));
     }
     let mut preflight_budget = RasterWorkBudget::new(MAX_WMF_COMPOSITE_PIXELS);
-    process_wmf_records(bytes, &header, width, height, None, &mut preflight_budget)?;
+    process_wmf_records(
+        bytes,
+        &header,
+        width,
+        height,
+        None,
+        false,
+        &mut preflight_budget,
+    )?;
     let mut canvas = Vec::new();
     canvas.try_reserve_exact(output_bytes).map_err(|_| {
         unsupported(format!(
@@ -989,6 +1103,7 @@ pub fn decode_wmf(bytes: &[u8]) -> Result<Frame, CodecError> {
         width,
         height,
         Some(&mut canvas),
+        false,
         &mut decode_budget,
     )?;
     Frame::new(width, height, canvas).map_err(|error| decode_error(error.to_string()))
@@ -1190,6 +1305,16 @@ pub(crate) fn probe_wmf(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
         return Err(unsupported("WMF contains no raster records"));
     }
     let (width, height) = canvas_dimensions(&header, &scan)?;
+    let mut preflight_budget = RasterWorkBudget::new(MAX_WMF_COMPOSITE_PIXELS);
+    process_wmf_records(
+        bytes,
+        &header,
+        width,
+        height,
+        None,
+        true,
+        &mut preflight_budget,
+    )?;
     let mut info = MediaInfo::empty(ContainerFormat::Wmf);
     info.width = Some(width);
     info.height = Some(height);

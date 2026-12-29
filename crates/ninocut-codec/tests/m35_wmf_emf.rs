@@ -109,6 +109,24 @@ fn expect_unsupported(result: Result<Frame, CodecError>, needle: &str) {
         other => panic!("expected Unsupported error containing {needle:?}, got {other:?}"),
     }
 }
+fn expect_probe_decode(result: Result<ninocut_codec::MediaInfo, CodecError>, needle: &str) {
+    match result {
+        Err(CodecError::Decode(message)) => assert!(
+            message.to_ascii_lowercase().contains(&needle.to_ascii_lowercase()),
+            "decode error {message:?} did not contain {needle:?}"
+        ),
+        other => panic!("expected Decode error containing {needle:?}, got {other:?}"),
+    }
+}
+fn expect_probe_unsupported(result: Result<ninocut_codec::MediaInfo, CodecError>, needle: &str) {
+    match result {
+        Err(CodecError::Unsupported(message)) => assert!(
+            message.to_ascii_lowercase().contains(&needle.to_ascii_lowercase()),
+            "unsupported error {message:?} did not contain {needle:?}"
+        ),
+        other => panic!("expected Unsupported error containing {needle:?}, got {other:?}"),
+    }
+}
 fn scale_mask(raw: u32, mask: u32) -> u8 {
     let shift = mask.trailing_zeros();
     let max = mask >> shift;
@@ -669,8 +687,8 @@ fn emf_setdibitstodevice_record(
     cy_src: i32,
     dib: &Dib,
     usage: u32,
-    start_scan: i32,
-    c_scans: i32,
+    start_scan: u32,
+    c_scans: u32,
 ) -> Vec<u8> {
     let mut record = vec![0u8; 76];
     put_u32_at(&mut record, 0, 80);
@@ -681,8 +699,8 @@ fn emf_setdibitstodevice_record(
     put_i32_at(&mut record, 40, cx_src);
     put_i32_at(&mut record, 44, cy_src);
     put_u32_at(&mut record, 64, usage);
-    put_i32_at(&mut record, 68, start_scan);
-    put_i32_at(&mut record, 72, c_scans);
+    put_u32_at(&mut record, 68, start_scan);
+    put_u32_at(&mut record, 72, c_scans);
     let (bmi_offset, cb_bmi, bits_offset, cb_bits) = emf_append_dib(&mut record, dib);
     put_u32_at(&mut record, 48, bmi_offset);
     put_u32_at(&mut record, 52, cb_bmi);
@@ -844,12 +862,12 @@ fn wmf_setdibtodev_record(
     color_usage: u16,
     scan_count: u16,
     start_scan: u16,
-    y_dib: u16,
-    x_dib: u16,
-    height: u16,
-    width: u16,
-    y_dest: u16,
-    x_dest: u16,
+    y_dib: i16,
+    x_dib: i16,
+    height: i16,
+    width: i16,
+    y_dest: i16,
+    x_dest: i16,
     dib: &Dib,
 ) -> Vec<u8> {
     let packed = dib.packed();
@@ -862,12 +880,12 @@ fn wmf_setdibtodev_record(
     put_u16_at(&mut record, 6, color_usage);
     put_u16_at(&mut record, 8, scan_count);
     put_u16_at(&mut record, 10, start_scan);
-    put_u16_at(&mut record, 12, y_dib);
-    put_u16_at(&mut record, 14, x_dib);
-    put_u16_at(&mut record, 16, height);
-    put_u16_at(&mut record, 18, width);
-    put_u16_at(&mut record, 20, y_dest);
-    put_u16_at(&mut record, 22, x_dest);
+    put_i16_at(&mut record, 12, y_dib);
+    put_i16_at(&mut record, 14, x_dib);
+    put_i16_at(&mut record, 16, height);
+    put_i16_at(&mut record, 18, width);
+    put_i16_at(&mut record, 20, y_dest);
+    put_i16_at(&mut record, 22, x_dest);
     record[24..].copy_from_slice(&packed);
     record
 }
@@ -1772,34 +1790,140 @@ fn emf_bitblt_stretchblt_and_setdibitstodevice_compositing() {
         }
     }
 
-    // SETDIBITSTODEVICE uses iStartScan instead of ySrc, honors cScans, and
-    // copies from (xSrc, iStartScan) at device size.
+    // SETDIBITSTODEVICE uses the signed lower-left source rectangle, unsigned
+    // iStartScan/cScans, clamps bottom-up scanline bands, clips the source
+    // rectangle, and draws at cxSrc by cySrc with source offsets.
     let row2 = [[10, 20, 30], [40, 50, 60], [70, 80, 90]];
     let tall = dib_24_bgr(
         3,
         3,
         &[RED, GREEN, BLUE, YELLOW, CYAN, MAGENTA, row2[0], row2[1], row2[2]],
     );
-    let record = emf_setdibitstodevice_record(0, 0, 1, 7, 2, 3, &tall, 0, 1, 2);
-    let file = emf_valid((0, 0, 3, 3), (0, 0, 3, 3), &[record]);
+    // Starting at scan 1 with two scans and a lower-left source rectangle
+    // (ySrc=0, cySrc=2) trims to one effective bottom-up row and clips the
+    // visible 2x1 source rectangle (xSrc=1) to destination (0,0).
+    let record = emf_setdibitstodevice_record(0, 0, 1, 0, 2, 2, &tall, 0, 1, 2);
+    let file = emf_valid((0, 0, 4, 3), (0, 0, 4, 3), &[record]);
     let frame = decode_emf(&file).expect("setdibitstodevice decode");
-    let expected = [
-        [CYAN, MAGENTA, [255, 255, 255]],
-        [row2[1], row2[2], [255, 255, 255]],
-        [[255, 255, 255]; 3],
-    ];
+    assert_eq!((frame.width(), frame.height()), (4, 3));
     for y in 0..3u32 {
-        for x in 0..3u32 {
+        for x in 0..4u32 {
+            let expected = match (x, y) {
+                (0, 0) => row2[1],
+                (1, 0) => row2[2],
+                _ => [255, 255, 255],
+            };
+            assert_rgb_pixel(&frame, x, y, expected);
+        }
+    }
+    // A full bottom-up band with a lower-left source rectangle covering two
+    // rows maps rows 1 and 2 to the top two destination rows.
+    let record = emf_setdibitstodevice_record(0, 0, 1, 0, 2, 2, &tall, 0, 0, 3);
+    let file = emf_valid((0, 0, 2, 2), (0, 0, 2, 2), &[record]);
+    let frame = decode_emf(&file).expect("setdibitstodevice lower-left mapping");
+    let expected = [[CYAN, MAGENTA], [row2[1], row2[2]]];
+    for y in 0..2u32 {
+        for x in 0..2u32 {
             assert_rgb_pixel(&frame, x, y, expected[y as usize][x as usize]);
         }
     }
-    // Destination offset and clipping for SETDIBITSTODEVICE.
-    let record = emf_setdibitstodevice_record(2, 1, 0, 0, 2, 2, &tall, 0, 1, 1);
-    let file = emf_valid((0, 0, 3, 2), (0, 0, 3, 2), &[record]);
-    let frame = decode_emf(&file).unwrap();
-    assert_rgb_pixel(&frame, 2, 1, YELLOW);
+    // Partial banded BitsSrc payloads are accepted for the effective band and
+    // map through the effective bottom-up DIB rows.
+    let band_dib = Dib {
+        header: tall.header.clone(),
+        bits: tall.bits[..24].to_vec(),
+    };
+    let record = emf_setdibitstodevice_record(0, 0, 0, 0, 2, 2, &band_dib, 0, 0, 3);
+    let file = emf_valid((0, 0, 2, 2), (0, 0, 2, 2), &[record]);
+    let frame = decode_emf(&file).expect("setdibitstodevice banded bits");
+    assert_rgb_pixel(&frame, 0, 0, YELLOW);
+    assert_rgb_pixel(&frame, 1, 0, CYAN);
+    assert_rgb_pixel(&frame, 0, 1, row2[0]);
+    assert_rgb_pixel(&frame, 1, 1, row2[1]);
+    // Negative destination coordinates clip against the canvas.
+    let record = emf_setdibitstodevice_record(-1, -1, 1, 0, 2, 2, &tall, 0, 0, 3);
+    let file = emf_valid((0, 0, 3, 3), (0, 0, 3, 3), &[record]);
+    let frame = decode_emf(&file).expect("setdibitstodevice negative destination");
+    assert_rgb_pixel(&frame, 0, 0, row2[2]);
+    assert_rgb_pixel(&frame, 1, 0, [255, 255, 255]);
     assert_rgb_pixel(&frame, 0, 1, [255, 255, 255]);
-    assert_rgb_pixel(&frame, 2, 0, [255, 255, 255]);
+    // A negative source x coordinate clips the left source columns and shifts
+    // the visible source rectangle right in destination space.
+    let record = emf_setdibitstodevice_record(0, 0, -1, 0, 3, 2, &tall, 0, 0, 3);
+    let file = emf_valid((0, 0, 3, 2), (0, 0, 3, 2), &[record]);
+    let frame = decode_emf(&file).expect("setdibitstodevice negative source x");
+    assert_rgb_pixel(&frame, 0, 0, [255, 255, 255]);
+    assert_rgb_pixel(&frame, 1, 0, YELLOW);
+    assert_rgb_pixel(&frame, 2, 0, CYAN);
+    assert_rgb_pixel(&frame, 1, 1, row2[0]);
+    assert_rgb_pixel(&frame, 2, 1, row2[1]);
+    // Top-down DIBs keep the mapped src.y and clamp the effective band height
+    // to the declared bitmap height.
+    let top_down = dib_32_bgra(
+        3,
+        3,
+        true,
+        &[
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [255, 255, 0, 255],
+            [0, 255, 255, 255],
+            [255, 0, 255, 255],
+            [10, 20, 30, 255],
+            [40, 50, 60, 255],
+            [70, 80, 90, 255],
+        ],
+    );
+    let record = emf_setdibitstodevice_record(0, 0, 0, 0, 2, 2, &top_down, 0, 0, 4);
+    let file = emf_valid((0, 0, 2, 2), (0, 0, 2, 2), &[record]);
+    let frame = decode_emf(&file).expect("setdibitstodevice top-down");
+    assert_rgb_pixel(&frame, 0, 0, row2[0]);
+    assert_rgb_pixel(&frame, 1, 0, row2[1]);
+    assert_rgb_pixel(&frame, 0, 1, [255, 255, 255]);
+    assert_rgb_pixel(&frame, 1, 1, [255, 255, 255]);
+    let record = emf_setdibitstodevice_record(0, 0, 0, 0, 1, 1, &top_down, 0, 2, 2);
+    let file = emf_valid((0, 0, 1, 1), (0, 0, 1, 1), &[record]);
+    let frame = decode_emf(&file).expect("setdibitstodevice top-down no-draw");
+    assert_eq!(frame.rgba(), blank_canvas(1, 1).as_slice());
+    // Zero scans, start scans past the bitmap height, source rectangles above
+    // the band, and empty intersections are valid no-draw no-ops.
+    for (y_src, start_scan, c_scans) in [
+        (0i32, 0u32, 0u32),
+        (0, 3, 1),
+        (0, 2, 1),
+        (2, 0, 1),
+        (99, 1, 2),
+        (4, 0, 1),
+    ] {
+        let record = emf_setdibitstodevice_record(
+            0, 0, 0, y_src, 1, 1, &tall, 0, start_scan, c_scans,
+        );
+        let file = emf_valid((0, 0, 2, 2), (0, 0, 2, 2), &[record]);
+        let frame = decode_emf(&file).expect("setdibitstodevice no-draw");
+        assert_eq!(frame.rgba(), blank_canvas(2, 2).as_slice());
+    }
+    // Unsigned scan fields and extreme signed coordinates stay bounded and
+    // clip without wrapping or panicking.
+    let record = emf_setdibitstodevice_record(0, 0, 0, 0, 1, 1, &dib, 0, 0, u32::MAX);
+    let file = emf_valid((0, 0, 1, 1), (0, 0, 1, 1), &[record]);
+    let frame = decode_emf(&file).expect("setdibitstodevice unsigned cScans");
+    assert_rgb_pixel(&frame, 0, 0, YELLOW);
+    let record = emf_setdibitstodevice_record(
+        i32::MIN,
+        i32::MAX,
+        0,
+        0,
+        1,
+        1,
+        &dib,
+        0,
+        0,
+        1,
+    );
+    let file = emf_valid((0, 0, 1, 1), (0, 0, 1, 1), &[record]);
+    let frame = decode_emf(&file).expect("setdibitstodevice extreme destination");
+    assert_eq!(frame.rgba(), blank_canvas(1, 1).as_slice());
 
     // Multiple raster records composite in order.
     let first = emf_bitblt_record(0, 0, 2, 2, 0, 0, &dib, 0, SRCCOPY, IDENTITY);
@@ -2183,50 +2307,97 @@ fn emf_raster_record_errors_unsupported_and_validation() {
     );
 
     // SETDIBITSTODEVICE validation.
-    let record = emf_setdibitstodevice_record(0, 0, 0, 0, 0, 1, &dib1, 0, 0, 1);
-    expect_decode(
+    for (cx_src, cy_src) in [(0i32, 1i32), (1, 0), (-1, 1), (1, -1)] {
+        let record =
+            emf_setdibitstodevice_record(0, 0, 0, 0, cx_src, cy_src, &dib1, 0, 0, 1);
+        expect_decode(
+            decode_emf(&emf_single_record_file(record, 1, 1)),
+            "EMR_SETDIBITSTODEVICE source rectangle must have positive dimensions",
+        );
+    }
+    let record = emf_setdibitstodevice_record(0, 0, 0, 0, 1, 1, &dib1, 1, 0, 1);
+    expect_unsupported(
         decode_emf(&emf_single_record_file(record, 1, 1)),
-        "EMR_SETDIBITSTODEVICE source rectangle must have positive dimensions",
+        "EMR_SETDIBITSTODEVICE source color usage 1 is not supported (only DIB_RGB_COLORS 0)",
     );
-    let record = emf_setdibitstodevice_record(0, 0, 0, 0, 1, 0, &dib1, 0, 0, 1);
-    expect_decode(
-        decode_emf(&emf_single_record_file(record, 1, 1)),
-        "EMR_SETDIBITSTODEVICE source rectangle must have positive dimensions",
-    );
-    let record = emf_setdibitstodevice_record(0, 0, 0, 0, 1, 1, &dib1, 0, -1, 1);
-    expect_decode(
-        decode_emf(&emf_single_record_file(record, 1, 1)),
-        "scan range is invalid (istartscan=-1, cscans=1)",
-    );
+    // Zero scans, start scans past the bitmap height, and source rectangles
+    // that clip to nothing are valid no-draw records with valid full bits.
     let record = emf_setdibitstodevice_record(0, 0, 0, 0, 1, 1, &dib1, 0, 0, 0);
+    let frame = decode_emf(&emf_single_record_file(record, 1, 1))
+        .expect("setdibitstodevice zero scans");
+    assert_eq!(frame.rgba(), blank_canvas(1, 1).as_slice());
+    let record = emf_setdibitstodevice_record(0, 0, 0, 0, 1, 1, &dib1, 0, 1, 1);
+    let frame = decode_emf(&emf_single_record_file(record, 1, 1))
+        .expect("setdibitstodevice start past height");
+    assert_eq!(frame.rgba(), blank_canvas(1, 1).as_slice());
+    let record = emf_setdibitstodevice_record(0, 0, 2, 0, 1, 1, &dib1, 0, 0, 1);
+    let frame = decode_emf(&emf_single_record_file(record, 1, 1))
+        .expect("setdibitstodevice clipped source");
+    assert_eq!(frame.rgba(), blank_canvas(1, 1).as_slice());
+    let record = emf_setdibitstodevice_record(3, 3, 0, 0, 1, 1, &dib1, 0, 0, 1);
+    let frame = decode_emf(&emf_single_record_file(record, 1, 1))
+        .expect("setdibitstodevice clipped destination");
+    assert_eq!(frame.rgba(), blank_canvas(1, 1).as_slice());
+    // No-draw records still require the full bitmap payload.
+    let mut record = emf_setdibitstodevice_record(0, 0, 0, 0, 1, 1, &dib1, 0, 0, 0);
+    put_u32_at(&mut record, 60, 2);
     expect_decode(
         decode_emf(&emf_single_record_file(record, 1, 1)),
-        "scan range is invalid (istartscan=0, cscans=0)",
+        "EMR_SETDIBITSTODEVICE source DIB bits size 2 does not match the expected 0 band bytes (0 scanline(s)) or full bitmap 4 bytes",
     );
-    let record = emf_setdibitstodevice_record(0, 0, 0, 0, 1, 2, &dib1, 0, 0, 1);
+    // Full-size and effective-band BitsSrc sizes are accepted; other sizes are
+    // rejected with the expected band and full sizes.
+    let base = emf_setdibitstodevice_record(0, 0, 0, 0, 1, 1, &dib1, 0, 0, 1);
+    let mut record = base.clone();
+    put_u32_at(&mut record, 60, 2);
     expect_decode(
         decode_emf(&emf_single_record_file(record, 1, 1)),
-        "cysrc 2 exceeds the source bitmap height 1",
+        "EMR_SETDIBITSTODEVICE source DIB bits size 2 does not match the expected 4 bytes",
     );
-    let record = emf_setdibitstodevice_record(0, 0, 0, 0, 1, 2, &tall, 0, 0, 3);
+    let base = emf_setdibitstodevice_record(0, 0, 0, 0, 1, 1, &tall, 0, 0, 2);
+    let mut record = base.clone();
+    put_u32_at(&mut record, 60, 20);
     expect_decode(
         decode_emf(&emf_single_record_file(record, 3, 2)),
-        "scan range 0+3 exceeds the source bitmap height 3",
+        "EMR_SETDIBITSTODEVICE source DIB bits size 20 does not match the expected 12 band bytes (1 scanline(s)) or full bitmap 36 bytes",
     );
-    let record = emf_setdibitstodevice_record(0, 0, 0, 0, 1, 3, &tall, 0, 2, 2);
+    let mut record = base.clone();
+    put_u32_at(&mut record, 60, 32);
     expect_decode(
         decode_emf(&emf_single_record_file(record, 3, 2)),
-        "scan range 2+2 exceeds the source bitmap height 3",
+        "EMR_SETDIBITSTODEVICE source DIB bits size 32 does not match the expected 12 band bytes (1 scanline(s)) or full bitmap 36 bytes",
     );
-    let record = emf_setdibitstodevice_record(0, 0, 2, 0, 2, 1, &tall, 0, 0, 1);
+    // SETDIBITSTODEVICE source DIB offset and size validation.
+    for (field_offset, value, needle) in [
+        (52u32, 0u32, "header and bits sizes must be nonzero"),
+        (60, 0, "header and bits sizes must be nonzero"),
+        (48, 72, "range overlaps the fixed record header"),
+        (56, 72, "range overlaps the fixed record header"),
+        (52, 0xFFFF_FFF0, "range exceeds the record bounds"),
+        (60, 0x8000_0000, "range exceeds the record bounds"),
+    ] {
+        let mut record = base.clone();
+        put_u32_at(&mut record, field_offset as usize, value);
+        expect_decode(
+            decode_emf(&emf_single_record_file(record, 3, 2)),
+            &format!("EMR_SETDIBITSTODEVICE {needle}"),
+        );
+    }
+    let mut overlap = base.clone();
+    put_u32_at(&mut overlap, 52, 44);
     expect_decode(
-        decode_emf(&emf_single_record_file(record, 3, 2)),
-        "source rectangle exceeds bitmap dimensions",
+        decode_emf(&emf_single_record_file(overlap, 3, 2)),
+        "EMR_SETDIBITSTODEVICE source DIB header and bits ranges overlap",
     );
-    let record = emf_setdibitstodevice_record(0, 0, -1, 0, 1, 1, &tall, 0, 0, 1);
+    let mut sized = base.clone();
+    sized.extend_from_slice(&[0u8; 4]);
+    let sized_len = sized.len() as u32;
+    put_u32_at(&mut sized, 4, sized_len);
+    put_u32_at(&mut sized, 56, 120);
+    put_u32_at(&mut sized, 52, 44);
     expect_decode(
-        decode_emf(&emf_single_record_file(record, 3, 2)),
-        "source rectangle starts outside the bitmap",
+        decode_emf(&emf_single_record_file(sized, 3, 2)),
+        "EMR_SETDIBITSTODEVICE source DIB header size 44 does not match the complete header and palette size 40",
     );
 
     // EMR_STRETCHDIBITS source DIB offset and size validation.
@@ -2880,37 +3051,141 @@ fn wmf_setdibtodev_and_stretchdib_compositing() {
         ],
     );
 
-    // SETDIBTODEV uses ScanCount rows starting at StartScan, copies from
-    // xDib, ignores yDib, and uses Width x ScanCount as the destination size.
-    let record = wmf_setdibtodev_record(0, 2, 1, 99, 1, 3, 2, 1, 2, &tall);
+    // SETDIBTODEV maps the signed lower-left source rectangle and the scan
+    // band into top-down coordinates and copies the visible source rectangle.
+    let record = wmf_setdibtodev_record(0, 3, 0, 0, 0, 3, 3, 0, 0, &tall);
     let file = wmf_valid(None, &[record]);
-    let frame = decode_wmf(&file).expect("wmf setdibtodev");
-    assert_eq!((frame.width(), frame.height()), (4, 3));
+    let frame = decode_wmf(&file).expect("wmf setdibtodev full");
+    assert_eq!((frame.width(), frame.height()), (3, 3));
     for y in 0..3u32 {
-        for x in 0..4u32 {
+        for x in 0..3u32 {
+            let expected = match y {
+                0 => [RED, GREEN, BLUE][x as usize],
+                1 => [YELLOW, CYAN, MAGENTA][x as usize],
+                _ => row2[x as usize],
+            };
+            assert_rgb_pixel(&frame, x, y, expected);
+        }
+    }
+    assert_wmf_probe(&file, 3, 3);
+
+    // The lower-left source rectangle is clipped to the effective band and
+    // the visible row is translated down by the clipped row count.
+    let record = wmf_setdibtodev_record(0, 2, 0, 1, 1, 2, 2, 1, 1, &tall);
+    let file = wmf_valid(None, &[record]);
+    let frame = decode_wmf(&file).expect("wmf setdibtodev lower-left clip");
+    assert_eq!((frame.width(), frame.height()), (3, 3));
+    for y in 0..3u32 {
+        for x in 0..3u32 {
             let expected = match (x, y) {
-                (2, 1) => CYAN,
-                (3, 1) => MAGENTA,
-                (2, 2) => row2[1],
-                (3, 2) => row2[2],
+                (1, 2) => CYAN,
+                (2, 2) => MAGENTA,
                 _ => [255, 255, 255],
             };
             assert_rgb_pixel(&frame, x, y, expected);
         }
     }
-    assert_wmf_probe(&file, 4, 3);
+    assert_wmf_probe(&file, 3, 3);
+
+    // A negative source x clips the left columns and shifts the destination.
+    let record = wmf_setdibtodev_record(0, 3, 0, 0, -1, 3, 3, 0, 0, &tall);
+    let file = wmf_valid(None, &[record]);
+    let frame = decode_wmf(&file).expect("wmf setdibtodev negative source x");
+    assert_eq!((frame.width(), frame.height()), (3, 3));
+    for y in 0..3u32 {
+        for x in 0..3u32 {
+            let expected = match (x, y) {
+                (0, _) => [255, 255, 255],
+                (1, 0) => RED,
+                (2, 0) => GREEN,
+                (1, 1) => YELLOW,
+                (2, 1) => CYAN,
+                (1, 2) => row2[0],
+                (2, 2) => row2[1],
+                _ => unreachable!(),
+            };
+            assert_rgb_pixel(&frame, x, y, expected);
+        }
+    }
+    assert_wmf_probe(&file, 3, 3);
+
+    // A partial band supplies only the effective rows from the start of the
+    // pixel data; the full bitmap payload is also accepted for the same band.
+    let band_dib = Dib {
+        header: tall.header.clone(),
+        bits: tall.bits[..12].to_vec(),
+    };
+    let record = wmf_setdibtodev_record(0, 1, 0, 0, 0, 1, 3, 0, 0, &band_dib);
+    let file = wmf_valid(None, &[record]);
+    let frame = decode_wmf(&file).expect("wmf setdibtodev band");
+    assert_eq!((frame.width(), frame.height()), (3, 1));
+    for x in 0..3u32 {
+        assert_rgb_pixel(&frame, x, 0, row2[x as usize]);
+    }
+    assert_wmf_probe(&file, 3, 1);
+    let record = wmf_setdibtodev_record(0, 1, 0, 0, 0, 1, 3, 0, 0, &tall);
+    let full_file = wmf_valid(None, &[record]);
+    let full_frame = decode_wmf(&full_file).expect("wmf setdibtodev full band payload");
+    assert_eq!(frame.rgba(), full_frame.rgba());
+    assert_wmf_probe(&full_file, 3, 1);
+
+    // A top-down DIB keeps its orientation for the effective band and reads
+    // the band from the start of the supplied pixel data.
+    let mut top_down_header = tall.header.clone();
+    put_i32_at(&mut top_down_header, 8, -3);
+    let top_down_band = Dib {
+        header: top_down_header,
+        bits: tall.bits[..24].to_vec(),
+    };
+    let record = wmf_setdibtodev_record(0, 2, 0, -1, 1, 2, 2, 0, 0, &top_down_band);
+    let file = wmf_valid(None, &[record]);
+    let frame = decode_wmf(&file).expect("wmf setdibtodev top-down band");
+    assert_eq!((frame.width(), frame.height()), (2, 2));
+    assert_rgb_pixel(&frame, 0, 0, CYAN);
+    assert_rgb_pixel(&frame, 1, 0, MAGENTA);
+    assert_rgb_pixel(&frame, 0, 1, [255, 255, 255]);
+    assert_rgb_pixel(&frame, 1, 1, [255, 255, 255]);
+    assert_wmf_probe(&file, 2, 2);
+
+    // A top-down source whose mapped scan start is at or past the requested
+    // lines is a valid no-draw record.
+    let mut top_down_header = tall.header.clone();
+    put_i32_at(&mut top_down_header, 8, -3);
+    let top_down = Dib {
+        header: top_down_header,
+        bits: tall.bits.clone(),
+    };
+    let record = wmf_setdibtodev_record(0, 1, 2, 0, 0, 1, 1, 0, 0, &top_down);
+    let file = wmf_valid(Some((0, 0, 1, 1)), &[record]);
+    let frame = decode_wmf(&file).expect("wmf setdibtodev top-down no draw");
+    assert_eq!(frame.rgba(), blank_canvas(1, 1).as_slice());
+    assert_wmf_probe(&file, 1, 1);
+
+    // Zero ScanCount, StartScan at or past the bitmap height, source x outside
+    // or fully left of the bitmap, and a destination clipped by the placeable
+    // rectangle are valid no-draw records that still validate their bits.
+    let no_draw_cases = [
+        wmf_setdibtodev_record(0, 0, 0, 0, 0, 1, 1, 0, 0, &tall),
+        wmf_setdibtodev_record(0, 1, 3, 0, 0, 1, 1, 0, 0, &tall),
+        wmf_setdibtodev_record(0, 1, 0, 0, 3, 1, 1, 0, 0, &tall),
+        wmf_setdibtodev_record(0, 1, 0, 0, -2, 1, 1, 0, 0, &tall),
+        wmf_setdibtodev_record(0, 1, 0, 0, 0, 1, 1, 5, 5, &tall),
+    ];
+    for record in no_draw_cases {
+        let file = wmf_valid(Some((0, 0, 1, 1)), &[record]);
+        let frame = decode_wmf(&file).expect("wmf setdibtodev no draw");
+        assert_eq!(frame.rgba(), blank_canvas(1, 1).as_slice());
+        assert_wmf_probe(&file, 1, 1);
+    }
 
     // SETDIBTODEV dispatch ignores the function high byte.
-    let mut high_ignored = wmf_setdibtodev_record(0, 1, 0, 0, 0, 3, 2, 0, 2, &tall);
+    let dib1 = wmf_one_pixel_dib(RED);
+    let mut high_ignored = wmf_setdibtodev_record(0, 1, 0, 0, 0, 1, 1, 0, 2, &dib1);
     put_u16_at(&mut high_ignored, 4, 0x1233);
     let file = wmf_valid(Some((0, 0, 4, 1)), &[high_ignored]);
     let frame = decode_wmf(&file).expect("wmf setdibtodev high byte");
     for x in 0..4u32 {
-        let expected = match x {
-            2 => RED,
-            3 => GREEN,
-            _ => [255, 255, 255],
-        };
+        let expected = if x == 2 { RED } else { [255, 255, 255] };
         assert_rgb_pixel(&frame, x, 0, expected);
     }
     assert_wmf_probe(&file, 4, 1);
@@ -3194,49 +3469,67 @@ fn wmf_raster_record_errors_unsupported_and_validation() {
         "source rectangle exceeds bitmap dimensions",
     );
 
-    // SETDIBTODEV geometry, color-usage, declared-height, and source checks.
+    // SETDIBTODEV geometry, color-usage, and packed-DIB checks.
     let record = wmf_setdibtodev_record(1, 1, 0, 0, 0, 1, 1, 0, 0, &dib1);
     let file = wmf_valid(Some((0, 0, 1, 1)), &[record]);
     expect_unsupported(
         decode_wmf(&file),
         "META_SETDIBTODEV color usage 1 is not supported (only DIB_RGB_COLORS 0)",
     );
-    for (scan_count, start_scan, height, width) in [
-        (0u16, 0u16, 1u16, 1u16),
-        (1, 0, 0, 1),
-        (1, 0, 1, 0),
-    ] {
-        let record =
-            wmf_setdibtodev_record(0, scan_count, start_scan, 0, 0, height, width, 0, 0, &dib1);
+    for (height, width) in [(1i16, 0i16), (0, 1), (-1, 1), (1, -1)] {
+        let record = wmf_setdibtodev_record(0, 1, 0, 0, 0, height, width, 0, 0, &dib1);
         let file = wmf_valid(Some((0, 0, 1, 1)), &[record]);
         expect_decode(
             decode_wmf(&file),
-            "meta_setdibtodev width, height, and scancount must be positive",
+            "meta_setdibtodev width and height must be positive",
         );
     }
-    let record = wmf_setdibtodev_record(0, 2, 2, 0, 0, 3, 1, 0, 0, &tall);
-    let file = wmf_valid(Some((0, 0, 1, 1)), &[record]);
+    let short_band = Dib {
+        header: tall.header.clone(),
+        bits: tall.bits[..8].to_vec(),
+    };
+    let record = wmf_setdibtodev_record(0, 1, 0, 0, 0, 1, 3, 0, 0, &short_band);
+    let file = wmf_valid(Some((0, 0, 3, 1)), &[record]);
     expect_decode(
         decode_wmf(&file),
-        "meta_setdibtodev startscan+scancount exceeds height 3",
+        "meta_setdibtodev packed dib pixel data is truncated (need 12 bytes, got 8)",
     );
-    let record = wmf_setdibtodev_record(0, 1, 0, 0, 0, 4, 1, 0, 0, &tall);
-    let file = wmf_valid(Some((0, 0, 1, 1)), &[record]);
+    let mismatched_band = Dib {
+        header: tall.header.clone(),
+        bits: tall.bits[..20].to_vec(),
+    };
+    let record = wmf_setdibtodev_record(0, 1, 0, 0, 0, 1, 3, 0, 0, &mismatched_band);
+    let file = wmf_valid(Some((0, 0, 3, 1)), &[record]);
     expect_decode(
         decode_wmf(&file),
-        "meta_setdibtodev height 4 exceeds the source bitmap height 3",
+        "meta_setdibtodev packed dib pixel data size 20 does not match the expected 12 band bytes (1 scanline(s)) or full bitmap 36 bytes",
     );
-    let record = wmf_setdibtodev_record(0, 1, 0, 0, 3, 3, 1, 0, 0, &tall);
-    let file = wmf_valid(Some((0, 0, 1, 1)), &[record]);
+    let mut trailing_bits = tall.bits.clone();
+    trailing_bits.extend_from_slice(&[0, 0]);
+    let trailing_dib = Dib {
+        header: tall.header.clone(),
+        bits: trailing_bits,
+    };
+    let record = wmf_setdibtodev_record(0, 1, 0, 0, 0, 1, 3, 0, 0, &trailing_dib);
+    let file = wmf_valid(Some((0, 0, 3, 1)), &[record]);
     expect_decode(
         decode_wmf(&file),
-        "source rectangle exceeds bitmap dimensions",
+        "meta_setdibtodev packed dib has 2 trailing bytes after pixel data",
     );
-    let record = wmf_setdibtodev_record(0, 1, 0, 0, 2, 3, 2, 0, 0, &tall);
+    let truncated_one = Dib {
+        header: dib1.header.clone(),
+        bits: dib1.bits[..2].to_vec(),
+    };
+    let record = wmf_setdibtodev_record(0, 0, 0, 0, 0, 1, 1, 0, 0, &truncated_one);
     let file = wmf_valid(Some((0, 0, 1, 1)), &[record]);
     expect_decode(
         decode_wmf(&file),
-        "source rectangle exceeds bitmap dimensions",
+        "meta_setdibtodev packed dib pixel data is truncated (need 4 bytes, got 2)",
+    );
+    let file = wmf_valid(Some((0, 0, 1, 1)), &[wmf_function_record(0x0033, 11)]);
+    expect_decode(
+        decode_wmf(&file),
+        "meta_setdibtodev record is truncated (need at least 24 bytes)",
     );
 
     // STRETCHDIB ROP, color-usage, dimension, source, and packed-DIB checks.
@@ -3315,12 +3608,128 @@ fn wmf_cumulative_raster_work_budget_rejects_many_stretched_records() {
     expect_unsupported(decode_wmf(&file), "cumulative raster destination pixels");
 }
 
-// __APPEND_TESTS__
+#[test]
+fn wmf_probe_validates_raster_records_and_pixels_like_decode() {
+    let dib1 = wmf_one_pixel_dib(RED);
+    let tall = dib_24_bgr(
+        3,
+        3,
+        &[
+            RED, GREEN, BLUE, YELLOW, CYAN, MAGENTA, [10, 20, 30], [40, 50, 60], [70, 80, 90],
+        ],
+    );
 
+    // Valid WMFs probe with the decoded canvas and metadata.
+    let valid = wmf_valid(
+        Some((0, 0, 3, 3)),
+        &[wmf_setdibtodev_record(0, 3, 0, 0, 0, 3, 3, 0, 0, &tall)],
+    );
+    assert_wmf_probe(&valid, 3, 3);
+    assert!(decode_wmf(&valid).is_ok());
 
+    // Unsupported raster operations and color usage fail probing exactly as
+    // decode does.
+    let bad_rop = wmf_dibbitblt_record(0x00F0_0021, 0, 0, 1, 1, 0, 0, &dib1);
+    let file = wmf_valid(Some((0, 0, 1, 1)), &[bad_rop]);
+    let expected = "meta_dibbitblt ROP 0x00F00021 is not supported (only SRCCOPY 0x00CC0020)";
+    expect_unsupported(decode_wmf(&file), expected);
+    expect_probe_unsupported(probe_media(&file), expected);
 
+    let bad_usage = wmf_setdibtodev_record(1, 1, 0, 0, 0, 1, 1, 0, 0, &dib1);
+    let file = wmf_valid(Some((0, 0, 1, 1)), &[bad_usage]);
+    let expected = "META_SETDIBTODEV color usage 1 is not supported (only DIB_RGB_COLORS 0)";
+    expect_unsupported(decode_wmf(&file), expected);
+    expect_probe_unsupported(probe_media(&file), expected);
 
+    let bad_stretch_usage = wmf_stretchdib_record(SRCCOPY, 1, 0, 0, 1, 1, 0, 0, 1, 1, &dib1);
+    let file = wmf_valid(Some((0, 0, 1, 1)), &[bad_stretch_usage]);
+    let expected = "META_STRETCHDIB color usage 1 is not supported (only DIB_RGB_COLORS 0)";
+    expect_unsupported(decode_wmf(&file), expected);
+    expect_probe_unsupported(probe_media(&file), expected);
 
+    // Malformed geometry, headers, packed DIB payloads, and pixel indices fail
+    // probing with the same typed decode error.
+    let bad_dimensions = wmf_setdibtodev_record(0, 1, 0, 0, 0, 0, 1, 0, 0, &dib1);
+    let file = wmf_valid(Some((0, 0, 1, 1)), &[bad_dimensions]);
+    let expected = "meta_setdibtodev width and height must be positive";
+    expect_decode(decode_wmf(&file), expected);
+    expect_probe_decode(probe_media(&file), expected);
 
+    let bad_source_rect = wmf_stretchdib_record(SRCCOPY, 0, 0, 0, 1, 1, 0, 0, 2, 1, &dib1);
+    let file = wmf_valid(Some((0, 0, 1, 1)), &[bad_source_rect]);
+    let expected = "source rectangle exceeds bitmap dimensions";
+    expect_decode(decode_wmf(&file), expected);
+    expect_probe_decode(probe_media(&file), expected);
 
+    let mut short_header = vec![0u8; 20];
+    put_u32_at(&mut short_header, 0, 40);
+    let bad_header = Dib {
+        header: short_header,
+        bits: vec![0; 4],
+    };
+    let record = wmf_stretchdib_record(SRCCOPY, 0, 0, 0, 1, 1, 0, 0, 1, 1, &bad_header);
+    let file = wmf_valid(Some((0, 0, 1, 1)), &[record]);
+    let expected = "truncated bitmap header (need 40 bytes, got 24)";
+    expect_decode(decode_wmf(&file), expected);
+    expect_probe_decode(probe_media(&file), expected);
 
+    let short_band = Dib {
+        header: tall.header.clone(),
+        bits: tall.bits[..8].to_vec(),
+    };
+    let record = wmf_setdibtodev_record(0, 1, 0, 0, 0, 1, 3, 0, 0, &short_band);
+    let file = wmf_valid(Some((0, 0, 3, 1)), &[record]);
+    let expected = "meta_setdibtodev packed dib pixel data is truncated (need 12 bytes, got 8)";
+    expect_decode(decode_wmf(&file), expected);
+    expect_probe_decode(probe_media(&file), expected);
+
+    let mismatched_band = Dib {
+        header: tall.header.clone(),
+        bits: tall.bits[..20].to_vec(),
+    };
+    let record = wmf_setdibtodev_record(0, 1, 0, 0, 0, 1, 3, 0, 0, &mismatched_band);
+    let file = wmf_valid(Some((0, 0, 3, 1)), &[record]);
+    let expected = "meta_setdibtodev packed dib pixel data size 20 does not match the expected 12 band bytes (1 scanline(s)) or full bitmap 36 bytes";
+    expect_decode(decode_wmf(&file), expected);
+    expect_probe_decode(probe_media(&file), expected);
+
+    let mut trailing_bits = dib1.bits.clone();
+    trailing_bits.extend_from_slice(&[0, 0]);
+    let trailing_dib = Dib {
+        header: dib1.header.clone(),
+        bits: trailing_bits,
+    };
+    let record = wmf_stretchdib_record(SRCCOPY, 0, 0, 0, 1, 1, 0, 0, 1, 1, &trailing_dib);
+    let file = wmf_valid(Some((0, 0, 1, 1)), &[record]);
+    let expected = "meta_stretchdib packed dib has 2 trailing bytes after pixel data";
+    expect_decode(decode_wmf(&file), expected);
+    expect_probe_decode(probe_media(&file), expected);
+
+    let out_of_range = dib_8_indexed(1, 1, &[RED], &[1]);
+    let record = wmf_stretchdib_record(SRCCOPY, 0, 0, 0, 1, 1, 0, 0, 1, 1, &out_of_range);
+    let file = wmf_valid(Some((0, 0, 1, 1)), &[record]);
+    let expected = "wmf bitmap palette index 1 is out of range";
+    expect_decode(decode_wmf(&file), expected);
+    expect_probe_decode(probe_media(&file), expected);
+
+    // A palette index excluded by the source rectangle is not read by either
+    // decode or probe.
+    let clipped_palette = dib_8_indexed(2, 1, &[RED], &[0, 5]);
+    let record = wmf_stretchdib_record(SRCCOPY, 0, 0, 0, 1, 1, 0, 0, 1, 1, &clipped_palette);
+    let file = wmf_valid(Some((0, 0, 2, 1)), &[record]);
+    let frame = decode_wmf(&file).expect("clipped palette index");
+    assert_rgb_pixel(&frame, 0, 0, RED);
+    assert_rgb_pixel(&frame, 1, 0, [255, 255, 255]);
+    assert_wmf_probe(&file, 2, 1);
+}
+
+#[test]
+fn wmf_probe_enforces_cumulative_raster_work_budget() {
+    let dib = wmf_one_pixel_dib(RED);
+    let record = wmf_stretchdib_record(SRCCOPY, 0, 0, 0, 1024, 1024, 0, 0, 1, 1, &dib);
+    let per_record = 1024u64 * 1024;
+    let count = usize::try_from(MAX_WMF_COMPOSITE_PIXELS / per_record).unwrap() + 1;
+    let records = vec![record; count];
+    let file = wmf_valid(Some((0, 0, 1024, 1024)), &records);
+    expect_probe_unsupported(probe_media(&file), "cumulative raster destination pixels");
+}
