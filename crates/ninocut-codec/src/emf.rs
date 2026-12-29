@@ -28,8 +28,13 @@
 //! - `EMR_STRETCHBLT` (77): `SRCCOPY` only, source rectangle
 //!   `(xSrc, ySrc, cxSrc, cySrc)` scaled with integer nearest-neighbor
 //!   mapping to `(xDest, yDest, cxDest, cyDest)`, identity transform required.
-//! - `EMR_SETDIBITSTODEVICE` (80): `SRCCOPY` semantics, copies `cScans`
-//!   scanlines starting at `iStartScan` into `(xDest, yDest, cxSrc, cScans)`.
+//! - `EMR_SETDIBITSTODEVICE` (80): `SRCCOPY` semantics with signed
+//!   destination `(xDest, yDest)` and signed lower-left source rectangle
+//!   `(xSrc, ySrc, cxSrc, cySrc)`, unsigned `iStartScan`/`cScans`, and
+//!   destination size `cxSrc` by `cySrc`. Scanline clamping, source-to-
+//!   destination mapping, effective band height, source clipping, and
+//!   no-draw cases follow the Wine `SetDIBitsToDevice` behavior; records that
+//!   draw nothing are valid no-ops.
 //! - `EMR_STRETCHDIBITS` (81): `SRCCOPY` only, source rectangle
 //!   `(xSrc, ySrc, cxSrc, cySrc)` scaled to `(xDest, yDest, cxDest, cyDest)`;
 //!   opposite signs of the source and destination extents mirror the
@@ -44,8 +49,10 @@
 //! Raster records must use `DIB_RGB_COLORS` (0) and a source transform equal
 //! to the identity matrix. Source DIBs are parsed from the record's
 //! `BmiSrc`/`BitsSrc` ranges, which must be bounded, non-overlapping, and
-//! outside the fixed record header; `BitsSrc` must match the exact expected
-//! pixel byte count. Supported DIB layouts are `BITMAPCOREHEADER` and
+//! outside the fixed record header. Full-bitmap raster records require
+//! `BitsSrc` to match the exact full pixel byte count;
+//! `EMR_SETDIBITSTODEVICE` also accepts a partial/banded DIB containing
+//! exactly the effective band rows of its header layout. Supported DIB layouts are `BITMAPCOREHEADER` and
 //! `BITMAPINFOHEADER`/V2/V3/V4/V5 (40, 52, 56, 108, 124 bytes), 1/4/8-bit
 //! indexed palettes, 16-bit 5-5-5 or `BI_BITFIELDS`, 24-bit BGR, and 32-bit
 //! BGRA or `BI_BITFIELDS`, with 4-byte aligned rows. RLE, JPEG, PNG, CMYK,
@@ -71,8 +78,8 @@
 
 use crate::dib::{
     BlendMode, DibInfo, RasterOp, RasterWorkBudget, clipped_destination_pixels, compose_raster,
-    parse_dib_header, put_i32, put_u16, put_u32, read_i32, read_u16, read_u32, validate_source_rect,
-    write_bgra_bottom_up, write_bitmap_info_header_40,
+    parse_dib_header, plan_setdibits, put_i32, put_u16, put_u32, read_i32, read_u16, read_u32,
+    validate_source_rect, write_bgra_bottom_up, write_bitmap_info_header_40,
 };
 use crate::{CodecError, ContainerFormat, Frame, MediaInfo};
 
@@ -444,7 +451,7 @@ fn require_identity_transform(record: &[u8], record_name: &str) -> Result<(), Co
     Ok(())
 }
 
-fn parse_emf_dib<'a>(
+fn parse_emf_dib_sections<'a>(
     record: &'a [u8],
     fixed_bytes: usize,
     off_bmi: u32,
@@ -452,7 +459,7 @@ fn parse_emf_dib<'a>(
     off_bits: u32,
     cb_bits: u32,
     record_name: &str,
-) -> Result<(DibInfo, &'a [u8]), CodecError> {
+) -> Result<(DibInfo, &'a [u8], usize), CodecError> {
     let bmi_offset = usize::try_from(off_bmi)
         .map_err(|_| decode_error("source DIB header offset overflows"))?;
     let bmi_size = usize::try_from(cb_bmi)
@@ -497,15 +504,36 @@ fn parse_emf_dib<'a>(
             info.header_bytes
         )));
     }
+    let bits = record
+        .get(bits_offset..bits_end)
+        .ok_or_else(|| decode_error("truncated source DIB bits"))?;
+    Ok((info, bits, bits_size))
+}
+
+fn parse_emf_dib<'a>(
+    record: &'a [u8],
+    fixed_bytes: usize,
+    off_bmi: u32,
+    cb_bmi: u32,
+    off_bits: u32,
+    cb_bits: u32,
+    record_name: &str,
+) -> Result<(DibInfo, &'a [u8]), CodecError> {
+    let (info, bits, bits_size) = parse_emf_dib_sections(
+        record,
+        fixed_bytes,
+        off_bmi,
+        cb_bmi,
+        off_bits,
+        cb_bits,
+        record_name,
+    )?;
     if info.bits_bytes != bits_size {
         return Err(decode_error(format!(
             "{record_name} source DIB bits size {bits_size} does not match the expected {} bytes",
             info.bits_bytes
         )));
     }
-    let bits = record
-        .get(bits_offset..bits_end)
-        .ok_or_else(|| decode_error("truncated source DIB bits"))?;
     Ok((info, bits))
 }
 
@@ -638,7 +666,7 @@ fn plan_stretchblt(record: &[u8]) -> Result<RasterOp<'_>, CodecError> {
     })
 }
 
-fn plan_setdibitstodevice(record: &[u8]) -> Result<RasterOp<'_>, CodecError> {
+fn plan_setdibitstodevice(record: &[u8]) -> Result<Option<RasterOp<'_>>, CodecError> {
     const NAME: &str = "EMR_SETDIBITSTODEVICE";
     if record.len() < EMF_SETDIBITSTODEVICE_FIXED_BYTES {
         return Err(decode_error(format!(
@@ -648,8 +676,8 @@ fn plan_setdibitstodevice(record: &[u8]) -> Result<RasterOp<'_>, CodecError> {
     }
     let x_dest = read_i32(record, 24, CODEC)?;
     let y_dest = read_i32(record, 28, CODEC)?;
-    let x_src = i64::from(read_i32(record, 32, CODEC)?);
-    let _y_src = read_i32(record, 36, CODEC)?;
+    let x_src = read_i32(record, 32, CODEC)?;
+    let y_src = read_i32(record, 36, CODEC)?;
     let cx_src = read_i32(record, 40, CODEC)?;
     let cy_src = read_i32(record, 44, CODEC)?;
     if cx_src <= 0 || cy_src <= 0 {
@@ -659,18 +687,13 @@ fn plan_setdibitstodevice(record: &[u8]) -> Result<RasterOp<'_>, CodecError> {
     }
     let usage = read_bytes_u32(record, 64)?;
     require_rgb_colors(NAME, usage)?;
-    let start_scan = read_i32(record, 68, CODEC)?;
-    let c_scans = read_i32(record, 72, CODEC)?;
-    if start_scan < 0 || c_scans <= 0 {
-        return Err(decode_error(format!(
-            "{NAME} scan range is invalid (iStartScan={start_scan}, cScans={c_scans})"
-        )));
-    }
+    let start_scan = read_bytes_u32(record, 68)?;
+    let c_scans = read_bytes_u32(record, 72)?;
     let off_bmi = read_bytes_u32(record, 48)?;
     let cb_bmi = read_bytes_u32(record, 52)?;
     let off_bits = read_bytes_u32(record, 56)?;
     let cb_bits = read_bytes_u32(record, 60)?;
-    let (info, bits) = parse_emf_dib(
+    let (info, bits, bits_size) = parse_emf_dib_sections(
         record,
         EMF_SETDIBITSTODEVICE_FIXED_BYTES,
         off_bmi,
@@ -681,50 +704,58 @@ fn plan_setdibitstodevice(record: &[u8]) -> Result<RasterOp<'_>, CodecError> {
     )?;
     let width = u32::try_from(cx_src)
         .map_err(|_| decode_error("source width overflows"))?;
-    let source_height = u32::try_from(cy_src)
+    let height = u32::try_from(cy_src)
         .map_err(|_| decode_error("source height overflows"))?;
-    let scans = u32::try_from(c_scans)
-        .map_err(|_| decode_error("scan count overflows"))?;
-    if source_height > info.height {
-        return Err(decode_error(format!(
-            "{NAME} cySrc {source_height} exceeds the source bitmap height {}",
-            info.height
-        )));
-    }
-    let start_scan_u32 = u32::try_from(start_scan)
-        .map_err(|_| decode_error("start scan overflows"))?;
-    let scan_end = start_scan_u32
-        .checked_add(scans)
-        .ok_or_else(|| decode_error("scan range overflows"))?;
-    if scans > source_height || scan_end > source_height || scan_end > info.height {
-        return Err(decode_error(format!(
-            "{NAME} scan range {start_scan_u32}+{scans} exceeds the source bitmap height {}",
-            info.height
-        )));
-    }
-    let (src_x, src_y) = validate_source_rect(
+    let plan = plan_setdibits(
         &info,
-        x_src,
-        i64::from(start_scan_u32),
+        i64::from(x_dest),
+        i64::from(y_dest),
+        i64::from(x_src),
+        i64::from(y_src),
         width,
-        scans,
+        height,
+        start_scan,
+        c_scans,
         CODEC,
+        NAME,
     )?;
-    Ok(RasterOp {
+    let band_bytes = usize::try_from(plan.effective_height)
+        .ok()
+        .and_then(|rows| rows.checked_mul(info.row_stride))
+        .ok_or_else(|| decode_error("source DIB band size overflows"))?;
+    if bits_size != info.bits_bytes && bits_size != band_bytes {
+        if plan.effective_height == info.height {
+            return Err(decode_error(format!(
+                "{NAME} source DIB bits size {bits_size} does not match the expected {} bytes",
+                info.bits_bytes
+            )));
+        }
+        return Err(decode_error(format!(
+            "{NAME} source DIB bits size {bits_size} does not match the expected {band_bytes} band bytes ({} scanline(s)) or full bitmap {} bytes",
+            plan.effective_height, info.bits_bytes
+        )));
+    }
+    let Some(draw) = plan.draw else {
+        return Ok(None);
+    };
+    let mut info = info;
+    info.height = plan.effective_height;
+    info.bits_bytes = band_bytes;
+    Ok(Some(RasterOp {
         info,
         bits,
-        src_x,
-        src_y,
-        src_w: width,
-        src_h: scans,
-        dest_x: i64::from(x_dest),
-        dest_y: i64::from(y_dest),
-        dest_w: width,
-        dest_h: scans,
+        src_x: draw.src_x,
+        src_y: draw.src_y,
+        src_w: draw.width,
+        src_h: draw.height,
+        dest_x: draw.dest_x,
+        dest_y: draw.dest_y,
+        dest_w: draw.width,
+        dest_h: draw.height,
         mirror_x: false,
         mirror_y: false,
         blend: None,
-    })
+    }))
 }
 
 fn plan_stretchdibits(record: &[u8]) -> Result<RasterOp<'_>, CodecError> {
@@ -1071,39 +1102,41 @@ fn process_emf_records(
         }
         if is_emf_raster_record(record_type) {
             let op = match record_type {
-                EMR_BITBLT => plan_bitblt(record)?,
-                EMR_STRETCHBLT => plan_stretchblt(record)?,
+                EMR_BITBLT => Some(plan_bitblt(record)?),
+                EMR_STRETCHBLT => Some(plan_stretchblt(record)?),
                 EMR_SETDIBITSTODEVICE => plan_setdibitstodevice(record)?,
-                EMR_STRETCHDIBITS => plan_stretchdibits(record)?,
-                EMR_ALPHABLEND => plan_alphablend(record)?,
+                EMR_STRETCHDIBITS => Some(plan_stretchdibits(record)?),
+                EMR_ALPHABLEND => Some(plan_alphablend(record)?),
                 _ => {
                     return Err(decode_error("unreachable EMF raster record type"));
                 }
             };
-            if let Some(canvas) = canvas.as_deref_mut() {
-                compose_raster(
-                    canvas,
-                    width,
-                    height,
-                    &op,
-                    header.origin_x,
-                    header.origin_y,
-                    budget,
-                    CODEC,
-                )?;
-            } else {
-                let pixels = clipped_destination_pixels(
-                    op.dest_x,
-                    op.dest_y,
-                    op.dest_w,
-                    op.dest_h,
-                    header.origin_x,
-                    header.origin_y,
-                    width,
-                    height,
-                    CODEC,
-                )?;
-                budget.charge(pixels, CODEC)?;
+            if let Some(op) = op {
+                if let Some(canvas) = canvas.as_deref_mut() {
+                    compose_raster(
+                        canvas,
+                        width,
+                        height,
+                        &op,
+                        header.origin_x,
+                        header.origin_y,
+                        budget,
+                        CODEC,
+                    )?;
+                } else {
+                    let pixels = clipped_destination_pixels(
+                        op.dest_x,
+                        op.dest_y,
+                        op.dest_w,
+                        op.dest_h,
+                        header.origin_x,
+                        header.origin_y,
+                        width,
+                        height,
+                        CODEC,
+                    )?;
+                    budget.charge(pixels, CODEC)?;
+                }
             }
             raster_records = raster_records
                 .checked_add(1)

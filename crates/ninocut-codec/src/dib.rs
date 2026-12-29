@@ -766,6 +766,156 @@ pub(crate) fn validate_source_rect(
     Ok((xu, yu))
 }
 
+/// Visible 1:1 source-to-destination mapping for a SetDIBitsToDevice-style
+/// banded copy after scanline adjustment and source clipping.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SetDibDraw {
+    pub src_x: u32,
+    pub src_y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub dest_x: i64,
+    pub dest_y: i64,
+}
+
+/// Result of planning a SetDIBitsToDevice-style banded copy. A zero
+/// `effective_height` or an absent `draw` rectangle is a valid no-op record.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SetDibPlan {
+    pub effective_height: u32,
+    pub draw: Option<SetDibDraw>,
+}
+
+/// Plan the Wine-compatible SetDIBitsToDevice band geometry: clamp bottom-up
+/// scanlines to the declared bitmap height, map the signed lower-left source
+/// rectangle into top-down coordinates, clamp the requested lines, clip the
+/// source rectangle to the effective band DIB and translate the visible source
+/// rectangle onto the destination. The effective DIB always reads the first
+/// `effective_height` rows of the pixel data in its declared orientation.
+pub(crate) fn plan_setdibits(
+    info: &DibInfo,
+    x_dest: i64,
+    y_dest: i64,
+    x_src: i64,
+    y_src: i64,
+    width: u32,
+    height: u32,
+    start_scan: u32,
+    lines: u32,
+    codec: &str,
+    record_name: &str,
+) -> Result<SetDibPlan, CodecError> {
+    if width == 0 || height == 0 {
+        return Err(decode_error(
+            codec,
+            format!("{record_name} source dimensions must be positive"),
+        ));
+    }
+    if lines == 0 {
+        return Ok(SetDibPlan {
+            effective_height: 0,
+            draw: None,
+        });
+    }
+    let full_height = i64::from(info.height);
+    let start_scan_i = i64::from(start_scan);
+    if start_scan_i >= full_height {
+        return Ok(SetDibPlan {
+            effective_height: 0,
+            draw: None,
+        });
+    }
+    let mut scan_lines = i64::from(lines);
+    if !info.top_down {
+        let available = full_height
+            .checked_sub(start_scan_i)
+            .ok_or_else(|| decode_error(codec, format!("{record_name} scan range overflows")))?;
+        if scan_lines > available {
+            scan_lines = available;
+        }
+    }
+    let requested_bottom = y_src
+        .checked_add(i64::from(height))
+        .ok_or_else(|| decode_error(codec, format!("{record_name} source rectangle overflows")))?;
+    let mut src_y = start_scan_i
+        .checked_add(scan_lines)
+        .and_then(|value| value.checked_sub(requested_bottom))
+        .ok_or_else(|| decode_error(codec, format!("{record_name} source rectangle overflows")))?;
+    let mut no_draw = false;
+    if src_y > 0 {
+        if !info.top_down {
+            if src_y >= scan_lines {
+                no_draw = true;
+            } else {
+                scan_lines -= src_y;
+                src_y = 0;
+            }
+        } else if src_y >= scan_lines {
+            no_draw = true;
+        }
+    }
+    let effective_height_i = if info.top_down {
+        scan_lines.min(full_height)
+    } else {
+        scan_lines
+    };
+    let effective_height = u32::try_from(effective_height_i)
+        .map_err(|_| decode_error(codec, format!("{record_name} effective height overflows")))?;
+    if no_draw || effective_height == 0 {
+        return Ok(SetDibPlan {
+            effective_height,
+            draw: None,
+        });
+    }
+    let src_right = x_src
+        .checked_add(i64::from(width))
+        .ok_or_else(|| decode_error(codec, format!("{record_name} source rectangle overflows")))?;
+    let src_bottom = src_y
+        .checked_add(i64::from(height))
+        .ok_or_else(|| decode_error(codec, format!("{record_name} source rectangle overflows")))?;
+    let visible_left = x_src.max(0);
+    let visible_right = src_right.min(i64::from(info.width));
+    let visible_top = src_y.max(0);
+    let visible_bottom = src_bottom.min(effective_height_i);
+    if visible_left >= visible_right || visible_top >= visible_bottom {
+        return Ok(SetDibPlan {
+            effective_height,
+            draw: None,
+        });
+    }
+    let visible_width = u32::try_from(visible_right - visible_left)
+        .map_err(|_| decode_error(codec, format!("{record_name} visible width overflows")))?;
+    let visible_height = u32::try_from(visible_bottom - visible_top)
+        .map_err(|_| decode_error(codec, format!("{record_name} visible height overflows")))?;
+    let visible_src_x = u32::try_from(visible_left)
+        .map_err(|_| decode_error(codec, format!("{record_name} source x coordinate overflows")))?;
+    let visible_src_y = u32::try_from(visible_top)
+        .map_err(|_| decode_error(codec, format!("{record_name} source y coordinate overflows")))?;
+    let offset_x = visible_left
+        .checked_sub(x_src)
+        .ok_or_else(|| decode_error(codec, format!("{record_name} destination x coordinate overflows")))?;
+    let offset_y = visible_top
+        .checked_sub(src_y)
+        .ok_or_else(|| decode_error(codec, format!("{record_name} destination y coordinate overflows")))?;
+    let dest_x = x_dest
+        .checked_add(offset_x)
+        .ok_or_else(|| decode_error(codec, format!("{record_name} destination x coordinate overflows")))?;
+    let dest_y = y_dest
+        .checked_add(offset_y)
+        .ok_or_else(|| decode_error(codec, format!("{record_name} destination y coordinate overflows")))?;
+    Ok(SetDibPlan {
+        effective_height,
+        draw: Some(SetDibDraw {
+            src_x: visible_src_x,
+            src_y: visible_src_y,
+            width: visible_width,
+            height: visible_height,
+            dest_x,
+            dest_y,
+        }),
+    })
+}
+
 /// Number of destination pixels a raster operation writes after clipping its
 /// destination rectangle to the canvas. Returns zero when fully clipped.
 pub(crate) fn clipped_destination_pixels(
@@ -803,6 +953,90 @@ pub(crate) fn clipped_destination_pixels(
     width
         .checked_mul(height)
         .ok_or_else(|| decode_error(codec, "destination pixel count overflows"))
+}
+
+/// Validate every source pixel read for a raster operation without allocating
+/// or writing a destination canvas, charging the clipped destination pixels
+/// against `budget` before any pixel work runs.
+pub(crate) fn validate_raster_pixels(
+    op: &RasterOp<'_>,
+    origin_x: i64,
+    origin_y: i64,
+    canvas_w: u32,
+    canvas_h: u32,
+    budget: &mut RasterWorkBudget,
+    codec: &str,
+) -> Result<(), CodecError> {
+    if op.src_w == 0 || op.src_h == 0 || op.dest_w == 0 || op.dest_h == 0 {
+        return Err(decode_error(
+            codec,
+            "raster rectangle must have positive dimensions",
+        ));
+    }
+    if op.bits.len() < op.info.bits_bytes {
+        return Err(decode_error(codec, "truncated bitmap pixel data"));
+    }
+    let clipped_pixels = clipped_destination_pixels(
+        op.dest_x,
+        op.dest_y,
+        op.dest_w,
+        op.dest_h,
+        origin_x,
+        origin_y,
+        canvas_w,
+        canvas_h,
+        codec,
+    )?;
+    budget.charge(clipped_pixels, codec)?;
+    let dest_x0 = op
+        .dest_x
+        .checked_sub(origin_x)
+        .ok_or_else(|| decode_error(codec, "destination x coordinate overflows"))?;
+    let dest_y0 = op
+        .dest_y
+        .checked_sub(origin_y)
+        .ok_or_else(|| decode_error(codec, "destination y coordinate overflows"))?;
+    let dest_w = i64::from(op.dest_w);
+    let dest_h = i64::from(op.dest_h);
+    let start_x = dest_x0.max(0);
+    let end_x = dest_x0
+        .saturating_add(dest_w)
+        .min(i64::from(canvas_w));
+    let start_y = dest_y0.max(0);
+    let end_y = dest_y0
+        .saturating_add(dest_h)
+        .min(i64::from(canvas_h));
+    if start_x >= end_x || start_y >= end_y {
+        return Ok(());
+    }
+    for cy in start_y..end_y {
+        let dy = (cy - dest_y0) as u64;
+        let src_off_y = (dy * u64::from(op.src_h) / u64::from(op.dest_h)) as u32;
+        let src_off_y = if op.mirror_y {
+            op.src_h - 1 - src_off_y
+        } else {
+            src_off_y
+        };
+        let src_y = op
+            .src_y
+            .checked_add(src_off_y)
+            .ok_or_else(|| decode_error(codec, "source y coordinate overflows"))?;
+        for cx in start_x..end_x {
+            let dx = (cx - dest_x0) as u64;
+            let src_off_x = (dx * u64::from(op.src_w) / u64::from(op.dest_w)) as u32;
+            let src_off_x = if op.mirror_x {
+                op.src_w - 1 - src_off_x
+            } else {
+                src_off_x
+            };
+            let src_x = op
+                .src_x
+                .checked_add(src_off_x)
+                .ok_or_else(|| decode_error(codec, "source x coordinate overflows"))?;
+            let _ = op.info.pixel(op.bits, src_x, src_y, codec)?;
+        }
+    }
+    Ok(())
 }
 
 /// Composite a DIB rectangle onto an opaque RGBA8 canvas, charging the
