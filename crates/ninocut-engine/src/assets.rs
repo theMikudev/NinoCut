@@ -2783,10 +2783,15 @@ mod tests {
         push_u32(&mut dfd, 0x0000_0303);
         push_u32(&mut dfd, 16);
         push_u32(&mut dfd, 0);
-        push_u32(&mut dfd, 127 << 16);
+        let (channel_byte, sample_lower, sample_upper) = match vk_format {
+            143 => (0x80u32, 0u32, 0x3F80_0000u32),
+            144 => (0xC0, 0xBF80_0000, 0x3F80_0000),
+            _ => (0, 0, u32::MAX),
+        };
+        push_u32(&mut dfd, (127 << 16) | (channel_byte << 24));
         push_u32(&mut dfd, 0);
-        push_u32(&mut dfd, 0);
-        push_u32(&mut dfd, u32::MAX);
+        push_u32(&mut dfd, sample_lower);
+        push_u32(&mut dfd, sample_upper);
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&IDENTIFIER);
         push_u32(&mut bytes, vk_format);

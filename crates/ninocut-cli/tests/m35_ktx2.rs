@@ -71,10 +71,18 @@ fn compressed_ktx2_dfd(vk_format: u32) -> Vec<u8> {
     push_u32(&mut dfd, u32::from(block_bytes));
     push_u32(&mut dfd, 0);
     for &(bit_offset, bit_length, channel) in samples {
-        let channel_byte = if channel == 15 && srgb {
-            channel | 0x10
-        } else {
-            channel
+        let (channel_byte, sample_lower, sample_upper) = match vk_format {
+            143 => (channel | 0x80, 0, 0x3F80_0000u32),
+            144 => (channel | 0xC0, 0xBF80_0000, 0x3F80_0000),
+            _ => (
+                if channel == 15 && srgb {
+                    channel | 0x10
+                } else {
+                    channel
+                },
+                0,
+                u32::MAX,
+            ),
         };
         push_u32(
             &mut dfd,
@@ -83,8 +91,8 @@ fn compressed_ktx2_dfd(vk_format: u32) -> Vec<u8> {
                 | (u32::from(channel_byte) << 24),
         );
         push_u32(&mut dfd, 0);
-        push_u32(&mut dfd, 0);
-        push_u32(&mut dfd, u32::MAX);
+        push_u32(&mut dfd, sample_lower);
+        push_u32(&mut dfd, sample_upper);
     }
     dfd
 }
