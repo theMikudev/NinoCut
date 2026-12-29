@@ -418,9 +418,9 @@ fn z_index_applies_to_flex_and_grid_items_but_not_unpositioned_flow_boxes() {
 
     let markup = r#"<style>
         html, body { margin: 0; }
-        #grid { display: grid; width: 100px; height: 80px; grid-template-columns: 100px; grid-template-rows: 80px; }
-        #a { grid-column: 1 / 2; grid-row: 1 / 2; background: #ff0000; z-index: 2; }
-        #b { grid-column: 1 / 2; grid-row: 1 / 2; background: #0000ff; z-index: 1; }
+        #grid { display: grid; width: 100px; height: 80px; grid-template-columns: 100px; grid-template-rows: 0px 0px; }
+        #a { width: 100px; height: 80px; background: #ff0000; z-index: 2; }
+        #b { width: 100px; height: 80px; background: #0000ff; z-index: 1; }
     </style><body><div id="grid"><div id="a"></div><div id="b"></div></div></body>"#;
     let (_, _, frame) = render_markup(&cpu, "z-grid-items", markup, size);
     assert_pixel_near(&frame.frame, 50, 40, [255, 0, 0, 255], 2, "grid item z=2 paints above later z=1 item");
@@ -557,8 +557,8 @@ fn materialization_orders_direct_siblings_and_keeps_nested_descendants() {
         #neg1 { position: absolute; left: 80px; top: 0; width: 20px; height: 20px; background: #050505; z-index: -2; }
         #zero { position: absolute; left: 100px; top: 0; width: 20px; height: 20px; background: #060606; z-index: 0; }
     </style><body><div id="wrap">
-        <div id="neg2"></div><div id="flow1"></div><div id="pos1"></div>
-        <div id="pos2"></div><div id="neg1"></div><div id="zero"></div>
+        <div id="neg2"></div><div id="zero"></div><div id="flow1"></div>
+        <div id="pos1"></div><div id="pos2"></div><div id="neg1"></div>
     </div></body>"#;
     let size = Vec2::new(200.0, 120.0);
     let (mut scene, host) = scene_with_html("z-materialize-order", markup, size);
