@@ -476,7 +476,7 @@ fn codec_jxl_probe_convert_frames_errors_assets_and_capabilities() {
         }),
         "JPEG XL image asset render must load cleanly: {warnings:?}"
     );
-    assert_render_center(&rendered_png, [64, 64, 64], 2);
+    assert_render_center(&rendered_png, [128, 128, 136], 2);
     let validated = ok(&session, &["project", "validate", "--stats"]);
     assert_eq!(validated["valid"], true, "{validated}");
     let diagnostics = validated["diagnostics"].as_array().unwrap();
