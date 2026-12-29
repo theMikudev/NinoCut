@@ -1548,7 +1548,7 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   `psd`/image_color_mode/image_compression, CLI convert/probe/frames/
   capabilities, `.psd` assets; PSB/layers/ZIP compression/bitmap/indexed/
   Lab/duotone/multichannel unsupported, bounds 256 MiB/16,384 side/64 Mi px),
-  JPEG XL (JXL), JPEG 2000 (JP2/J2K), AVIF/HEIF sequences and 10-bit/HDR
+  JPEG 2000 (JP2/J2K), AVIF/HEIF sequences and 10-bit/HDR
   variants, **DDS BC4 + KTX2 compressed BC1/BC3/BC4/BC5 decode implemented**
   (branch CI 51484550755; DDS legacy `ATI1`/`BC4U` + DX10 BC4_UNORM 8-byte
   blocks -> `[r,0,0,255]`, signed BC4S/BC4_SNORM/BC5_SNORM typed unsupported;
@@ -1578,8 +1578,8 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   validation; probe `video_pixel_format` + `image_compression: etc2|etc2a`,
   bits-per-pixel 4/8, CLI convert/frames; encoder stays uncompressed RGBA8;
   149/150 punchthrough, 153-156 EAC R/R11, ASTC/Basis/Zstd/ZLIB/cubemaps/
-  arrays/3D/premultiplied/other supercompression remain unsupported), remaining
-  DDS/KTX2 compressed formats (Basis/Zstd),
+  arrays/3D/premultiplied/other supercompression remain unsupported), - **JPEG XL decode-only v1 (implemented, branch CI 52613910045):** pure-Rust `jxl-oxide =0.12.6` (`default-features = false`, no rayon/threads/CMS/C/FFI; MIT OR Apache-2.0 notice bundled) decodes raw JPEG XL codestreams (`ff 0a`) and JXL box containers to straight-alpha RGBA8: frame 0/first displayed frame only (later frames/timing ignored; probe `frame_count` 1 for stills, none for animated, `has_video` true, `video_codec` `jxl`), color requested as sRGB with orientation applied, grayscale/RGB expanded opaque, first alpha extra channel kept straight (associated alpha un-premultiplied), extra channels after first alpha (including spot colors) ignored, CMYK/Black extra channel, CMS/ICC/unsupported colour encodings and allocation limits typed `unsupported`; malformed/truncated/bad-box/missing-frame input typed `decode`. Limits: side <=16,384 px, <=64 Mi pixels, I/O <=256 MiB, working allocations <=512 MiB (`AllocTracker`). CLI probe/convert/frames/capabilities, decode-only `.jxl` target rejection, `codec frames --audio` rejection, editor/engine `.jxl` assets (`image_jxl`), offline raw/box/grayscale/straight+associated-alpha fixtures, codec/CLI tests, docs/README/skills/third-party notice updated; Linux+Windows targeted CI green; `Cargo.lock` updated.
+  remaining DDS/KTX2 compressed formats (Basis/Zstd),
   newly identified missing classic raster codecs (codec search 2026-12-23):
   **PCX implemented** (branch CI 51456305261; pure-Rust no deps, header
   versions 0/2/3/4/5, encoding 0 raw/1 strict per-plane-row byte-run RLE,
