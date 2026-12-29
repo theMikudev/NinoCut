@@ -465,6 +465,17 @@ pub enum Overflow {
     Auto,
 }
 
+/// Text overflow behavior for single-line content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextOverflow {
+    /// Clip overflowing inline content at the content box edge.
+    #[default]
+    Clip,
+    /// Replace clipped trailing content with a U+2026 ellipsis.
+    Ellipsis,
+}
+
 /// Font style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1711,6 +1722,9 @@ pub struct ComputedStyle {
     pub opacity: f32,
     /// Overflow behavior.
     pub overflow: Overflow,
+    /// Text overflow behavior (not inherited; initial `clip`).
+    #[serde(default)]
+    pub text_overflow: TextOverflow,
     /// Transform list.
     pub transform: Vec<TransformOp>,
     /// Box shadows.
@@ -1831,6 +1845,7 @@ impl ComputedStyle {
             text_underline_offset: TextUnderlineOffset::Auto,
             opacity: 1.0,
             overflow: Overflow::Visible,
+            text_overflow: TextOverflow::Clip,
             transform: Vec::new(),
             box_shadows: Vec::new(),
             text_shadows: Vec::new(),

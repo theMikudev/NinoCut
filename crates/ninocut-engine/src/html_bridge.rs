@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use ninocut_core::{Color, NodeId, Rect, Vec2, Vec3};
-use ninocut_html::layout::{BoxId, BoxKind, LayoutBox, TextMeasurer, TextMetrics};
+use ninocut_html::layout::{
+    plan_text_overflow, BoxId, BoxKind, LayoutBox, TextLine, TextMeasurer, TextMetrics,
+    TextOverflowFragment, TEXT_OVERFLOW_ELLIPSIS,
+};
 use ninocut_scene::{
     CornerRadii, FontStyle as SceneFontStyle, Node, NodeKind, Scene,
     TextAlign as SceneTextAlign, TextStyle as SceneTextStyle, TextBoxSize,
@@ -14,7 +17,8 @@ use ninocut_html::style::{
     BackgroundPosition, BackgroundPositionComponent, BackgroundRepeat, BackgroundRepeatAxis,
     BackgroundSize, BorderStyle, ComputedStyle, Display, GradientStop as HtmlGradientStop,
     OutlineStyle, Overflow, RadialShape as HtmlRadialShape, TextAlign as HtmlTextAlign,
-    TextDecoration, TransformOp, TextStyle as HtmlTextStyle, VerticalAlign, Visibility,
+    TextDecoration, TextOverflow, TextStyle as HtmlTextStyle, TransformOp, VerticalAlign,
+    Visibility, WhiteSpace,
 };
 use ninocut_html::{Compilation, CompileOptions, ForcedStates};
 use ninocut_render::display::{
@@ -191,6 +195,283 @@ impl TextMeasurer for HtmlMeasurer<'_> {
     }
 }
 
+/// Ellipsis placement within one laid-out text line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TextOverflowEllipsisPlacement {
+    /// Ellipsis left edge in layout page coordinates.
+    pub x: f32,
+    /// Measured ellipsis advance width.
+    pub width: f32,
+}
+
+/// Single-line truncation state for one text box.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TextOverflowLinePlan {
+    /// Leading bytes kept from the line text.
+    pub kept_bytes: usize,
+    /// Measured advance width of the kept prefix.
+    pub kept_width: f32,
+    /// Ellipsis painted after the kept prefix, when one fits.
+    pub ellipsis: Option<TextOverflowEllipsisPlacement>,
+}
+
+/// Per-block single-line ellipsis plan keyed by text box.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BlockTextOverflowPlan {
+    lines: BTreeMap<BoxId, TextOverflowLinePlan>,
+    content: Option<Rect>,
+}
+
+impl BlockTextOverflowPlan {
+    /// Truncation entry for a text box inside this block's inline context.
+    #[must_use]
+    pub(crate) fn line(&self, box_id: BoxId) -> Option<&TextOverflowLinePlan> {
+        self.lines.get(&box_id)
+    }
+
+    /// Content box of the block container in layout page coordinates.
+    #[must_use]
+    pub(crate) fn content(&self) -> Option<Rect> {
+        self.content
+    }
+
+    /// Whether the plan has no text truncation entries.
+    #[must_use]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+}
+
+/// Whether single-line `text-overflow` v1 handling applies to a computed
+/// style: block boxes only, with `overflow: hidden` and non-wrapping
+/// `white-space: nowrap`/`pre`.
+#[must_use]
+pub(crate) fn overflow_block_applies(style: &ComputedStyle) -> bool {
+    style.display == Display::Block
+        && style.overflow == Overflow::Hidden
+        && matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre)
+}
+
+struct InlineTextFragment<'a> {
+    box_id: BoxId,
+    line: &'a TextLine,
+    style: &'a HtmlTextStyle,
+}
+
+fn collect_inline_text<'a>(
+    compilation: &'a Compilation,
+    box_id: BoxId,
+    out: &mut Vec<InlineTextFragment<'a>>,
+) -> bool {
+    let Some(layout_box) = compilation.layout.get(box_id) else {
+        return true;
+    };
+    for child_id in &layout_box.children {
+        let Some(child) = compilation.layout.get(*child_id) else {
+            continue;
+        };
+        if child.kind == BoxKind::Text {
+            let Some(run) = &child.text else {
+                continue;
+            };
+            if run.lines.len() > 1 {
+                // Multi-line ellipsis is outside v1.
+                return false;
+            }
+            let Some(line) = run.lines.first() else {
+                continue;
+            };
+            if line.text.trim().is_empty() {
+                continue;
+            }
+            if !line.rect.x.is_finite() {
+                return false;
+            }
+            out.push(InlineTextFragment {
+                box_id: *child_id,
+                line,
+                style: &run.style,
+            });
+            continue;
+        }
+        let Some(style) = compilation.style(child.dom) else {
+            continue;
+        };
+        if style.display == Display::None {
+            continue;
+        }
+        if style.position.is_out_of_flow() {
+            return false;
+        }
+        let is_break = compilation
+            .dom
+            .node(child.dom)
+            .and_then(|node| node.local_name())
+            .is_some_and(|name| name.eq_ignore_ascii_case("br"));
+        if is_break {
+            return false;
+        }
+        let is_replaced = compilation
+            .dom
+            .node(child.dom)
+            .and_then(|node| node.local_name())
+            .is_some_and(|name| {
+                matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "img"
+                        | "svg"
+                        | "canvas"
+                        | "video"
+                        | "audio"
+                        | "iframe"
+                        | "input"
+                        | "button"
+                        | "select"
+                        | "textarea"
+                        | "object"
+                        | "embed"
+                        | "picture"
+                )
+            });
+        if is_replaced {
+            return false;
+        }
+        match style.display {
+            Display::Inline => {
+                if !collect_inline_text(compilation, *child_id, out) {
+                    return false;
+                }
+            }
+            // Inline-block, nested blocks, flex/grid containers, and other
+            // formatting contexts/atomic inlines are outside v1.
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Build the single-line ellipsis plan for one block box using the shared
+/// engine text renderer. Returns an empty plan when v1 does not apply, for
+/// `text-overflow: clip`, for multi-line content, or when the block contains
+/// inline-block/out-of-flow/other formatting-context content.
+pub(crate) fn block_text_overflow_plan(
+    compilation: &Compilation,
+    block_id: BoxId,
+    text: &Mutex<TextRenderer>,
+) -> BlockTextOverflowPlan {
+    let empty = BlockTextOverflowPlan::default();
+    let Some(layout_box) = compilation.layout.get(block_id) else {
+        return empty;
+    };
+    if layout_box.kind != BoxKind::Element {
+        return empty;
+    }
+    let Some(style) = compilation.style(layout_box.dom) else {
+        return empty;
+    };
+    if !overflow_block_applies(style) || style.text_overflow != TextOverflow::Ellipsis {
+        return empty;
+    }
+    let mut collected = Vec::new();
+    if !collect_inline_text(compilation, block_id, &mut collected) || collected.is_empty() {
+        return empty;
+    }
+    collected.sort_by(|a, b| a.line.rect.x.total_cmp(&b.line.rect.x));
+    let fragments: Vec<TextOverflowFragment<'_>> = collected
+        .iter()
+        .map(|fragment| TextOverflowFragment {
+            text: &fragment.line.text,
+            x: fragment.line.rect.x,
+            style: fragment.style,
+        })
+        .collect();
+    let measurer = HtmlMeasurer { text };
+    let plan = plan_text_overflow(&fragments, layout_box.content, &measurer);
+    let mut lines = BTreeMap::new();
+    for (index, fragment) in collected.iter().enumerate() {
+        let kept_bytes = plan
+            .kept_bytes
+            .get(index)
+            .copied()
+            .unwrap_or(fragment.line.text.len())
+            .min(fragment.line.text.len());
+        let kept_width = if kept_bytes == 0 {
+            0.0
+        } else {
+            let width = measurer
+                .measure(&fragment.line.text[..kept_bytes], fragment.style)
+                .width;
+            if width.is_finite() {
+                width.max(0.0)
+            } else {
+                0.0
+            }
+        };
+        let ellipsis = plan
+            .ellipsis
+            .filter(|entry| entry.fragment_index == index)
+            .map(|entry| TextOverflowEllipsisPlacement {
+                x: entry.x,
+                width: entry.width,
+            });
+        lines.insert(
+            fragment.box_id,
+            TextOverflowLinePlan {
+                kept_bytes,
+                kept_width,
+                ellipsis,
+            },
+        );
+    }
+    BlockTextOverflowPlan {
+        lines,
+        content: Some(layout_box.content),
+    }
+}
+
+/// Single-line ellipsis plan owned by one block container when v1 applies.
+#[must_use]
+pub(crate) fn own_text_overflow_plan(
+    compilation: &Compilation,
+    block_id: BoxId,
+    layout_box: &LayoutBox,
+    style: Option<&ComputedStyle>,
+    text: &Mutex<TextRenderer>,
+) -> Option<BlockTextOverflowPlan> {
+    if layout_box.kind != BoxKind::Element {
+        return None;
+    }
+    let style = style?;
+    if !overflow_block_applies(style) || style.text_overflow != TextOverflow::Ellipsis {
+        return None;
+    }
+    let plan = block_text_overflow_plan(compilation, block_id, text);
+    (!plan.is_empty()).then_some(plan)
+}
+
+/// Whether a box inherits the enclosing block's ellipsis plan.
+#[must_use]
+pub(crate) fn inherits_text_overflow_plan(
+    layout_box: &LayoutBox,
+    style: Option<&ComputedStyle>,
+) -> bool {
+    layout_box.kind == BoxKind::Text
+        || (layout_box.kind == BoxKind::Element
+            && style.is_some_and(|style| {
+                style.display == Display::Inline && !style.position.is_out_of_flow()
+            }))
+}
+
+/// Longest valid UTF-8 prefix of text no longer than kept_bytes.
+#[must_use]
+pub(crate) fn text_overflow_kept_prefix(text: &str, kept_bytes: usize) -> &str {
+    let mut kept = kept_bytes.min(text.len());
+    while !text.is_char_boundary(kept) {
+        kept -= 1;
+    }
+    &text[..kept]
+}
+
 /// Materialize an HTML node into scene nodes and return render warnings for
 /// styling that the native scene graph cannot represent.
 ///
@@ -243,6 +524,7 @@ pub fn materialize_html_report(
         html_node,
         text,
         Vec2::ZERO,
+        None,
         &mut created,
         &mut warnings,
     )?;
@@ -328,6 +610,7 @@ fn materialize_box(
     parent: &NodeId,
     text: &Mutex<TextRenderer>,
     parent_origin: Vec2,
+    ellipsis: Option<&BlockTextOverflowPlan>,
     created: &mut Vec<NodeId>,
     warnings: &mut Vec<RenderWarning>,
 ) -> crate::EngineResult<()> {
@@ -352,6 +635,8 @@ fn materialize_box(
             let mut word_spacing_warned = false;
             let mut text_indent_warned = false;
             let mut justify_warned = false;
+            let mut overflow_warned = false;
+            let overflow_line = ellipsis.and_then(|plan| plan.line(box_id));
             let effective_text_indent = effective_block_text_indent(compilation, layout_box.dom);
             for (line_index, line) in run.lines.iter().enumerate() {
                 if line.text.trim().is_empty() {
@@ -384,15 +669,55 @@ fn materialize_box(
                     );
                     justify_warned = true;
                 }
+                let truncated = line_index == 0
+                    && overflow_line.is_some_and(|entry| entry.kept_bytes < line.text.len());
+                let mut content = line.text.clone();
+                let mut line_width = line.rect.width.max(1.0);
+                let mut decoration_line = line.clone();
+                if truncated {
+                    let entry = overflow_line.expect("truncation entry checked");
+                    let prefix = text_overflow_kept_prefix(&line.text, entry.kept_bytes);
+                    let mut truncated_text = String::from(prefix);
+                    if entry.ellipsis.is_some() {
+                        truncated_text.push_str(TEXT_OVERFLOW_ELLIPSIS);
+                    }
+                    if !overflow_warned {
+                        push_materialize_warning(
+                            warnings,
+                            "html_materialized_text_overflow_unsupported",
+                            "text-overflow: ellipsis",
+                        );
+                        overflow_warned = true;
+                    }
+                    if truncated_text.is_empty() {
+                        continue;
+                    }
+                    let measurer = HtmlMeasurer { text };
+                    let measured = measurer.measure(&truncated_text, &run.style).width;
+                    let fallback = entry.kept_width.max(0.0)
+                        + entry.ellipsis.map_or(0.0, |ellipsis| ellipsis.width.max(0.0));
+                    let width = if measured.is_finite() && measured > 0.0 {
+                        measured
+                    } else {
+                        fallback
+                    };
+                    line_width = if width.is_finite() && width > 0.0 {
+                        width
+                    } else {
+                        1.0
+                    };
+                    content = truncated_text;
+                    decoration_line.rect.width = line_width;
+                }
                 let base = format!("{}:text-{line_index}", parent.as_str());
                 let id = unique_id(scene, &base)?;
                 let mut node = Node::new(
                     id.clone(),
                     NodeKind::Text {
-                        content: line.text.clone(),
-                        style: scene_text_style(&run.style, line.rect.width.max(1.0)),
+                        content,
+                        style: scene_text_style(&run.style, line_width),
                         box_size: Some(TextBoxSize::Fixed(Vec2::new(
-                            line.rect.width.max(1.0),
+                            line_width,
                             line.rect.height.max(1.0),
                         ))),
                     },
@@ -407,7 +732,12 @@ fn materialize_box(
                 created.push(id);
                 if !run.decorations.is_empty() {
                     let ascent = layout_line_ascent(text, line, &run.style);
-                    let rects = text_decoration_rects(line, &run.style, &run.decorations, ascent);
+                    let rects = text_decoration_rects(
+                        &decoration_line,
+                        &run.style,
+                        &run.decorations,
+                        ascent,
+                    );
                     for (decoration_index, decoration) in rects.into_iter().enumerate() {
                         let decoration_id = unique_id(
                             scene,
@@ -437,6 +767,12 @@ fn materialize_box(
     }
 
     let style = compilation.style(layout_box.dom);
+    let own_plan = own_text_overflow_plan(compilation, box_id, layout_box, style, text);
+    let active_plan = own_plan.as_ref().or_else(|| {
+        inherits_text_overflow_plan(layout_box, style)
+            .then_some(ellipsis)
+            .flatten()
+    });
     let paints_own = style.map_or(true, |style| matches!(style.visibility, Visibility::Visible));
     if style.is_some_and(|style| !matches!(style.vertical_align, VerticalAlign::Baseline))
         && !warnings
@@ -537,6 +873,7 @@ fn materialize_box(
             &group_id,
             text,
             Vec2::new(border.x, border.y),
+            active_plan,
             created,
             warnings,
         )?;
@@ -960,7 +1297,9 @@ fn paint_box_background(
 #[allow(clippy::too_many_arguments)]
 fn paint_box_text(
     compilation: &Compilation,
+    box_id: BoxId,
     layout_box: &LayoutBox,
+    ellipsis_plan: Option<&BlockTextOverflowPlan>,
     origin: Vec2,
     world: Affine,
     clip: Rect,
@@ -971,8 +1310,32 @@ fn paint_box_text(
 ) {
     if let Some(text) = &layout_box.text {
             let word_spacing = finite_or_zero(text.style.word_spacing);
+            let overflow_line = ellipsis_plan.and_then(|plan| plan.line(box_id));
             for (line_index, line) in text.lines.iter().enumerate() {
                 if line.text.trim().is_empty() {
+                    continue;
+                }
+                if line_index == 0
+                    && overflow_line.is_some_and(|entry| entry.kept_bytes < line.text.len())
+                {
+                    if let Some(entry) = overflow_line {
+                        paint_truncated_text_line(
+                            compilation,
+                            layout_box,
+                            text,
+                            line,
+                            line_index,
+                            entry,
+                            ellipsis_plan.and_then(|plan| plan.content()),
+                            origin,
+                            world,
+                            clip,
+                            html_node,
+                            text_renderer,
+                            display,
+                            warnings,
+                        );
+                    }
                     continue;
                 }
                 let justify_extra = finite_or_zero(line.justify_extra_space);
@@ -1153,6 +1516,301 @@ fn paint_box_text(
     }
 }
 
+struct TruncatedTextPiece<'a> {
+    text: &'a str,
+    x: f32,
+    width: f32,
+    tab_offsets: Vec<usize>,
+    suffix: &'static str,
+}
+
+/// Paint the kept prefix and U+2026 ellipsis of one truncated single-line
+/// text fragment with the fragment's style, shadows, and decorations clipped
+/// at the block content box right edge.
+#[allow(clippy::too_many_arguments)]
+fn paint_truncated_text_line(
+    compilation: &Compilation,
+    layout_box: &LayoutBox,
+    text: &ninocut_html::layout::TextRun,
+    line: &TextLine,
+    line_index: usize,
+    entry: &TextOverflowLinePlan,
+    block_content: Option<Rect>,
+    origin: Vec2,
+    world: Affine,
+    clip: Rect,
+    html_node: &NodeId,
+    text_renderer: &Mutex<TextRenderer>,
+    display: &mut Vec<Layer>,
+    warnings: &mut Vec<RenderWarning>,
+) {
+    let prefix = text_overflow_kept_prefix(&line.text, entry.kept_bytes);
+    let mut pieces: Vec<TruncatedTextPiece<'_>> = Vec::new();
+    if !prefix.is_empty() {
+        let width = if entry.kept_width.is_finite() {
+            entry.kept_width.max(0.0)
+        } else {
+            0.0
+        };
+        let tab_offsets = line
+            .tab_generated_space_offsets
+            .iter()
+            .copied()
+            .filter(|offset| *offset < prefix.len())
+            .collect();
+        pieces.push(TruncatedTextPiece {
+            text: prefix,
+            x: line.rect.x,
+            width,
+            tab_offsets,
+            suffix: "prefix",
+        });
+    }
+    if let Some(ellipsis) = entry.ellipsis {
+        let width = if ellipsis.width.is_finite() {
+            ellipsis.width.max(0.0)
+        } else {
+            0.0
+        };
+        let x = if ellipsis.x.is_finite() {
+            ellipsis.x
+        } else {
+            line.rect.x
+        };
+        pieces.push(TruncatedTextPiece {
+            text: TEXT_OVERFLOW_ELLIPSIS,
+            x,
+            width,
+            tab_offsets: Vec::new(),
+            suffix: "ellipsis",
+        });
+    }
+    if pieces.is_empty() {
+        return;
+    }
+
+    let mut line_clip = clip;
+    if let Some(content) = block_content {
+        let block_rect = Rect::new(
+            origin.x + content.x,
+            origin.y + content.y,
+            content.width.max(0.0),
+            content.height.max(0.0),
+        );
+        let screen = world.transform_rect(block_rect);
+        let content_right = screen.x + screen.width;
+        let clip_right = line_clip.x + line_clip.width;
+        if content_right.is_finite() && clip_right.is_finite() && content_right < clip_right {
+            line_clip.width = (content_right - line_clip.x).max(0.0);
+        }
+        if !(line_clip.width.is_finite() && line_clip.width > 0.0) {
+            return;
+        }
+    }
+
+    let word_spacing = finite_or_zero(text.style.word_spacing);
+    let justify_extra = finite_or_zero(line.justify_extra_space);
+    let justify_extra = if justify_extra > 0.0 {
+        justify_extra
+    } else {
+        0.0
+    };
+    let has_line_spacing = word_spacing != 0.0 || justify_extra > 0.0;
+    let mut base_native = native_style(&text.style, None);
+    if has_line_spacing {
+        base_native.align = TextAlign::Left;
+    }
+    let effective_word_spacing = if has_line_spacing {
+        let mut renderer = lock_text(text_renderer);
+        let style_spacing = if word_spacing == 0.0 {
+            0.0
+        } else {
+            effective_word_spacing(&mut renderer, &base_native, word_spacing)
+        };
+        let combined = style_spacing + justify_extra;
+        if combined.is_finite() {
+            combined
+        } else {
+            style_spacing
+        }
+    } else {
+        0.0
+    };
+    let height = line.rect.height.ceil().max(1.0) as u32;
+    let resolve_native = |piece: &TruncatedTextPiece<'_>, color: Option<Color>| {
+        let mut native = native_style(
+            &text.style,
+            if has_line_spacing {
+                None
+            } else {
+                Some(piece.width.max(1.0))
+            },
+        );
+        native.align = TextAlign::Left;
+        if let Some(color) = color {
+            native.color = color;
+        }
+        (native, piece.width.ceil().max(1.0) as u32)
+    };
+
+    if let Some(computed) = text_parent_style(compilation, layout_box) {
+        for (shadow_index, shadow) in computed.text_shadows.iter().enumerate().rev() {
+            if shadow.color.a <= 0.0
+                || !shadow.offset_x.is_finite()
+                || !shadow.offset_y.is_finite()
+                || !shadow.blur.is_finite()
+            {
+                continue;
+            }
+            for piece in &pieces {
+                let (shadow_style, width) = resolve_native(piece, Some(shadow.color));
+                let mut renderer = lock_text(text_renderer);
+                let shadow_rendered = if has_line_spacing {
+                    renderer.render_with_word_spacing(
+                        piece.text,
+                        &shadow_style,
+                        effective_word_spacing,
+                        &piece.tab_offsets,
+                        width,
+                        height,
+                    )
+                } else {
+                    renderer.render(piece.text, &shadow_style, width, height)
+                };
+                match shadow_rendered {
+                    Ok(rendered) => {
+                        let frame = Arc::new(rendered.frame);
+                        let suffix = format!(
+                            "text-{line_index}-shadow-{shadow_index}-{}",
+                            piece.suffix
+                        );
+                        let mut layer = Layer::image(
+                            layer_id(layout_box, html_node, &suffix),
+                            Rect::new(
+                                origin.x + piece.x + shadow.offset_x,
+                                origin.y + line.rect.y + shadow.offset_y,
+                                frame.width() as f32,
+                                frame.height() as f32,
+                            ),
+                            frame,
+                        )
+                        .with_affine(world)
+                        .with_clip(line_clip);
+                        if shadow.blur > 0.0 {
+                            if shadow.blur > ninocut_render::MAX_BLUR_RADIUS {
+                                push_warning(
+                                    warnings,
+                                    html_node,
+                                    "html_blur_clamped",
+                                    "text-shadow blur exceeds the supported maximum and is clamped",
+                                );
+                            }
+                            layer = layer.with_effect(LayerEffect::Blur {
+                                radius: shadow.blur,
+                            });
+                        }
+                        display.push(layer);
+                    }
+                    Err(error) => push_warning(
+                        warnings,
+                        html_node,
+                        "html_text_shadow_error",
+                        &format!("HTML text shadow rasterization failed: {error}"),
+                    ),
+                }
+            }
+        }
+    }
+
+    let mut ascent: Option<f32> = None;
+    for piece in &pieces {
+        let (native, width) = resolve_native(piece, None);
+        let mut renderer = lock_text(text_renderer);
+        let rendered = if has_line_spacing {
+            renderer.render_with_word_spacing(
+                piece.text,
+                &native,
+                effective_word_spacing,
+                &piece.tab_offsets,
+                width,
+                height,
+            )
+        } else {
+            renderer.render(piece.text, &native, width, height)
+        };
+        match rendered {
+            Ok(rendered) => {
+                push_text_warnings(warnings, html_node, rendered.warnings());
+                if ascent.is_none() {
+                    ascent = rendered
+                        .layout
+                        .lines
+                        .first()
+                        .map(|laid_out| laid_out.baseline);
+                }
+                let frame = Arc::new(rendered.frame);
+                let suffix = format!("text-{line_index}-{}", piece.suffix);
+                let layer = Layer::image(
+                    layer_id(layout_box, html_node, &suffix),
+                    Rect::new(
+                        origin.x + piece.x,
+                        origin.y + line.rect.y,
+                        frame.width() as f32,
+                        frame.height() as f32,
+                    ),
+                    frame,
+                )
+                .with_affine(world)
+                .with_clip(line_clip);
+                display.push(layer);
+            }
+            Err(error) => push_warning(
+                warnings,
+                html_node,
+                "html_text_error",
+                &format!("HTML text rasterization failed: {error}"),
+            ),
+        }
+    }
+
+    if !text.decorations.is_empty() {
+        let deco_end = pieces
+            .iter()
+            .map(|piece| piece.x + piece.width)
+            .fold(line.rect.x, f32::max);
+        let deco_width = (deco_end - line.rect.x).max(0.0);
+        let deco_line = TextLine {
+            text: String::new(),
+            rect: Rect::new(line.rect.x, line.rect.y, deco_width, line.rect.height),
+            tab_generated_space_offsets: Vec::new(),
+            justify_extra_space: 0.0,
+        };
+        let ascent =
+            ascent.unwrap_or_else(|| layout_line_ascent(text_renderer, line, &text.style));
+        let rects = text_decoration_rects(&deco_line, &text.style, &text.decorations, ascent);
+        for (decoration_index, decoration) in rects.into_iter().enumerate() {
+            let layer = Layer::rounded(
+                layer_id(
+                    layout_box,
+                    html_node,
+                    &format!("text-{line_index}-deco-{decoration_index}"),
+                ),
+                Rect::new(
+                    origin.x + decoration.x,
+                    origin.y + decoration.y,
+                    decoration.width,
+                    decoration.height,
+                ),
+                decoration.color,
+                0.0,
+            )
+            .with_affine(world)
+            .with_clip(line_clip);
+            display.push(layer);
+        }
+    }
+}
+
 #[derive(Default)]
 struct ZBucket {
     negative: Vec<ZEntry>,
@@ -1233,7 +1891,9 @@ fn paint_box(
     };
     let painted = paint_context_box(
         compilation,
+        box_id,
         layout_box,
+        None,
         origin,
         world,
         clip,
@@ -1249,7 +1909,9 @@ fn paint_box(
 #[allow(clippy::too_many_arguments)]
 fn paint_context_box(
     compilation: &Compilation,
+    box_id: BoxId,
     layout_box: &LayoutBox,
+    ellipsis: Option<&BlockTextOverflowPlan>,
     origin: Vec2,
     world: Affine,
     clip: Rect,
@@ -1258,6 +1920,12 @@ fn paint_context_box(
     warnings: &mut Vec<RenderWarning>,
 ) -> Vec<Layer> {
     let style = compilation.style(layout_box.dom);
+    let own_plan = own_text_overflow_plan(compilation, box_id, layout_box, style, text_renderer);
+    let active_plan = own_plan.as_ref().or_else(|| {
+        inherits_text_overflow_plan(layout_box, style)
+            .then_some(ellipsis)
+            .flatten()
+    });
     let visibility = text_parent_style(compilation, layout_box)
         .map_or(Visibility::Visible, |style| style.visibility);
     let paints_own = matches!(visibility, Visibility::Visible);
@@ -1301,7 +1969,9 @@ fn paint_context_box(
     if paints_own {
         paint_box_text(
             compilation,
+            box_id,
             layout_box,
+            active_plan,
             origin,
             world,
             clip,
@@ -1316,6 +1986,7 @@ fn paint_context_box(
         paint_box_member(
             compilation,
             *child,
+            active_plan,
             origin,
             world,
             clip,
@@ -1366,6 +2037,7 @@ fn paint_context_box(
 fn paint_box_member(
     compilation: &Compilation,
     box_id: BoxId,
+    ellipsis: Option<&BlockTextOverflowPlan>,
     origin: Vec2,
     world: Affine,
     clip: Rect,
@@ -1378,11 +2050,20 @@ fn paint_box_member(
     let Some(layout_box) = compilation.layout.get(box_id) else {
         return;
     };
+    let style = compilation.style(layout_box.dom);
+    let own_plan = own_text_overflow_plan(compilation, box_id, layout_box, style, text_renderer);
+    let active_plan = own_plan.as_ref().or_else(|| {
+        inherits_text_overflow_plan(layout_box, style)
+            .then_some(ellipsis)
+            .flatten()
+    });
     if layout_box.kind == BoxKind::Element {
         if let Some(z) = effective_z_index(compilation, layout_box) {
             let layers = paint_context_box(
                 compilation,
+                box_id,
                 layout_box,
+                active_plan,
                 origin,
                 world,
                 clip,
@@ -1396,7 +2077,6 @@ fn paint_box_member(
             return;
         }
     }
-    let style = compilation.style(layout_box.dom);
     let visibility = text_parent_style(compilation, layout_box)
         .map_or(Visibility::Visible, |style| style.visibility);
     let paints_own = matches!(visibility, Visibility::Visible);
@@ -1415,7 +2095,9 @@ fn paint_box_member(
     if box_opacity < 1.0 {
         let local = paint_context_box(
             compilation,
+            box_id,
             layout_box,
+            active_plan,
             origin,
             world,
             clip,
@@ -1452,7 +2134,9 @@ fn paint_box_member(
     if paints_own {
         paint_box_text(
             compilation,
+            box_id,
             layout_box,
+            active_plan,
             origin,
             world,
             clip,
@@ -1466,6 +2150,7 @@ fn paint_box_member(
         paint_box_member(
             compilation,
             *child,
+            active_plan,
             origin,
             world,
             clip,

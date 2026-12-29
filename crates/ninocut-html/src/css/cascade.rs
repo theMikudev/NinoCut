@@ -316,6 +316,9 @@ fn apply_value(
         (PropertyId::WordBreak, PropertyValue::WordBreak(value)) => style.word_break = value,
         (PropertyId::Opacity, PropertyValue::Opacity(value)) => style.opacity = value,
         (PropertyId::Overflow, PropertyValue::Overflow(value)) => style.overflow = value,
+        (PropertyId::TextOverflow, PropertyValue::TextOverflow(value)) => {
+            style.text_overflow = value
+        }
         (PropertyId::Transform, PropertyValue::Transform(value)) => style.transform = value,
         (PropertyId::BoxShadow, PropertyValue::BoxShadow(value)) => style.box_shadows = value,
         (PropertyId::TextShadow, PropertyValue::TextShadow(value)) => style.text_shadows = value,

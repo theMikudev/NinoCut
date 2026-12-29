@@ -6,6 +6,7 @@
 //! attributes, event handlers, scripts, and URLs are never copied.
 
 use std::fmt::Write as _;
+use std::sync::Mutex;
 
 use ninocut_core::{Rect, Vec2};
 use ninocut_html::layout::{BoxId, BoxKind};
@@ -15,11 +16,13 @@ use ninocut_html::style::{
     FontStyle as HtmlFontStyle,
     GradientStop as HtmlGradientStop, LinearGradient, OutlineStyle, OverflowWrap, RadialGradient,
     RadialShape as HtmlRadialShape, TextAlign as HtmlTextAlign, TextDecoration,
-    TextDecorationLine, TextStyle as HtmlTextStyle, VerticalAlign, Visibility, WordBreak, ZIndex,
+    TextDecorationLine, TextOverflow, TextStyle as HtmlTextStyle, VerticalAlign, Visibility,
+    WordBreak, ZIndex,
 };
 use ninocut_html::Compilation;
 use ninocut_render::display::Affine;
 use ninocut_render::{resolve_gradient_stops, GradientStop as RenderGradientStop};
+use ninocut_text::TextRenderer;
 
 use crate::html_bridge;
 use crate::html_export::{css_color, css_string, escape_html, number, px};
@@ -37,6 +40,7 @@ pub(crate) fn render_semantic_html(
     compilation: &Compilation,
     _local_bounds: Rect,
     node_opacity: f32,
+    text_renderer: &Mutex<TextRenderer>,
 ) -> EngineResult<HtmlSemanticResult> {
     let Some(root) = compilation.layout.root else {
         return Ok(HtmlSemanticResult {
@@ -49,6 +53,8 @@ pub(crate) fn render_semantic_html(
     walk_boxes(
         compilation,
         root,
+        text_renderer,
+        None,
         Affine::IDENTITY,
         node_opacity,
         None,
@@ -65,6 +71,8 @@ pub(crate) fn render_semantic_html(
 fn walk_boxes(
     compilation: &Compilation,
     box_id: BoxId,
+    text_renderer: &Mutex<TextRenderer>,
+    ellipsis: Option<&html_bridge::BlockTextOverflowPlan>,
     parent_world: Affine,
     parent_opacity: f32,
     parent_html_id: Option<&str>,
@@ -75,6 +83,18 @@ fn walk_boxes(
         return Ok(());
     };
     let style = compilation.style(layout_box.dom);
+    let own_plan = html_bridge::own_text_overflow_plan(
+        compilation,
+        box_id,
+        layout_box,
+        style,
+        text_renderer,
+    );
+    let active_plan = own_plan.as_ref().or_else(|| {
+        html_bridge::inherits_text_overflow_plan(layout_box, style)
+            .then_some(ellipsis)
+            .flatten()
+    });
     if style.is_some_and(|style| !matches!(style.vertical_align, VerticalAlign::Baseline)) {
         add_feature(
             features,
@@ -105,10 +125,17 @@ fn walk_boxes(
         });
         let shadows = parent_style.map(|style| style.text_shadows.as_slice()).unwrap_or(&[]);
         let visibility = parent_style.map_or(Visibility::Visible, |style| style.visibility);
-        for line in &text.lines {
+        for (line_index, line) in text.lines.iter().enumerate() {
             if line.text.trim().is_empty() {
                 continue;
             }
+            let overflow_line = if line_index == 0 {
+                active_plan
+                    .and_then(|plan| plan.line(box_id))
+                    .filter(|entry| entry.kept_bytes < line.text.len())
+            } else {
+                None
+            };
             emit_text_line(
                 compilation,
                 layout_box,
@@ -116,6 +143,7 @@ fn walk_boxes(
                 &text.style,
                 &text.decorations,
                 shadows,
+                overflow_line,
                 visibility,
                 world,
                 box_opacity,
@@ -152,6 +180,8 @@ fn walk_boxes(
         walk_boxes(
             compilation,
             *child,
+            text_renderer,
+            active_plan,
             world,
             box_opacity,
             child_parent_id.as_deref(),
@@ -203,6 +233,21 @@ fn emit_element(
         css.push("z-index", &value.to_string());
     }
     css.push("white-space", style.white_space.as_str());
+    if style.text_overflow != TextOverflow::Clip {
+        css.push(
+            "text-overflow",
+            match style.text_overflow {
+                TextOverflow::Clip => "clip",
+                TextOverflow::Ellipsis => "ellipsis",
+            },
+        );
+        add_feature(
+            features,
+            "html.text_overflow",
+            HtmlParity::Approximate,
+            "text-overflow is emitted from computed CSS on flattened elements; NinoCut single-line v1 truncation applies only to block containers with overflow: hidden, white-space: nowrap/pre, and single-line inline text (kept prefix plus U+2026 is baked into flattened text-line elements), while browser font metrics, shaping/kerning, clipping, and multi-value text-overflow may differ; blocks where v1 does not apply keep their full text",
+        );
+    }
     if style.overflow_wrap != OverflowWrap::Normal {
         css.push("overflow-wrap", style.overflow_wrap.as_str());
     }
@@ -495,6 +540,7 @@ fn emit_text_line(
     style: &HtmlTextStyle,
     decorations: &[TextDecoration],
     shadows: &[ninocut_html::style::TextShadow],
+    overflow: Option<&html_bridge::TextOverflowLinePlan>,
     visibility: Visibility,
     world: Affine,
     opacity: f32,
@@ -502,11 +548,33 @@ fn emit_text_line(
     out: &mut String,
     features: &mut Vec<HtmlFeatureParity>,
 ) -> EngineResult<()> {
+    let (display_text, line_width) = if let Some(entry) = overflow {
+        let prefix = html_bridge::text_overflow_kept_prefix(&line.text, entry.kept_bytes);
+        let mut text = prefix.to_owned();
+        if entry.ellipsis.is_some() {
+            text.push_str(ninocut_html::layout::TEXT_OVERFLOW_ELLIPSIS);
+        }
+        if text.is_empty() {
+            return Ok(());
+        }
+        let width = entry.kept_width.max(0.0)
+            + entry
+                .ellipsis
+                .map_or(0.0, |ellipsis| ellipsis.width.max(0.0));
+        let width = if width.is_finite() && width > 0.0 {
+            width
+        } else {
+            1.0
+        };
+        (text, width)
+    } else {
+        (line.text.clone(), line.rect.width.max(1.0))
+    };
     let mut css = Css::new();
     css.push("position", "absolute");
     css.push("left", "0");
     css.push("top", "0");
-    css.push("width", &px(line.rect.width.max(1.0)));
+    css.push("width", &px(line_width));
     css.push("height", &px(line.rect.height.max(1.0)));
     css.push("margin", "0");
     css.push("padding", "0");
@@ -676,7 +744,7 @@ fn emit_text_line(
         out,
         " style=\"{}\">{}</div>",
         escape_html(&css.finish()),
-        escape_html(&line.text)
+        escape_html(&display_text)
     );
     Ok(())
 }

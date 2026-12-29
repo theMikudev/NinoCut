@@ -140,6 +140,29 @@
 //!   `html_materialized_vertical_align_unsupported`, and add approximate
 //!   `html.vertical_align` HTML frame semantic parity. Table-cell alignment,
 //!   writing modes, and RTL alignment are outside v1.
+//! * CSS `text-overflow` v1: non-inherited `text-overflow` (initial `clip`)
+//!   accepts case-insensitive single keyword `clip` or `ellipsis`; malformed
+//!   and multiple-token non-keyword values report `invalid_value`, while
+//!   two-keyword values, CSS-wide keywords, functions, and unknown keywords
+//!   report `unsupported_value`, both falling back to the previous declaration
+//!   or initial `clip`, and supported values never report
+//!   `unsupported_property`. Layout geometry and intrinsics are unchanged and
+//!   default/`clip` output stays pixel-identical. Single-line ellipsis applies
+//!   to block containers with `overflow: hidden` and `white-space: nowrap`/
+//!   `pre` whose inline content is single-line LTR text/inline runs; blocks
+//!   with `<br>`, multi-line text, nested blocks, inline-block/flex/grid or
+//!   replaced children, or out-of-flow descendants are skipped (clip-like).
+//!   `plan_text_overflow` deterministically fits laid-out fragments with the
+//!   0.01px layout tolerance, keeps the longest UTF-8 scalar-boundary prefix
+//!   plus a U+2026 ellipsis at the first overflowing fragment, drops later
+//!   fragments, and falls back to a clip-like prefix when the ellipsis does not
+//!   fit; non-finite positions/content edges leave fragments unchanged.
+//!   Materialized HTML text nodes bake the truncated text and emit
+//!   `html_materialized_text_overflow_unsupported` once per truncated run;
+//!   HTML frame semantic export emits computed non-default `text-overflow`
+//!   CSS, trims line text/width to baked truncation, keeps full text where v1
+//!   does not apply, and adds approximate `html.text_overflow` parity.
+//!   Multi-line, RTL/bidi, two-value, and `fade` are outside v1.
 //! * CSS `calc()` v1 and math functions: case-insensitive `calc()`, `min()`,
 //!   `max()`, and `clamp()` with nested parentheses and nested
 //!   `calc()`/math functions, unary `+`/`-`, binary `+`, `-`, `*`, `/`
@@ -573,7 +596,7 @@ pub use style::{
     Easing, Edges, FlexDirection, FlexWrap, FontStyle, GradientStop, GridAutoFlow, GridLine,
     GridPlacement, IterationCount, JustifyContent, LineHeight, LinearGradient, OutlineStyle,
     Overflow, OverflowWrap, Position, RadialGradient, RadialShape, Radius, Size, TextAlign,
-    TextDecoration, TextDecorationLine, TextDecorationStyle, TextDecorationThickness, TextShadow,
-    TextTransform, TextStyle, TextUnderlineOffset, TrackSize, TransformOp, TransitionSpec,
+    TextDecoration, TextDecorationLine, TextDecorationStyle, TextDecorationThickness, TextOverflow,
+    TextShadow, TextTransform, TextStyle, TextUnderlineOffset, TrackSize, TransformOp, TransitionSpec,
     VerticalAlign, Visibility, WhiteSpace, WordBreak, ZIndex,
 };
