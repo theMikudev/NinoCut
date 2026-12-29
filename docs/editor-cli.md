@@ -768,6 +768,10 @@ pivot:
   applies only to block containers with `overflow: hidden` and
   `white-space: nowrap`/`pre`; see the CSS text-overflow v1 note below. See the
   `html-scenes` skill.
+  Non-inherited `float` v1 (initial `none`) accepts case-insensitive
+  `none`/`left`/`right`; non-inherited `clear` v1 (initial `none`) accepts
+  `none`/`left`/`right`/`both`; see the CSS float and clear v1 note below. See
+  the `html-scenes` skill.
   CSS letter-spacing v1 supports the inherited `letter-spacing` property:
   initial `normal` and explicit `normal` compute to `0px`; author values
   are signed `px`/`em`/`rem` lengths or `calc()` (`em`/`rem` resolve
@@ -974,6 +978,61 @@ pivot:
   text/width to match baked truncation, keeps full text where v1 does not
   apply, and adds approximate `html.text_overflow` parity when computed
   `text-overflow` is `ellipsis`. See the `html-scenes` skill.
+  CSS float and clear v1 supports the non-inherited `float` property (initial
+  `none`, values `none`/`left`/`right`) and the non-inherited `clear`
+  property (initial `none`, values `none`/`left`/`right`/`both`), matched
+  case-insensitively. Empty, malformed, and multiple-token non-keyword values
+  report `html_invalid_value`; two-keyword values, CSS-wide keywords
+  (`inherit`/`initial`/`unset`/`revert`/`revert-layer`), functions, and
+  unknown keywords (including `inline-start`/`inline-end`) report
+  `html_unsupported_value`; both fall back to the previous declaration or
+  initial value, and supported values never emit
+  `html_unsupported_property`. Duplicate declarations, `!important`,
+  specificity, `var()`, and forced states use the existing cascade. Layout v1
+  applies floats only to block-level, non-table, non-replaced boxes with
+  computed `display: block` inside normal block formatting contexts of
+  `display: block` containers: floats are taken out of flow; auto width uses
+  deterministic shrink-to-fit `min(max-content, available width)` bounded
+  below by min-content and clamped by min/max width (definite widths, margins,
+  borders, and padding use normal box sizing); the margin box is positioned
+  inside the containing block content box against the left or right content
+  edge at the current block position; same-side floats stack side by side
+  after active same-side floats while they fit, otherwise drop below the
+  bottom edge of the tallest overlapping previous float; left and right floats
+  may coexist without overlap when they fit. Floats do not expand the
+  containing block's auto height. Floats declared in a nested block are
+  scoped to that block's layout flow (they affect lines and clear within it,
+  not following siblings outside it), while ancestor floats remain active for
+  descendant block flows; floats inside a floated box are laid out in an
+  isolated float context. Following in-flow inline line boxes in the same
+  container are narrowed and shifted to avoid active floats overlapping their
+  vertical band, advancing below the float when no horizontal space remains;
+  `<br>` starts another float-avoiding line. `clear: left`/`right`/`both`
+  moves in-flow block-level boxes (and floats with `clear`) below the bottom
+  edge of matching active preceding floats in the same context; `clear` only
+  affects supported block-level boxes in the same block formatting context.
+  `float`/`clear` in flex/grid items or containers, inline formatting
+  contexts, out-of-flow (`position: absolute`/`fixed`) boxes, and
+  table/replaced elements (`table`/`thead`/`tbody`/`tfoot`/`tr`/`td`/`th`/
+  `caption`/`colgroup`/`col`, `img`, `input`, `button`, `select`, `textarea`,
+  `canvas`, `video`, `audio`, `iframe`, `svg`, `embed`, `object`, `picture`)
+  are ignored, keep normal flow (block-level `clear` is ignored), and emit
+  `html_layout_fallback` diagnostics (surfacing as `html_layout_fallback`
+  render/export warnings) naming the property and reason. Deterministic
+  limits: 64 floats per layout flow, 256 active floats across nested flows,
+  1,000,000 px maximum outer width or height, 128 placement attempts per
+  float; over-limit or non-finite floats emit `html_layout_fallback` and are
+  laid out in normal flow. Default `none` rendering stays pixel-identical.
+  Appended and forced-state rendering paint floated boxes at their laid-out
+  positions and float-avoiding lines in their narrowed boxes; materialized HTML
+  nodes use the computed layout boxes for element groups, backgrounds,
+  borders, and text lines (no float/clear materialization warning). HTML frame
+  semantic export emits computed non-default `float`/`clear` CSS on flattened
+  elements and adds approximate `html.float`/`html.clear` parity. Limits:
+  browser float/clear interactions beyond this subset (inline formatting
+  contexts, flex/grid, nested formatting contexts, BFC height expansion,
+  margin collapsing, `inline-start`/`inline-end`, two-keyword values) are not
+  modeled. See the `html-scenes` skill.
   CSS visibility v1 supports the inherited `visibility` property (initial
   `visible`) with `visible` and `hidden` accepted case-insensitively;
   `collapse` and CSS-wide keywords (`inherit`/`initial`/`unset`) report

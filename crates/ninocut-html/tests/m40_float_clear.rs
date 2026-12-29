@@ -100,6 +100,18 @@ fn diagnostic_for<'a>(compilation: &'a Compilation, selector: &str) -> &'a Diagn
     matching[0]
 }
 
+fn layout_diagnostics_for<'a>(compilation: &'a Compilation, selector: &str) -> Vec<&'a Diagnostic> {
+    let id = selector.strip_prefix('#').unwrap_or(selector);
+    let Some(path) = compilation.dom.path(element(compilation, id)) else {
+        return Vec::new();
+    };
+    compilation
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.element.as_deref() == Some(path.as_str()))
+        .collect()
+}
+
 fn approx(actual: f32, expected: f32) {
     assert!(
         (actual - expected).abs() <= 0.05,
@@ -383,12 +395,6 @@ fn float_and_clear_diagnostics_are_typed_and_fall_back_to_prior_values() {
             "() is outside the supported subset",
         ),
         (
-            "float-unsupported-var",
-            "float",
-            "var(--side)",
-            "() is outside the supported subset",
-        ),
-        (
             "clear-unsupported-two",
             "clear",
             "left right",
@@ -435,6 +441,8 @@ fn float_and_clear_diagnostics_are_typed_and_fall_back_to_prior_values() {
             ));
         }
     }
+    css.push_str("#float-unsupported-var { float: left; float: var(--side); clear: both; }\n");
+    markup.push_str("<div id=\"float-unsupported-var\"></div>\n");
     css.push_str("#fallthrough { float: right; float: inherit; float: none; }\n");
     css.push_str("#clear-fallthrough { clear: both; clear: revert; clear: left; }\n");
     markup.push_str("<div id=\"fallthrough\"></div>\n");
@@ -494,6 +502,25 @@ fn float_and_clear_diagnostics_are_typed_and_fall_back_to_prior_values() {
             assert_clear(&compilation, id, Clear::Both);
         }
     }
+
+    let var_diagnostics = diagnostics_for(&compilation, "#float-unsupported-var");
+    assert_eq!(var_diagnostics.len(), 2, "{var_diagnostics:?}");
+    assert!(
+        var_diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::UndefinedCustomProperty
+                && diagnostic.message.contains("--side")
+        }),
+        "{var_diagnostics:?}"
+    );
+    assert!(
+        var_diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::InvalidValue
+                && diagnostic.message.contains("keyword")
+        }),
+        "{var_diagnostics:?}"
+    );
+    assert_float(&compilation, "float-unsupported-var", Float::Left);
+    assert_clear(&compilation, "float-unsupported-var", Clear::Both);
 
     let inline = diagnostics_for(&compilation, "inline style");
     assert_eq!(inline.len(), 2, "{inline:?}");
@@ -858,7 +885,8 @@ fn floats_stack_side_by_side_and_drop_below_when_they_do_not_fit() {
 
 #[test]
 fn following_inline_lines_avoid_left_and_right_floats() {
-    let words = "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll mmmm nnnn oooo pppp qqqq rrrr ssss tttt uuuu vvvv wwww xxxx yyyy zzzz aaaa bbbb cccc dddd eeee ffff gggg hhhh";
+    let unit = "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll mmmm nnnn oooo pppp qqqq rrrr ssss tttt uuuu vvvv wwww xxxx yyyy zzzz aaaa bbbb cccc dddd eeee ffff gggg hhhh";
+    let words = format!("{unit} {unit}");
     let html = format!(
         r#"
         <div id="left-wrap"><div id="lf"></div><div id="lt">{words}</div></div>
@@ -1177,7 +1205,7 @@ fn unsupported_float_and_clear_contexts_fall_back_with_diagnostics() {
             "on a flex or grid container outside the supported float subset is ignored",
         ),
     ] {
-        let matching = diagnostics_for(&compilation, selector);
+        let matching = layout_diagnostics_for(&compilation, selector);
         let expected_message = format!("{property}: {value} {reason}");
         let found = matching.iter().any(|diagnostic| {
             diagnostic.code == DiagnosticCode::LayoutFallback
@@ -1189,20 +1217,17 @@ fn unsupported_float_and_clear_contexts_fall_back_with_diagnostics() {
             matching.iter().map(|d| (&d.code, &d.message)).collect::<Vec<_>>()
         );
     }
-    for diagnostic in compilation.diagnostics.iter() {
-        if diagnostic.selector.as_deref().is_some_and(|selector| {
-            matches!(
-                selector,
-                "#flex-child"
-                    | "#grid-child"
-                    | "#abs"
-                    | "#inline-child"
-                    | "#ib"
-                    | "#replaced"
-                    | "#table"
-                    | "#flexfloat"
-            )
-        }) {
+    for selector in [
+        "#flex-child",
+        "#grid-child",
+        "#abs",
+        "#inline-child",
+        "#ib",
+        "#replaced",
+        "#table",
+        "#flexfloat",
+    ] {
+        for diagnostic in layout_diagnostics_for(&compilation, selector) {
             assert_eq!(
                 diagnostic.code,
                 DiagnosticCode::LayoutFallback,
@@ -1261,9 +1286,10 @@ fn pathological_floats_are_bounded_and_fall_back_safely() {
     }
     for index in 0..64 {
         let layout_box = layout_box(&many, &format!("m{index}"));
+        let border = layout_box.border_box();
         assert!(
-            layout_box.border_box().x <= 279.95,
-            "m{index} must be placed inside the container"
+            border.x >= -0.05 && border.x + border.width <= 300.05,
+            "m{index} must be placed inside the container: {border:?}"
         );
     }
 
@@ -1282,7 +1308,7 @@ fn pathological_floats_are_bounded_and_fall_back_safely() {
         #after { float: left; width: 40px; height: 20px; }
     "#;
     let huge = compile_html(huge_html, huge_css);
-    let huge_diagnostics = diagnostics_for(&huge, "#huge");
+    let huge_diagnostics = layout_diagnostics_for(&huge, "#huge");
     assert_eq!(huge_diagnostics.len(), 1, "{huge_diagnostics:?}");
     assert_eq!(huge_diagnostics[0].code, DiagnosticCode::LayoutFallback);
     assert!(

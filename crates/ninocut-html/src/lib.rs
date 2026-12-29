@@ -163,6 +163,49 @@
 //!   CSS, trims line text/width to baked truncation, keeps full text where v1
 //!   does not apply, and adds approximate `html.text_overflow` parity.
 //!   Multi-line, RTL/bidi, two-value, and `fade` are outside v1.
+//! * CSS `float` and `clear` v1: non-inherited `float` (initial `none`)
+//!   accepts case-insensitive `none`/`left`/`right`; non-inherited `clear`
+//!   (initial `none`) accepts `none`/`left`/`right`/`both`. Empty, malformed,
+//!   and multiple-token non-keyword values report `invalid_value`; two-keyword
+//!   values, CSS-wide keywords, functions, and unknown keywords (including
+//!   `inline-start`/`inline-end`) report `unsupported_value`; both fall back
+//!   to the previous declaration or initial value, and supported values never
+//!   report `unsupported_property`. Duplicate declarations, `!important`,
+//!   specificity, `var()`, and forced states use the existing cascade. Layout
+//!   v1 applies floats only to block-level non-table/non-replaced boxes
+//!   (`Display::Block`) in normal block formatting contexts of
+//!   `Display::Block` containers: floats are out of flow; auto width uses
+//!   deterministic shrink-to-fit `min(max-content, available width)` bounded
+//!   below by min-content (clamped by min/max width; definite widths, margins,
+//!   borders, and padding use normal box sizing); the margin box is placed
+//!   against the left/right containing-block content edge at the current block
+//!   position, stacking same-side floats side by side when they fit or dropping
+//!   below the tallest overlapping previous float, and left/right floats may
+//!   coexist without overlap. Floats do not expand the parent's auto height;
+//!   floats declared in a nested block are scoped to that layout flow (they
+//!   affect lines and clear within it, not following siblings outside), and
+//!   floats inside a floated box use an isolated float context. Following
+//!   in-flow inline line boxes in the same container are narrowed and shifted
+//!   to avoid active floats overlapping their vertical band, advancing below
+//!   the float when no horizontal space remains; `<br>` starts another
+//!   float-avoiding line. `clear: left`/`right`/`both` moves in-flow
+//!   block-level boxes (and floats with `clear`) below the bottom edge of
+//!   matching active preceding floats in the same context. `float`/`clear`
+//!   on flex/grid items or containers, inline formatting contexts, out-of-flow
+//!   (`position: absolute/fixed`) boxes, and table/replaced elements is
+//!   ignored with `layout_fallback` diagnostics and keeps normal flow
+//!   (block-level `clear` on unsupported boxes is ignored). Deterministic
+//!   limits: 64 floats per layout flow, 256 active floats across nested flows,
+//!   1,000,000 px maximum outer width/height, and 128 placement attempts per
+//!   float; over-limit or non-finite floats emit `layout_fallback` and fall
+//!   back to normal flow. Default `none` rendering stays pixel-identical.
+//!   Materialized HTML nodes use the computed layout boxes for floated and
+//!   cleared elements; HTML frame semantic export emits computed non-default
+//!   `float`/`clear` CSS on flattened elements and adds approximate
+//!   `html.float`/`html.clear` parity. Browser float/clear interactions
+//!   beyond this subset (inline formatting contexts, flex/grid, nested
+//!   formatting contexts, BFC height expansion, margin collapsing,
+//!   `inline-start`/`inline-end`, two-keyword values) are outside v1.
 //! * CSS `calc()` v1 and math functions: case-insensitive `calc()`, `min()`,
 //!   `max()`, and `clamp()` with nested parentheses and nested
 //!   `calc()`/math functions, unary `+`/`-`, binary `+`, `-`, `*`, `/`
@@ -218,8 +261,9 @@
 //!   shorthand supports one gradient layer with optional position/size/repeat
 //!   and origin/clip box keywords plus a final background-color fallback
 //!   layer), \`background-clip: text\`, \`background-origin: text\`, tables,
-//!   floats, \`position: sticky\`, pseudo-elements, and \`:not\`/\`:is\`/\`:has\`
-//!   are unsupported and diagnosed.
+//!   full browser float/clear layout beyond the documented float/clear v1
+//!   subset (see above), \`position: sticky\`, pseudo-elements, and
+//!   \`:not\`/\`:is\`/\`:has\` are unsupported and diagnosed.
 //!   Outside math functions (\`calc()\`, \`min()\`, \`max()\`, \`clamp()\`),
 //!   plain \`vw\`/\`vh\` remain unsupported, as do trigonometry, \`env()\`,
 //!   \`attr()\`, other units (\`ch\`, \`ex\`, \`vmin\`, \`vmax\`, \`cm\`,
