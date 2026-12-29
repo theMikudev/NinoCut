@@ -892,12 +892,21 @@ fn html_frame_semantic_export_emits_visibility_and_forced_states_without_parity_
         focused_target_style.contains("visibility:hidden;"),
         "{focused_target_style}"
     );
+    let focused_text = text_line_markup(&focused.html, "Visible text");
+    assert!(
+        focused_text.contains("visibility:hidden;"),
+        "{focused_text}"
+    );
     assert_ne!(
         default_forced.html, hovered.html,
         "forced hover hidden state must change exported visibility CSS"
     );
     assert_eq!(
-        hovered.html, focused.html,
-        "hover and focus both hide the target with identical exported CSS"
+        hovered_target_style, focused_target_style,
+        "hover and focus both hide the target with identical exported element CSS"
+    );
+    assert_eq!(
+        hovered_text, focused_text,
+        "hover and focus both hide the target with identical exported text CSS"
     );
 }
