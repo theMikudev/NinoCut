@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use crate::dom::{Dom, NodeId, SceneId};
 use crate::style::{
-    AlignItems, AlignSelf, BoxSizing, ComputedStyle, Dimension, Display, FlexWrap, GridAutoFlow,
-    GridPlacement, JustifyContent, OverflowWrap, Position, TextAlign, TextDecoration,
+    AlignItems, AlignSelf, BoxSizing, Clear, ComputedStyle, Dimension, Display, FlexWrap, Float,
+    GridAutoFlow, GridPlacement, JustifyContent, OverflowWrap, Position, TextAlign, TextDecoration,
     TextTransform, TextStyle, TrackSize, VerticalAlign, WhiteSpace, WordBreak,
 };
 
@@ -1576,6 +1576,29 @@ struct Piece {
 const MAX_GRID_TRACKS: usize = 10_000;
 /// Upper bound for accumulated computed vertical-align offsets in pixels.
 const MAX_VERTICAL_ALIGN_OFFSET: f32 = 1_000_000.0;
+/// Maximum floated boxes placed by one layout flow before remaining floats
+/// fall back to normal flow with a diagnostic.
+const MAX_FLOATS_PER_FLOW: usize = 64;
+/// Maximum active floats across nested layout flows before fallback.
+const MAX_ACTIVE_FLOATS: usize = 256;
+/// Maximum placement attempts for one float before falling back to normal flow.
+const MAX_FLOAT_PLACEMENT_STEPS: usize = 128;
+/// Maximum finite outer width or height accepted for one floated box.
+const MAX_FLOAT_EXTENT: f32 = 1_000_000.0;
+
+#[derive(Clone, Copy)]
+struct ActiveFloat {
+    side: Float,
+    x: f32,
+    y: f32,
+    width: f32,
+    bottom: f32,
+}
+
+enum FloatChildOutcome {
+    Placed,
+    NormalFlow { advance: f32 },
+}
 
 #[derive(Clone, Copy, Default)]
 struct SizeHint {
@@ -1595,6 +1618,7 @@ struct Engine<'a> {
     absolute_queue: Vec<BoxId>,
     static_positions: BTreeMap<BoxId, (f32, f32)>,
     definite_heights: Vec<bool>,
+    floats: Vec<ActiveFloat>,
     diagnostics: Diagnostics,
 }
 
@@ -1815,6 +1839,13 @@ impl<'a> Engine<'a> {
         let Some(root) = self.root else {
             return;
         };
+        let root_style = self.style_of(root);
+        if !root_style.float.is_none() {
+            self.fallback(
+                root,
+                format!("float: {} on the root element is ignored", root_style.float.as_str()),
+            );
+        }
         self.layout_box(
             root,
             0.0,
@@ -1823,6 +1854,7 @@ impl<'a> Engine<'a> {
             Some(self.viewport.height),
             SizeHint::default(),
             true,
+            false,
             0,
         );
     }
@@ -1836,6 +1868,7 @@ impl<'a> Engine<'a> {
         available_height: Option<f32>,
         hint: SizeHint,
         fill_width: bool,
+        float_box: bool,
         depth: usize,
     ) {
         if depth > 256 {
@@ -1868,7 +1901,7 @@ impl<'a> Engine<'a> {
             &style.max_width,
             available_width,
         );
-        if !width_auto {
+        if !width_auto && !float_box {
             if resolve(&style.margin.left, available_width).is_none()
                 && resolve(&style.margin.right, available_width).is_none()
                 && style.margin.left.is_auto()
@@ -1929,6 +1962,11 @@ impl<'a> Engine<'a> {
         } else {
             None
         };
+        let saved_floats = if float_box {
+            std::mem::take(&mut self.floats)
+        } else {
+            Vec::new()
+        };
         let used_height = if !definite_height {
             let flow = self.layout_contents(
                 id,
@@ -1951,6 +1989,9 @@ impl<'a> Engine<'a> {
             );
             content_height
         };
+        if float_box {
+            self.floats = saved_floats;
+        }
         let used_height = clamp_dimension(
             used_height,
             &style.min_height,
@@ -1974,24 +2015,34 @@ impl<'a> Engine<'a> {
     ) -> f32 {
         let style = self.style_of(id);
         match style.display {
-            Display::Flex => self.layout_flex(
-                id,
-                &style,
-                content_x,
-                content_y,
-                content_width,
-                available_height,
-                depth,
-            ),
-            Display::Grid => self.layout_grid(
-                id,
-                &style,
-                content_x,
-                content_y,
-                content_width,
-                available_height,
-                depth,
-            ),
+            Display::Flex => {
+                let saved_floats = std::mem::take(&mut self.floats);
+                let height = self.layout_flex(
+                    id,
+                    &style,
+                    content_x,
+                    content_y,
+                    content_width,
+                    available_height,
+                    depth,
+                );
+                self.floats = saved_floats;
+                height
+            }
+            Display::Grid => {
+                let saved_floats = std::mem::take(&mut self.floats);
+                let height = self.layout_grid(
+                    id,
+                    &style,
+                    content_x,
+                    content_y,
+                    content_width,
+                    available_height,
+                    depth,
+                );
+                self.floats = saved_floats;
+                height
+            }
             _ => self.layout_flow(id, content_x, content_y, content_width, available_height, depth),
         }
     }
@@ -2006,11 +2057,32 @@ impl<'a> Engine<'a> {
         depth: usize,
     ) -> f32 {
         let children = self.boxes.get(id.index()).map(|layout_box| layout_box.children.clone()).unwrap_or_default();
+        let container_style = self.style_of(id);
+        let container_is_block = matches!(container_style.display, Display::Block);
+        let float_scope = self.floats.len();
         let mut cursor = 0.0f32;
         let mut inline_run: Vec<BoxId> = Vec::new();
         for child in children {
             let child_style = self.style_of(child);
             if child_style.position.is_out_of_flow() {
+                if !child_style.float.is_none() {
+                    self.fallback(
+                        child,
+                        format!(
+                            "float: {} on an out-of-flow (position: absolute/fixed) box is ignored",
+                            child_style.float.as_str()
+                        ),
+                    );
+                }
+                if !child_style.clear.is_none() {
+                    self.fallback(
+                        child,
+                        format!(
+                            "clear: {} on an out-of-flow (position: absolute/fixed) box is ignored",
+                            child_style.clear.as_str()
+                        ),
+                    );
+                }
                 if !inline_run.is_empty() {
                     cursor += self.layout_inline_run(
                         &inline_run,
@@ -2039,6 +2111,63 @@ impl<'a> Engine<'a> {
                 cursor += self.layout_inline_run(&inline_run, content_x, content_y + cursor, content_width, depth + 1);
                 inline_run.clear();
             }
+            let unsupported_reason: Option<&'static str> = if !container_is_block {
+                Some("outside a normal block formatting context")
+            } else if !matches!(child_style.display, Display::Block) {
+                Some("on a flex or grid container outside the supported float subset")
+            } else if self.is_float_unsupported_element(child) {
+                Some("on a table or replaced element")
+            } else {
+                None
+            };
+            if let Some(reason) = unsupported_reason {
+                if !child_style.float.is_none() {
+                    self.fallback(
+                        child,
+                        format!(
+                            "float: {} {reason} is ignored",
+                            child_style.float.as_str()
+                        ),
+                    );
+                }
+                if !child_style.clear.is_none() {
+                    self.fallback(
+                        child,
+                        format!(
+                            "clear: {} {reason} is ignored",
+                            child_style.clear.as_str()
+                        ),
+                    );
+                }
+            }
+            if unsupported_reason.is_none() && !child_style.clear.is_none() {
+                let margins = used_margins(&child_style, content_width);
+                if let Some(clear_bottom) = self.clear_bottom(child_style.clear) {
+                    let required = (clear_bottom - content_y - margins.top).max(0.0);
+                    if required > cursor {
+                        cursor = required;
+                    }
+                }
+            }
+            if unsupported_reason.is_none() && !child_style.float.is_none() {
+                match self.layout_float_child(
+                    child,
+                    &child_style,
+                    content_x,
+                    content_y,
+                    content_width,
+                    available_height,
+                    cursor,
+                    float_scope,
+                    depth,
+                ) {
+                    FloatChildOutcome::Placed => continue,
+                    FloatChildOutcome::NormalFlow { advance } => {
+                        cursor += advance;
+                        continue;
+                    }
+                }
+            }
             let child_y = content_y + cursor;
             self.layout_box(
                 child,
@@ -2048,6 +2177,7 @@ impl<'a> Engine<'a> {
                 available_height,
                 SizeHint::default(),
                 true,
+                false,
                 depth + 1,
             );
             if let Some(layout_box) = self.boxes.get(child.index()) {
@@ -2059,7 +2189,382 @@ impl<'a> Engine<'a> {
         if !inline_run.is_empty() {
             cursor += self.layout_inline_run(&inline_run, content_x, content_y + cursor, content_width, depth + 1);
         }
+        self.floats.truncate(float_scope);
         cursor
+    }
+
+    fn is_float_unsupported_element(&self, id: BoxId) -> bool {
+        let Some(name) = self
+            .boxes
+            .get(id.index())
+            .and_then(|layout_box| self.dom.node(layout_box.dom))
+            .and_then(|node| node.local_name())
+        else {
+            return false;
+        };
+        let name = name.to_ascii_lowercase();
+        matches!(
+            name.as_str(),
+            "table"
+                | "thead"
+                | "tbody"
+                | "tfoot"
+                | "tr"
+                | "td"
+                | "th"
+                | "caption"
+                | "colgroup"
+                | "col"
+                | "img"
+                | "input"
+                | "button"
+                | "select"
+                | "textarea"
+                | "canvas"
+                | "video"
+                | "audio"
+                | "iframe"
+                | "svg"
+                | "embed"
+                | "object"
+                | "picture"
+        )
+    }
+
+    fn clear_bottom(&self, clear: Clear) -> Option<f32> {
+        if clear.is_none() {
+            return None;
+        }
+        let mut bottom: Option<f32> = None;
+        for active in &self.floats {
+            let matches = match clear {
+                Clear::Left => matches!(active.side, Float::Left),
+                Clear::Right => matches!(active.side, Float::Right),
+                Clear::Both => matches!(active.side, Float::Left | Float::Right),
+                Clear::None => false,
+            };
+            if matches {
+                bottom = Some(bottom.map_or(active.bottom, |current: f32| current.max(active.bottom)));
+            }
+        }
+        bottom
+    }
+
+    fn float_line_position(
+        &self,
+        container_x: f32,
+        container_width: f32,
+        mut line_top: f32,
+        line_height: f32,
+        indent: f32,
+    ) -> (f32, f32, f32) {
+        let container_width = container_width.max(0.0);
+        if self.floats.is_empty() {
+            return (
+                container_x + indent,
+                (container_width - indent).max(0.0),
+                line_top,
+            );
+        }
+        let mut left = 0.0f32;
+        let mut right = 0.0f32;
+        for _ in 0..=self.floats.len() {
+            let band_top = line_top;
+            let band_bottom = line_top + line_height.max(1.0);
+            left = 0.0;
+            right = 0.0;
+            let mut next_top: Option<f32> = None;
+            for active in &self.floats {
+                if active.bottom <= band_top + 0.001 || active.y >= band_bottom - 0.001 {
+                    continue;
+                }
+                let float_left = active.x.max(container_x);
+                let float_right = (active.x + active.width).min(container_x + container_width);
+                if float_right <= float_left + 0.001 {
+                    continue;
+                }
+                match active.side {
+                    Float::Left => left = left.max(float_right - container_x),
+                    Float::Right => right = right.max(container_x + container_width - float_left),
+                    Float::None => {}
+                }
+                next_top = Some(match next_top {
+                    Some(current) => current.min(active.bottom),
+                    None => active.bottom,
+                });
+            }
+            left = left.min(container_width);
+            right = right.min((container_width - left).max(0.0));
+            let available = (container_width - left - right).max(0.0);
+            if available <= 0.01 {
+                if let Some(next) = next_top {
+                    if next.is_finite() && next > line_top + 0.0001 {
+                        line_top = next;
+                        continue;
+                    }
+                }
+            }
+            return (
+                container_x + left + indent,
+                (available - indent).max(0.0),
+                line_top,
+            );
+        }
+        left = left.min(container_width);
+        right = right.min((container_width - left).max(0.0));
+        (
+            container_x + left + indent,
+            (container_width - left - right - indent).max(0.0),
+            line_top,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn layout_float_child(
+        &mut self,
+        child: BoxId,
+        style: &ComputedStyle,
+        content_x: f32,
+        content_y: f32,
+        content_width: f32,
+        available_height: Option<f32>,
+        cursor: f32,
+        float_scope: usize,
+        depth: usize,
+    ) -> FloatChildOutcome {
+        let side = style.float;
+        let padding = used_padding(style, content_width);
+        let border = border_widths(style);
+        let margin = used_margins(style, content_width);
+        let extra_h = padding.horizontal_f32() + border.horizontal_f32();
+        let extra_v = padding.vertical_f32() + border.vertical_f32();
+        let specified_width = resolve(&style.width, content_width);
+        let hint_width = if specified_width.is_none() {
+            let min_content = self.intrinsic_width(child, content_width, depth + 1).max(0.0);
+            let max_content = self.max_content_width(child, content_width, depth + 1).max(0.0);
+            let available_content =
+                (content_width - margin.horizontal_f32() - extra_h).max(0.0);
+            let fitted = min_content.max(max_content.min(available_content));
+            Some(clamp_dimension(
+                fitted,
+                &style.min_width,
+                &style.max_width,
+                content_width,
+            ))
+        } else {
+            None
+        };
+        let estimated_content_width = hint_width.unwrap_or_else(|| {
+            content_from_specified(style, specified_width.unwrap_or(0.0), extra_h)
+        });
+        let estimated_content_height =
+            self.intrinsic_height(child, estimated_content_width.max(0.0), depth + 1);
+        let estimated_outer_width =
+            estimated_content_width + extra_h + margin.horizontal_f32();
+        let estimated_outer_height =
+            estimated_content_height + extra_v + margin.vertical_f32();
+        let float_count = self.floats.len().saturating_sub(float_scope);
+        let limit_reason = if float_count >= MAX_FLOATS_PER_FLOW {
+            Some("reached the per-flow float limit")
+        } else if self.floats.len() >= MAX_ACTIVE_FLOATS {
+            Some("reached the active float limit")
+        } else if !estimated_content_width.is_finite()
+            || !estimated_content_height.is_finite()
+            || !estimated_outer_width.is_finite()
+            || !estimated_outer_height.is_finite()
+            || estimated_outer_width > MAX_FLOAT_EXTENT
+            || estimated_outer_height > MAX_FLOAT_EXTENT
+        {
+            Some("has non-finite or excessive size")
+        } else {
+            None
+        };
+        if let Some(reason) = limit_reason {
+            self.fallback(
+                child,
+                format!(
+                    "float: {} {reason}; laid out in normal flow",
+                    side.as_str()
+                ),
+            );
+            self.layout_box(
+                child,
+                content_x,
+                content_y + cursor,
+                content_width,
+                available_height,
+                SizeHint::default(),
+                true,
+                false,
+                depth + 1,
+            );
+            let advance = self
+                .boxes
+                .get(child.index())
+                .map(|layout_box| {
+                    layout_box.margin.top
+                        + layout_box.border_box().height
+                        + layout_box.margin.bottom
+                })
+                .unwrap_or(0.0);
+            return FloatChildOutcome::NormalFlow { advance };
+        }
+        let provisional_x = content_x;
+        let provisional_y = content_y + cursor;
+        self.layout_box(
+            child,
+            provisional_x,
+            provisional_y,
+            content_width,
+            available_height,
+            SizeHint {
+                width: hint_width,
+                height: None,
+            },
+            false,
+            true,
+            depth + 1,
+        );
+        let (outer_x, outer_y, outer_width, outer_height, margin_top, border_height, margin_bottom) =
+            match self.boxes.get(child.index()) {
+                Some(layout_box) => {
+                    let margin_box = layout_box.margin_box();
+                    (
+                        margin_box.x,
+                        margin_box.y,
+                        margin_box.width,
+                        margin_box.height,
+                        layout_box.margin.top,
+                        layout_box.border_box().height,
+                        layout_box.margin.bottom,
+                    )
+                }
+                None => return FloatChildOutcome::NormalFlow { advance: 0.0 },
+            };
+        if !outer_width.is_finite()
+            || !outer_height.is_finite()
+            || outer_width > MAX_FLOAT_EXTENT
+            || outer_height > MAX_FLOAT_EXTENT
+        {
+            self.fallback(
+                child,
+                format!(
+                    "float: {} produced non-finite or excessive size; laid out in normal flow",
+                    side.as_str()
+                ),
+            );
+            return FloatChildOutcome::NormalFlow {
+                advance: margin_top + border_height + margin_bottom,
+            };
+        }
+        let mut y = outer_y;
+        let container_left = content_x;
+        let container_right = content_x + content_width.max(0.0);
+        let mut placed_x = match side {
+            Float::Left => container_left,
+            Float::Right => container_right - outer_width,
+            Float::None => container_left,
+        };
+        let mut placed = false;
+        for _ in 0..MAX_FLOAT_PLACEMENT_STEPS {
+            let band_top = y;
+            let band_bottom = y + outer_height;
+            let mut x = match side {
+                Float::Left => container_left,
+                Float::Right => container_right - outer_width,
+                Float::None => container_left,
+            };
+            let mut fits = false;
+            let mut needs_drop = false;
+            for _ in 0..=self.floats.len() {
+                let mut collision: Option<(f32, f32)> = None;
+                for active in &self.floats {
+                    if active.bottom <= band_top + 0.001
+                        || active.y >= band_bottom - 0.001
+                    {
+                        continue;
+                    }
+                    if x < active.x + active.width - 0.001
+                        && active.x < x + outer_width - 0.001
+                    {
+                        collision = Some((active.x, active.x + active.width));
+                        break;
+                    }
+                }
+                let Some((float_left, float_right)) = collision else {
+                    fits = true;
+                    break;
+                };
+                match side {
+                    Float::Left => {
+                        let candidate = float_right;
+                        if candidate + outer_width > container_right + 0.001 {
+                            needs_drop = true;
+                            break;
+                        }
+                        x = candidate;
+                    }
+                    Float::Right => {
+                        let candidate = float_left - outer_width;
+                        if candidate < container_left - 0.001 {
+                            needs_drop = true;
+                            break;
+                        }
+                        x = candidate;
+                    }
+                    Float::None => {
+                        needs_drop = true;
+                        break;
+                    }
+                }
+            }
+            if fits {
+                placed_x = x;
+                placed = true;
+                break;
+            }
+            if !needs_drop {
+                break;
+            }
+            let mut next_y = y;
+            for active in &self.floats {
+                if active.bottom > band_top + 0.001 && active.y < band_bottom - 0.001 {
+                    next_y = next_y.max(active.bottom);
+                }
+            }
+            if !next_y.is_finite() || next_y > content_y + MAX_FLOAT_EXTENT {
+                break;
+            }
+            if next_y <= y + 0.0001 {
+                next_y = y + 0.0001;
+            }
+            y = next_y;
+        }
+        if !placed {
+            self.fallback(
+                child,
+                format!(
+                    "float: {} could not be placed within layout limits; laid out in normal flow",
+                    side.as_str()
+                ),
+            );
+            return FloatChildOutcome::NormalFlow {
+                advance: margin_top + border_height + margin_bottom,
+            };
+        }
+        let dx = placed_x - outer_x;
+        let dy = y - outer_y;
+        if dx != 0.0 || dy != 0.0 {
+            self.shift_subtree(child, dx, dy);
+        }
+        self.floats.push(ActiveFloat {
+            side,
+            x: placed_x,
+            y,
+            width: outer_width,
+            bottom: y + outer_height,
+        });
+        FloatChildOutcome::Placed
     }
 
     fn layout_flex(
@@ -2095,6 +2600,24 @@ impl<'a> Engine<'a> {
                 self.static_positions.insert(child, (content_x, content_y));
                 self.absolute_queue.push(child);
                 continue;
+            }
+            if !child_style.float.is_none() {
+                self.fallback(
+                    child,
+                    format!(
+                        "float: {} inside a flex container is ignored",
+                        child_style.float.as_str()
+                    ),
+                );
+            }
+            if !child_style.clear.is_none() {
+                self.fallback(
+                    child,
+                    format!(
+                        "clear: {} inside a flex container is ignored",
+                        child_style.clear.as_str()
+                    ),
+                );
             }
             items.push(child);
         }
@@ -2378,6 +2901,7 @@ impl<'a> Engine<'a> {
                         height: Some(height),
                     },
                     false,
+                    false,
                     depth + 1,
                 );
                 if let Some(layout_box) = self.boxes.get(item.index()) {
@@ -2504,6 +3028,7 @@ impl<'a> Engine<'a> {
                         height: hint_height,
                     },
                     false,
+                    false,
                     depth + 1,
                 );
                 if let Some(layout_box) = self.boxes.get(item.index()) {
@@ -2559,6 +3084,24 @@ impl<'a> Engine<'a> {
                 self.static_positions.insert(child, (content_x, content_y));
                 self.absolute_queue.push(child);
                 continue;
+            }
+            if !child_style.float.is_none() {
+                self.fallback(
+                    child,
+                    format!(
+                        "float: {} inside a grid container is ignored",
+                        child_style.float.as_str()
+                    ),
+                );
+            }
+            if !child_style.clear.is_none() {
+                self.fallback(
+                    child,
+                    format!(
+                        "clear: {} inside a grid container is ignored",
+                        child_style.clear.as_str()
+                    ),
+                );
             }
             items.push(child);
         }
@@ -2825,6 +3368,7 @@ impl<'a> Engine<'a> {
                     height: hint_height,
                 },
                 false,
+                false,
                 depth + 1,
             );
         }
@@ -2933,6 +3477,7 @@ impl<'a> Engine<'a> {
                         None
                     },
                 },
+                false,
                 false,
                 depth + 1,
             );
@@ -3232,11 +3777,48 @@ impl<'a> Engine<'a> {
             return;
         }
         if style.position.is_out_of_flow() {
+            if !style.float.is_none() {
+                self.fallback(
+                    id,
+                    format!(
+                        "float: {} on an out-of-flow (position: absolute/fixed) box is ignored",
+                        style.float.as_str()
+                    ),
+                );
+            }
+            if !style.clear.is_none() {
+                self.fallback(
+                    id,
+                    format!(
+                        "clear: {} on an out-of-flow (position: absolute/fixed) box is ignored",
+                        style.clear.as_str()
+                    ),
+                );
+            }
             // Absolute descendants of inline elements leave the inline run and
             // are laid out in the final absolute pass.
             self.static_positions.entry(id).or_insert((0.0, 0.0));
             self.absolute_queue.push(id);
             return;
+        }
+        if !style.float.is_none() || !style.clear.is_none() {
+            let reason = if self.is_float_unsupported_element(id) {
+                "on a table or replaced element"
+            } else {
+                "inside an inline formatting context"
+            };
+            if !style.float.is_none() {
+                self.fallback(
+                    id,
+                    format!("float: {} {reason} is ignored", style.float.as_str()),
+                );
+            }
+            if !style.clear.is_none() {
+                self.fallback(
+                    id,
+                    format!("clear: {} {reason} is ignored", style.clear.as_str()),
+                );
+            }
         }
         if self
             .dom
@@ -3395,7 +3977,10 @@ impl<'a> Engine<'a> {
             return;
         }
 
-        // Inline-block, flex, grid, image: atomic inline-level box.
+        // Inline-block, flex, grid, image: atomic inline-level box. It
+        // establishes an independent formatting context, so surrounding
+        // floats do not narrow its internal lines.
+        let saved_floats = std::mem::take(&mut self.floats);
         self.layout_box(
             id,
             0.0,
@@ -3404,8 +3989,10 @@ impl<'a> Engine<'a> {
             None,
             SizeHint::default(),
             false,
+            false,
             depth + 1,
         );
+        self.floats = saved_floats;
         let layout_box = match self.boxes.get(id.index()) {
             Some(layout_box) => layout_box,
             None => return,
@@ -3672,16 +4259,18 @@ impl<'a> Engine<'a> {
         // of this inline formatting run. It shifts the first line's start and
         // reduces its available width; later lines use the container's full
         // content width. Zero keeps the default placement path unchanged.
-        let mut line_x = if text_indent == 0.0 {
-            x
-        } else {
-            x + text_indent
-        };
-        let mut line_available = if text_indent == 0.0 {
-            available_width
-        } else {
-            (available_width - text_indent).max(0.0)
-        };
+        let mut line_x = x;
+        let mut line_available = available_width;
+        self.place_inline_line_start(
+            &mut line_x,
+            &mut line_available,
+            &mut line_top,
+            &mut total_height,
+            x,
+            available_width,
+            line_height,
+            text_indent,
+        );
         let mut pieces: VecDeque<Piece> = pieces.into();
         while let Some(mut piece) = pieces.pop_front() {
             if matches!(piece.kind, PieceKind::Break) {
@@ -3706,8 +4295,16 @@ impl<'a> Engine<'a> {
                 line_height = base_line_height.max(1.0);
                 line_width = 0.0;
                 line_has_content = false;
-                line_x = x;
-                line_available = available_width;
+                self.place_inline_line_start(
+                    &mut line_x,
+                    &mut line_available,
+                    &mut line_top,
+                    &mut total_height,
+                    x,
+                    available_width,
+                    line_height,
+                    0.0,
+                );
                 continue;
             }
             // A split suffix carries its text but defers shaping until it is
@@ -3871,8 +4468,16 @@ impl<'a> Engine<'a> {
                 line_width = 0.0;
                 line_height = base_line_height.max(1.0);
                 line_has_content = false;
-                line_x = x;
-                line_available = available_width;
+                self.place_inline_line_start(
+                    &mut line_x,
+                    &mut line_available,
+                    &mut line_top,
+                    &mut total_height,
+                    x,
+                    available_width,
+                    line_height,
+                    0.0,
+                );
                 pieces.push_front(piece);
                 continue;
             }
@@ -3925,6 +4530,37 @@ impl<'a> Engine<'a> {
         }
         self.finalize_inline_boxes();
         total_height
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn place_inline_line_start(
+        &self,
+        line_x: &mut f32,
+        line_available: &mut f32,
+        line_top: &mut f32,
+        total_height: &mut f32,
+        x: f32,
+        available_width: f32,
+        line_height: f32,
+        indent: f32,
+    ) {
+        if self.floats.is_empty() {
+            *line_x = if indent == 0.0 { x } else { x + indent };
+            *line_available = if indent == 0.0 {
+                available_width
+            } else {
+                (available_width - indent).max(0.0)
+            };
+            return;
+        }
+        let (new_x, new_available, new_top) =
+            self.float_line_position(x, available_width, *line_top, line_height, indent);
+        if new_top > *line_top {
+            *total_height += new_top - *line_top;
+            *line_top = new_top;
+        }
+        *line_x = new_x;
+        *line_available = new_available;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4999,6 +5635,7 @@ pub(crate) fn layout_document(
         absolute_queue: Vec::new(),
         static_positions: BTreeMap::new(),
         definite_heights,
+        floats: Vec::new(),
         diagnostics: Diagnostics::default(),
     };
     engine.layout_root();

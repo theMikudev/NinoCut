@@ -351,6 +351,77 @@ impl ZIndex {
     }
 }
 
+/// CSS `float` value.
+///
+/// Not inherited; initial `none`. Applies to block-level boxes in supported
+/// normal block formatting contexts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Float {
+    /// Not floated.
+    #[default]
+    None,
+    /// Float against the left content edge.
+    Left,
+    /// Float against the right content edge.
+    Right,
+}
+
+impl Float {
+    /// Canonical CSS keyword.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+
+    /// Whether the box is not floated.
+    #[must_use]
+    pub const fn is_none(self) -> bool {
+        matches!(self, Self::None)
+    }
+}
+
+/// CSS `clear` value.
+///
+/// Not inherited; initial `none`. Moves block-level boxes below matching
+/// preceding floats in the same supported block formatting context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Clear {
+    /// Do not clear floats.
+    #[default]
+    None,
+    /// Clear left floats.
+    Left,
+    /// Clear right floats.
+    Right,
+    /// Clear both left and right floats.
+    Both,
+}
+
+impl Clear {
+    /// Canonical CSS keyword.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Both => "both",
+        }
+    }
+
+    /// Whether no float is cleared.
+    #[must_use]
+    pub const fn is_none(self) -> bool {
+        matches!(self, Self::None)
+    }
+}
+
 /// Positioning scheme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1604,6 +1675,12 @@ pub struct ComputedStyle {
     /// boxes and flex/grid items).
     #[serde(default)]
     pub z_index: ZIndex,
+    /// Float (not inherited; initial `none`).
+    #[serde(default)]
+    pub float: Float,
+    /// Clear (not inherited; initial `none`).
+    #[serde(default)]
+    pub clear: Clear,
     /// Positioning scheme.
     pub position: Position,
     /// Box sizing model.
@@ -1793,6 +1870,8 @@ impl ComputedStyle {
             display: Display::Inline,
             visibility: Visibility::Visible,
             z_index: ZIndex::Auto,
+            float: Float::None,
+            clear: Clear::None,
             position: Position::Static,
             box_sizing: BoxSizing::ContentBox,
             width: Dimension::Auto,

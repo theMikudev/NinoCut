@@ -12,7 +12,7 @@ use ninocut_core::{Rect, Vec2};
 use ninocut_html::layout::{BoxId, BoxKind};
 use ninocut_html::style::{
     BackgroundClip, BackgroundEdge, BackgroundImage, BackgroundPosition,
-    BackgroundPositionComponent, BackgroundSize, BorderStyle, Dimension,
+    BackgroundPositionComponent, BackgroundSize, BorderStyle, Clear, Dimension, Float,
     FontStyle as HtmlFontStyle,
     GradientStop as HtmlGradientStop, LinearGradient, OutlineStyle, OverflowWrap, RadialGradient,
     RadialShape as HtmlRadialShape, TextAlign as HtmlTextAlign, TextDecoration,
@@ -231,6 +231,24 @@ fn emit_element(
     css.push("visibility", visibility_css(style.visibility));
     if let ZIndex::Integer(value) = style.z_index {
         css.push("z-index", &value.to_string());
+    }
+    if style.float != Float::None {
+        css.push("float", style.float.as_str());
+        add_feature(
+            features,
+            "html.float",
+            HtmlParity::Approximate,
+            "float is emitted from computed CSS on flattened elements; NinoCut layout v1 applies floats only to block-level non-table/non-replaced boxes in Display::Block normal block formatting contexts (shrink-to-fit auto width, left/right placement against the containing block content edges, same-side stacking, float-avoiding following inline line boxes), while flattened elements are absolutely positioned from NinoCut layout boxes and browser float interactions in flex/grid/inline formatting contexts, nested formatting contexts, margin collapsing, and BFC height expansion may differ",
+        );
+    }
+    if style.clear != Clear::None {
+        css.push("clear", style.clear.as_str());
+        add_feature(
+            features,
+            "html.clear",
+            HtmlParity::Approximate,
+            "clear is emitted from computed CSS on flattened elements; NinoCut layout v1 moves block-level boxes (and floats with clear) below matching preceding floats in the same supported normal block formatting context, while flattened elements are absolutely positioned from NinoCut layout boxes and browser clearance, BFC, and margin-collapsing details may differ",
+        );
     }
     css.push("white-space", style.white_space.as_str());
     if style.text_overflow != TextOverflow::Clip {

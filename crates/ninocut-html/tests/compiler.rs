@@ -121,14 +121,14 @@ fn recovers_from_malformed_html() {
     assert!(compilation
         .diagnostics
         .contains_code(DiagnosticCode::MalformedCss));
-    let float = compilation
+    let unsupported = compilation
         .diagnostics
         .with_code(DiagnosticCode::UnsupportedProperty)
-        .find(|diagnostic| diagnostic.message.contains("float"))
-        .expect("float diagnostic");
-    assert_eq!(float.selector.as_deref(), Some(".broken"));
-    assert_eq!(float.stylesheet, Some(0));
-    assert_eq!(float.location.map(|location| location.line), Some(2));
+        .find(|diagnostic| diagnostic.message.contains("cursor"))
+        .expect("unsupported property diagnostic");
+    assert_eq!(unsupported.selector.as_deref(), Some(".broken"));
+    assert_eq!(unsupported.stylesheet, Some(0));
+    assert_eq!(unsupported.location.map(|location| location.line), Some(2));
 }
 
 #[test]
@@ -436,18 +436,18 @@ fn extracts_transitions_animations_and_keyframes() {
 fn diagnostics_are_machine_readable_with_locations() {
     let compilation = compile(
         "<div id=\"x\"></div>",
-        &[".x { float: left; color: 12px } p::before { content: \"a\" }"],
+        &[".x { cursor: pointer; color: 12px } p::before { content: \"a\" }"],
         &options(),
     )
     .expect("compile");
-    let float = compilation
+    let unsupported = compilation
         .diagnostics
         .with_code(DiagnosticCode::UnsupportedProperty)
         .next()
         .expect("unsupported property diagnostic");
-    assert_eq!(float.selector.as_deref(), Some(".x"));
-    assert_eq!(float.stylesheet, Some(0));
-    assert_eq!(float.location.map(|location| location.line), Some(1));
+    assert_eq!(unsupported.selector.as_deref(), Some(".x"));
+    assert_eq!(unsupported.stylesheet, Some(0));
+    assert_eq!(unsupported.location.map(|location| location.line), Some(1));
     assert!(compilation
         .diagnostics
         .contains_code(DiagnosticCode::InvalidSelector));
