@@ -235,10 +235,15 @@ fn codec_jxl_probe_convert_frames_errors_assets_and_capabilities() {
     assert_eq!((raw_frame.width(), raw_frame.height()), (8, 8));
     for y in 0..8u32 {
         for x in 0..8u32 {
-            let expected = if y % 2 == 1 && x % 2 == 0 { 65 } else { 64 };
+            let expected = [
+                (x * 32) as u8,
+                (y * 32) as u8,
+                (128 + x + y) as u8,
+                255,
+            ];
             assert_eq!(
                 pixel(&raw_frame, x, y),
-                [expected, expected, expected, 255],
+                expected,
                 "RGB fixture pixel ({x},{y})"
             );
         }

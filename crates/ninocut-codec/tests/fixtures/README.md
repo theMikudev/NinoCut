@@ -64,13 +64,15 @@
 
 ## `jxl_rgb8_raw.jxl`
 
-- Source: [JPEG XL conformance test corpus](https://github.com/libjxl/conformance)
-  `mul_no_extra_channels/input.jxl` (Copyright the JPEG XL Project Authors,
-  BSD-style license); copied unchanged as test data.
+- Source: deterministic synthetic RGB8 test fixture generated for NinoCut
+  with libjxl (via FFmpeg 9.0 `-c:v libjxl -distance 0`, lossless) from an 8x8
+  RGB24 pattern with R=32*x, G=32*y, B=128+x+y; committed as project test data
+  under the repository MIT license.
 - Format: raw JPEG XL codestream (`ff 0a`), 8x8, 8-bit, 3-channel RGB, opaque.
-- SHA-256: 9C25489B645C9715DE1CF7D9B27360AE982401E350622EF0FE46368B369592EE
+- SHA-256: 1F6A6C8A6DCC264E58B932E2C44A07258E7BBF563CF3F22E51216FF6B6638B8B
 - Purpose: deterministic raw-codestream RGB decode fixture. Every pixel is
-  RGBA (64,64,64,255), except even x / odd y pixels are (65,65,65,255).
+  RGBA (32*x, 32*y, 128+x+y, 255), so (0,0)=(0,0,128,255),
+  (1,0)=(32,0,129,255), (0,1)=(0,32,128,255), and (7,7)=(224,224,142,255).
 
 ## `jxl_rgb8_box.jxl`
 
@@ -80,7 +82,7 @@
   no third-party data beyond that fixture and is committed as project test
   data under the repository MIT license.
 - Format: JPEG XL box container, 8x8, 8-bit, 3-channel RGB, opaque.
-- SHA-256: 664F40BED96735C9A1D9D49E20A597A82D606AEB200265170F8EDF4DDB52589F
+- SHA-256: EAA6871449A0DA439E88A2DD916E3C0B8340A312FBBBC9CFFC5775D3ABE38DED
 - Purpose: deterministic box-container classification and decode fixture;
   must decode identically to `jxl_rgb8_raw.jxl`.
 

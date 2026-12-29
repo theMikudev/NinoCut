@@ -143,10 +143,21 @@ fn jxl_decodes_rgb_raw_and_box_fixtures_and_probes() {
     let raw = decode_jxl(RGB8_RAW).expect("decode raw RGB8 JPEG XL");
     assert_eq!((raw.width(), raw.height()), (8, 8));
     assert!(raw.rgba().chunks_exact(4).all(|pixel| pixel[3] == 255));
-    assert_eq!(pixel(&raw, 0, 0), [64, 64, 64, 255]);
-    assert_eq!(pixel(&raw, 1, 0), [64, 64, 64, 255]);
-    assert_eq!(pixel(&raw, 0, 1), [65, 65, 65, 255]);
-    assert_eq!(pixel(&raw, 7, 7), [64, 64, 64, 255]);
+    for y in 0..8u32 {
+        for x in 0..8u32 {
+            let expected = [
+                (x * 32) as u8,
+                (y * 32) as u8,
+                (128 + x + y) as u8,
+                255,
+            ];
+            assert_eq!(
+                pixel(&raw, x, y),
+                expected,
+                "RGB fixture pixel ({x},{y})"
+            );
+        }
+    }
 
     let boxed = decode_jxl(RGB8_BOX).expect("decode boxed RGB8 JPEG XL");
     assert_eq!((boxed.width(), boxed.height()), (8, 8));
