@@ -471,7 +471,7 @@ fn z_index_default_and_auto_keep_layout_and_serde_compatible() {
         #flow-text { font-size: 16px; }
         #after { width: 200px; height: 30px; }
         #abs-parent { position: relative; width: 200px; height: 80px; }
-        #abs { position: absolute; left: 10px; top: 12px; width: 50px; height: 20px; }
+        #abs { position: absolute; left: 10px; top: 12px; width: 50px; height: 20px; background-position: left 0px top 0px; }
     "#;
     let base = compile_html(html, base_css);
     let auto = compile_html(
@@ -542,16 +542,24 @@ fn z_index_default_and_auto_keep_layout_and_serde_compatible() {
             .expect("roundtrip style");
     assert_eq!(roundtrip.z_index, ZIndex::Integer(-4));
 
-    let mut legacy =
+    let initial_value =
         serde_json::to_value(ComputedStyle::initial()).expect("initial style json");
+    assert_eq!(
+        initial_value.get("z_index"),
+        Some(&serde_json::json!("auto")),
+        "serialized default ComputedStyle must include z_index: {initial_value}"
+    );
+
+    let mut legacy = serde_json::to_value(&styled).expect("styled style json");
+    let legacy_object = legacy.as_object_mut().expect("style object");
+    assert_eq!(
+        legacy_object.get("z_index"),
+        Some(&serde_json::json!({ "integer": -4 })),
+        "serialized styled ComputedStyle must include z_index: {legacy}"
+    );
     assert!(
-        legacy
-            .as_object_mut()
-            .expect("style object")
-            .remove("z_index")
-            .is_some(),
-        "serialized default ComputedStyle must include z_index: {}",
-        legacy
+        legacy_object.remove("z_index").is_some(),
+        "serialized styled ComputedStyle must include z_index"
     );
     let legacy_style: ComputedStyle =
         serde_json::from_value(legacy).expect("deserialize legacy style without z_index");
