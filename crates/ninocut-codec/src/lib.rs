@@ -130,6 +130,7 @@ mod ogg_flac;
 mod openexr;
 mod opus;
 mod pcx;
+mod pict;
 mod png_codec;
 mod probe;
 mod psd;
@@ -269,6 +270,10 @@ pub use openexr::{
 pub use pcx::{
     MAX_PCX_DIMENSION, MAX_PCX_INPUT_BYTES, MAX_PCX_OUTPUT_BYTES, MAX_PCX_PIXELS,
     MAX_PCX_WORKING_BYTES, decode_pcx, encode_pcx,
+};
+pub use pict::{
+    MAX_PICT_DIMENSION, MAX_PICT_INPUT_BYTES, MAX_PICT_OUTPUT_BYTES, MAX_PICT_PIXELS,
+    MAX_PICT_WORKING_BYTES, decode_pict, encode_pict,
 };
 pub use png_codec::{
     MAX_PNG_DIMENSION, MAX_PNG_INPUT_BYTES, MAX_PNG_INTERMEDIATE_BYTES, MAX_PNG_OUTPUT_BYTES,

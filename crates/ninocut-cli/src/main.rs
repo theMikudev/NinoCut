@@ -1183,6 +1183,9 @@ fn decode_native_frames(
         ninocut_codec::ContainerFormat::Pcx => {
             vec![ninocut_codec::decode_pcx(&bytes).map_err(|error| error.to_string())?]
         }
+        ninocut_codec::ContainerFormat::Pict => {
+            vec![ninocut_codec::decode_pict(&bytes).map_err(|error| error.to_string())?]
+        }
         ninocut_codec::ContainerFormat::SunRaster => {
             vec![ninocut_codec::decode_sunraster(&bytes).map_err(|error| error.to_string())?]
         }
@@ -1257,7 +1260,7 @@ fn decode_native_frames(
         }
         _ => {
             return Err(
-                "unsupported video container; native decoding supports MP4, MPEG-TS, FLV, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster, SGI RGB, TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm, PSD, GIF, and WebP"
+                "unsupported video container; native decoding supports MP4, MPEG-TS, FLV, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT, Sun Raster, SGI RGB, TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm, PSD, GIF, and WebP"
                     .to_string(),
             );
         }
@@ -2683,6 +2686,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456, "max_working_bytes": 268435456}
             },
             {
+                "name": "pict",
+                "container_format": "pict",
+                "kind": "image",
+                "extensions": ["pict", "pct"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust Apple QuickDraw PICT v1/v2 still-image decode/encode: accepts 512-byte-padded, 4-byte PICT-prefixed, and trimmed streams with big-endian picture frame and version stanza (v2 0011 02FF 0C00 HeaderOp 0xFFFE/0xFFFF 24-byte payload; v1 11 01 plus padded form), word-aligned v2 / byte-aligned v1 opcodes (NOP, Clip, Version, HeaderOp, Short/LongComment, EndOfPicture, BitsRect/Rgn, PackBitsRect/Rgn, DirectBitsRect/Rgn) with strict trailing-byte/truncation validation. BitMap 1-bit (0 white, 1 black), indexed PixMap 1/2/4/8-bit with value- or position-keyed ColorTable (RGB16 high byte, missing entries black), and DirectBits 16/24/32-bit (packTypes 0/1/2/3/4: raw RGB555, raw XRGB/ARGB, raw 24-bit RGB, PackBits16 RGB555, planar PackBits RGB/ARGB straight alpha) rasterized onto a white opaque RGBA8 canvas with picFrame clipping, region masks (QuickDraw inversion decode), Clip/embedded region masking, srcRect cropping, and dstRect placement. PackBits rows use 1-byte prefix when rowBytes <= 250 else 2-byte, control unit bytes or 16-bit pixels for packType 3, and reject malformed/overrun/trailing packets. Reserved rowBytes bit 0x4000, rowBytes too small, invalid regions/color tables/RLE, missing EndOfPicture, trailing bytes, and malformed headers return typed decode; unsupported opcodes (text/font, vector polygons, patterns, compressed pictures, JPEG/QuickTime), pixmap pixel layouts, and limits return typed unsupported. Deterministic encode writes a 512-byte-padded PICT v2 with 72 dpi extended HeaderOp and one DirectBitsRect 32-bit PixMap packType 4 planar PackBits RGB (alpha dropped opaque), rowBytes max(4*width,8) limited to 14 bits (width <= 4095), word padding and EndOfPicture, picture size patched when <= 65535. Bounded to 16,384 side, 64 Mi pixels, 256 MiB input/output/working data. Probe reports container/format/video_codec pict, width/height, frame_count 1, image_bits_per_channel, image_channels, image_color_type (rgb/rgba/indexed/grayscale), and image_compression (raw/packbits). Supported by codec probe/convert/frames, engine still-image assets (.pict/.pct, kind image_pict), and capabilities; not a render output extension or animated format.",
+                "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456, "max_working_bytes": 268435456}
+            },
+            {
                 "name": "sunraster",
                 "container_format": "sunraster",
                 "kind": "image",
@@ -3198,7 +3211,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
             "MPEG-TS (.ts) is written by codec h264/hevc with a .ts output (optional --audio WAV and --audio-codec aac|heaac for ADTS AAC-LC/HE-AAC v1; pcm is rejected for .ts), decoded by codec frames (video to PNG, --audio WAV extracts audio) and codec probe (format mpegts), accepted as an audio source by codec convert, and accepted as scene/timeline .ts video assets (asset kind video_mpegts); 188-byte transport packets only (BDAV .m2ts 192-byte packets remain unsupported).",
             "FLV (.flv) is written by codec h264 with a .flv output (optional --audio WAV and --audio-codec aac|heaac for raw AAC-LC/HE-AAC v1; pcm is rejected for .flv), writes deterministic onMetaData script metadata, decoded by codec frames (video to PNG, --audio WAV extracts audio) and codec probe (format flv), accepted as an audio source by codec convert, and accepted as scene/timeline .flv video assets (asset kind video_flv); H.264 Constrained Baseline 8-bit and AAC-LC/HE-AAC v1 only (no VP6/VP8/VP9/AV1/Sorenson/MP3/Nellymoser/Speex), no script-tag editing beyond deterministic onMetaData write/read-skip, no subtitles/encryption, and FLV is not a render output.",
             "Matroska (.mkv) is written by codec mkv --video-codec h264|hevc|av1|vp9 with optional --audio WAV --audio-codec aac|heaac|opus|flac (also codec h264/hevc/av1 with .mkv output), decoded by codec frames/--audio, codec probe (format matroska; video_codec h264/hevc/av1/vp9; audio_codec aac/heaac/opus/flac), codec convert audio extraction, scene/timeline .mkv video assets (asset kind video_mkv), and render .mkv --video-codec h264|hevc|av1|vp9 --audio-codec aac|heaac|opus|flac; lacing, subtitles/other tracks, ContentEncodings/encryption, multiple video/audio tracks, unknown codecs (DTS etc), and unsupported codec profiles return typed errors; AAC-LC MKV has no gapless edit-list trim; FLAC uses the PCM16 mono/stereo 8-96 kHz wrapper profile; no SeekHead/Cues/Tags are written.",
-            "TGA (.tga) is decoded from uncompressed/RLE true-color, grayscale, and color-mapped streams with all four origins; encoding writes deterministic uncompressed top-left 24-bit BGR for opaque frames or 32-bit BGRA preserving alpha for non-opaque frames. ICO (.ico) and CUR (.cur, type 2 with hotspot x/y validated inside entry bounds and ignored for selection/rendering; CLI --hotspot x,y default 0,0) select one embedded PNG or uncompressed BMP DIB entry deterministically (largest area, highest bit depth, lowest index) and encode a single PNG-compressed RGBA8 entry with sides 1..=256 (CUR stores the validated hotspot in the directory entry). XBM (.xbm) decodes strict C text bitmaps (width/height/hotspot defines, hex/octal/decimal bytes, MSB-first padded rows; 1 = opaque black, 0 = transparent) and encodes bit 1 for alpha >= 128; XPM (.xpm) decodes strict XPM3 string arrays (#RGB/#RRGGBB/#RRGGBBAA/None/background, 1-4 char symbols, c/m/s/g/g4 keys) and encodes deterministic lossless #rrggbb/#rrggbbaa XPM3 with at most 65,536 colors. PCX (.pcx) decodes ZSoft PCX versions 0/2/3/4/5 with inclusive xmin/ymin/xmax/ymax bounds, encoding 0 raw or 1 strict per-plane-row byte-run RLE (0xC0 count/escape, counts 1..=63), bits_per_pixel 1/2/4/8, and planes 1..=4 to straight-alpha RGBA8: 1/2/4-bit indexed 16-color (bpp*planes <= 4, header RGB palette, plane 0 = least significant index bit, MSB-first rows with ignored padding), 8-bit 1-plane 256-color indexed (exact trailing 0x0C + 768-byte VGA palette), 8-bit 3-plane RGB (opaque), and 8-bit 4-plane straight RGBA; malformed headers, truncated/overrun RLE, missing/bad/truncated/extra VGA palettes, and trailing bytes are typed decode, while bpp>8/planes>4, unsupported layouts (8-bit 2 planes or low-bitplane >4 index bits), and limits are typed unsupported. Deterministic encode writes PCX v5 24-bit RGB RLE (3 planes, 8 bpp, even-rounded bytes_per_line zero padding, escaped >=0xC0/runs, alpha dropped opaque). Probe reports container/format/video_codec pcx, image_bits_per_channel, image_channels (1 indexed/3 rgb/4 rgba), image_color_type (indexed/rgb/rgba), and image_compression (raw/rle); bounds 16,384 side, 64 Mi pixels, 256 MiB input/output/working scanline data; engine assets report image_pcx.",
+            "TGA (.tga) is decoded from uncompressed/RLE true-color, grayscale, and color-mapped streams with all four origins; encoding writes deterministic uncompressed top-left 24-bit BGR for opaque frames or 32-bit BGRA preserving alpha for non-opaque frames. ICO (.ico) and CUR (.cur, type 2 with hotspot x/y validated inside entry bounds and ignored for selection/rendering; CLI --hotspot x,y default 0,0) select one embedded PNG or uncompressed BMP DIB entry deterministically (largest area, highest bit depth, lowest index) and encode a single PNG-compressed RGBA8 entry with sides 1..=256 (CUR stores the validated hotspot in the directory entry). XBM (.xbm) decodes strict C text bitmaps (width/height/hotspot defines, hex/octal/decimal bytes, MSB-first padded rows; 1 = opaque black, 0 = transparent) and encodes bit 1 for alpha >= 128; XPM (.xpm) decodes strict XPM3 string arrays (#RGB/#RRGGBB/#RRGGBBAA/None/background, 1-4 char symbols, c/m/s/g/g4 keys) and encodes deterministic lossless #rrggbb/#rrggbbaa XPM3 with at most 65,536 colors. PCX (.pcx) decodes ZSoft PCX versions 0/2/3/4/5 with inclusive xmin/ymin/xmax/ymax bounds, encoding 0 raw or 1 strict per-plane-row byte-run RLE (0xC0 count/escape, counts 1..=63), bits_per_pixel 1/2/4/8, and planes 1..=4 to straight-alpha RGBA8: 1/2/4-bit indexed 16-color (bpp*planes <= 4, header RGB palette, plane 0 = least significant index bit, MSB-first rows with ignored padding), 8-bit 1-plane 256-color indexed (exact trailing 0x0C + 768-byte VGA palette), 8-bit 3-plane RGB (opaque), and 8-bit 4-plane straight RGBA; malformed headers, truncated/overrun RLE, missing/bad/truncated/extra VGA palettes, and trailing bytes are typed decode, while bpp>8/planes>4, unsupported layouts (8-bit 2 planes or low-bitplane >4 index bits), and limits are typed unsupported. Deterministic encode writes PCX v5 24-bit RGB RLE (3 planes, 8 bpp, even-rounded bytes_per_line zero padding, escaped >=0xC0/runs, alpha dropped opaque). Probe reports container/format/video_codec pcx, image_bits_per_channel, image_channels (1 indexed/3 rgb/4 rgba), image_color_type (indexed/rgb/rgba), and image_compression (raw/rle); bounds 16,384 side, 64 Mi pixels, 256 MiB input/output/working scanline data; engine assets report image_pcx. PICT (.pict/.pct) decodes Apple QuickDraw v1/v2 streams from 512-byte-padded, 4-byte PICT-prefixed, or trimmed records with big-endian picture frames, version stanzas (v2 0xFFFE/0xFFFF HeaderOp, v1 11 01 and padded form), NOP/Clip/Version/HeaderOp/Short+LongComment/EndOfPicture and BitsRect/Rgn, PackBitsRect/Rgn, DirectBitsRect/Rgn opcodes: 1-bit BitMap, indexed 1/2/4/8-bit PixMaps with value/position ColorTables, and DirectBits 16/24/32-bit packTypes 0-4 (raw RGB555, XRGB/ARGB, 24-bit RGB, PackBits16, planar PackBits RGB/ARGB) rasterized onto a white RGBA8 canvas with region/clip masks, srcRect crop, and dstRect placement, rejecting malformed PackBits/regions/rowBytes/trailing data as typed decode and unsupported opcodes/layouts as typed unsupported; deterministic encode writes 512-byte-padded PICT v2 with 72 dpi HeaderOp and DirectBitsRect packType 4 planar PackBits RGB dropping alpha opaque (width limited to 4095 by 14-bit rowBytes); probe reports container/format/video_codec pict with image_bits_per_channel/channels/color_type/compression; engine assets report image_pict.",
             "PNG supports RGBA8 stills/sequences and bounded 16-bit APIs (Png16Frame/decode_png16/encode_png16 raw straight-alpha sRGB-encoded RGBA16; decode_png_hdr/encode_png_hdr linear HdrFrame via sRGB EOTF/OETF with linear RGB clamped to [0,1], highlights clip, linear alpha without premultiplication; embedded iCCP/sRGB/gAMA/cHRM profiles ignored). 16-bit PNG decode accepts 16-bit grayscale/grayscale_alpha/rgb/rgba (interlaced or not) and rejects 1/2/4/8-bit/indexed typed unsupported; encode_png16 writes deterministic 16-bit RGBA. codec probe adds image_bits_per_channel/image_color_type; codec convert .png --bit-depth 8|16 preserves 16-bit PNG inputs, upsamples 8-bit sRGB by v*257, and clamp+OETF-converts EXR/HDR; codec frames and engine PNG assets normalize 16-bit PNG to RGBA8 (high byte); bounds 16,384 side, 64 Mi pixels, 256 MiB input/output, 64 MiB png intermediate buffers, RGBA16 <=33,554,432 px, linear HdrFrame <=16,777,216 px; APNG remains RGBA8.",
             "DDS (.dds) decodes legacy uncompressed bitmask formats (A8R8G8B8/X8R8G8B8/A8B8G8R8/X8B8G8R8, 24-bit RGB, 16-bit R5G6B5/A1R5G5B5/A4R4G4B4, generic contiguous masks, L8, A8 with A mask 0xFF or all-zero masks), DXT1/BC1, DXT3/BC2, DXT5/BC3, ATI1/BC4U (BC4 UNORM R only), ATI2/BC5U, and DX10 formats (R8G8B8A8/B8G8R8A8/B8G8R8X8 UNORM/SRGB, BC1/BC2/BC3 UNORM/SRGB, BC4_UNORM 80, BC5_UNORM 83, BC6H_UF16 95, BC6H_SF16 96, BC7_UNORM 98, BC7_UNORM_SRGB 99; DX10 OPAQUE forces output alpha 255 for uncompressed and BC1/BC2/BC3/BC7 blocks), decoding only the top-level mip with strict block bounds and odd-dimension crop; cubemaps, volume/array textures, signed BC4S/BC4_SNORM/BC5_SNORM, unsupported FourCC/DXGI formats (BC4_SNORM/BC5_SNORM/YUV/luminance-alpha), and premultiplied alpha are typed unsupported; encode writes deterministic uncompressed A8R8G8B8 32-bit BGRA preserving straight alpha; probe reports video_bits_per_pixel, video_pixel_format, and image_compression (raw/bc1/bc2/bc3/bc4/bc5/bc6h/bc7).",
             "KTX2 (.ktx2) decodes supercompressionScheme 0 2D single-face 8-bit uncompressed R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB vkFormat values (9/16/23/29/30/36/37/43/44/50) and block-compressed BC1_RGB/BC1_RGBA/BC3/BC4/BC5/BC6H/BC7 UNORM/SRGB (131/132/133/134/137/138/139/141/143/144/145/146) with typeSize 1, validated header/level index/KVD/DFD basic block (RGBSDA or BC1A/BC3/BC4/BC5/BC6H/BC7 color model, 1x1x1x1 or 4x4x1 blocks, 8/64/128-bit samples, level dimensions max(1, base >> level) with exact uncompressed texel sizes or block-aligned compressed sizes ceil(w/4)*ceil(h/4)*block_bytes), straight alpha, and level 0 output only (trailing mips validated then ignored); partial blocks crop odd/non-multiple-of-4 dimensions; SRGB formats require DFD transfer SRGB and linear alpha samples where an alpha sample exists; BasisLZ/Zstandard/ZLIB and other supercompression, VK_FORMAT_UNDEFINED, unsupported vkFormat values (including BC2/BC4_SNORM/BC5_SNORM/ETC/ASTC), premultiplied alpha, 1D/3D/array/cubemap textures are typed unsupported; encode writes deterministic uncompressed VK_FORMAT_R8G8B8A8_UNORM (37) with a minimal 92-byte basic DFD, no KVD/SGD, and top mip only; probe reports image_vk_format, image_type_size, image_mip_levels, video_bits_per_pixel, video_pixel_format (for example R8G8B8A8_UNORM, BC6H_UFLOAT, or BC7_SRGB), and image_compression (raw/bc1/bc3/bc4/bc5/bc6h/bc7).",
@@ -4756,6 +4769,16 @@ fn dispatch_codec(
                     let frame = ninocut_codec::decode_pcx(&bytes).map_err(codec_error)?;
                     (vec![frame], None)
                 }
+                ninocut_codec::ContainerFormat::Pict => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: PICT image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_pict(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
                 ninocut_codec::ContainerFormat::SunRaster => {
                     if audio_output.is_some() {
                         return Err(ErrorInfo::new(
@@ -4998,7 +5021,7 @@ fn dispatch_codec(
                 _ => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
-                        "codec frames accepts AVI, MP4, MPEG-TS, FLV, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, HDR, ICNS, AVIF, or HEIC/HEIF"
+                        "codec frames accepts AVI, MP4, MPEG-TS, FLV, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT, Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, HDR, ICNS, AVIF, or HEIC/HEIF"
                     ));
                 }
             };
@@ -6512,6 +6535,7 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::Xbm => "xbm",
         ninocut_codec::ContainerFormat::Xpm => "xpm",
         ninocut_codec::ContainerFormat::Pcx => "pcx",
+        ninocut_codec::ContainerFormat::Pict => "pict",
         ninocut_codec::ContainerFormat::SunRaster => "sunraster",
         ninocut_codec::ContainerFormat::SgiRgb => "sgi",
         ninocut_codec::ContainerFormat::Xwd => "xwd",
@@ -7125,6 +7149,7 @@ enum ConvertTarget {
     ImageXbm,
     ImageXpm,
     ImagePcx,
+    ImagePict,
     ImageSunRaster,
     ImageSgiRgb,
     ImageXwd,
@@ -7171,6 +7196,7 @@ impl ConvertTarget {
             | Self::ImageXbm
             | Self::ImageXpm
             | Self::ImagePcx
+            | Self::ImagePict
             | Self::ImageSunRaster
             | Self::ImageSgiRgb
             | Self::ImageXwd
@@ -7217,6 +7243,7 @@ impl ConvertTarget {
             Self::ImageXbm => "xbm",
             Self::ImageXpm => "xpm",
             Self::ImagePcx => "pcx",
+            Self::ImagePict => "pict",
             Self::ImageSunRaster => "sunraster",
             Self::ImageSgiRgb => "sgi",
             Self::ImageXwd => "xwd",
@@ -7271,6 +7298,7 @@ impl ConvertTarget {
             Self::ImageXbm => "xbm",
             Self::ImageXpm => "xpm",
             Self::ImagePcx => "pcx",
+            Self::ImagePict => "pict",
             Self::ImageSunRaster => "ras",
             Self::ImageSgiRgb => "sgi",
             Self::ImageXwd => "xwd",
@@ -7332,6 +7360,7 @@ fn decode_convert_image(
         ninocut_codec::ContainerFormat::Xbm => ninocut_codec::decode_xbm(bytes).map_err(codec_error),
         ninocut_codec::ContainerFormat::Xpm => ninocut_codec::decode_xpm(bytes).map_err(codec_error),
         ninocut_codec::ContainerFormat::Pcx => ninocut_codec::decode_pcx(bytes).map_err(codec_error),
+        ninocut_codec::ContainerFormat::Pict => ninocut_codec::decode_pict(bytes).map_err(codec_error),
         ninocut_codec::ContainerFormat::SunRaster => {
             ninocut_codec::decode_sunraster(bytes).map_err(codec_error)
         }
@@ -7453,6 +7482,7 @@ fn dispatch_codec_convert(
         "xbm" => ConvertTarget::ImageXbm,
         "xpm" => ConvertTarget::ImageXpm,
         "pcx" => ConvertTarget::ImagePcx,
+        "pict" | "pct" => ConvertTarget::ImagePict,
         "ras" | "sun" => ConvertTarget::ImageSunRaster,
         "sgi" | "rgb" => ConvertTarget::ImageSgiRgb,
         "xwd" => ConvertTarget::ImageXwd,
@@ -7521,7 +7551,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.pcx/.ras/.sun/.sgi/.rgb/.xwd/.dpx/.cin/.emf/.wmf/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac; ALAC-in-MP4 requires --codec alac)",
+                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.pcx/.pict/.pct/.ras/.sun/.sgi/.rgb/.xwd/.dpx/.cin/.emf/.wmf/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac; ALAC-in-MP4 requires --codec alac)",
                     destination.display()
                 ),
             ));
@@ -7712,6 +7742,7 @@ fn dispatch_codec_convert(
         ninocut_codec::ContainerFormat::Xbm => ("image", "xbm"),
         ninocut_codec::ContainerFormat::Xpm => ("image", "xpm"),
         ninocut_codec::ContainerFormat::Pcx => ("image", "pcx"),
+        ninocut_codec::ContainerFormat::Pict => ("image", "pict"),
         ninocut_codec::ContainerFormat::SunRaster => ("image", "sunraster"),
         ninocut_codec::ContainerFormat::SgiRgb => ("image", "sgi"),
         ninocut_codec::ContainerFormat::Xwd => ("image", "xwd"),
@@ -7832,7 +7863,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm (PBM/PGM/PPM/PAM/PNM), PSD, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, WebM/Matroska audio tracks, and ProRes MOV audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT (.pict/.pct), Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm (PBM/PGM/PPM/PAM/PNM), PSD, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, WebM/Matroska audio tracks, and ProRes MOV audio tracks",
                     input.display()
                 ),
             ));
@@ -7988,6 +8019,12 @@ fn dispatch_codec_convert(
             payload["width"] = serde_json::json!(frame.width());
             payload["height"] = serde_json::json!(frame.height());
             ninocut_codec::encode_pcx(&frame).map_err(codec_error)?
+        }
+        ConvertTarget::ImagePict => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            ninocut_codec::encode_pict(&frame).map_err(codec_error)?
         }
         ConvertTarget::ImageSunRaster => {
             let frame = decode_convert_image(container, &input_bytes)?;
