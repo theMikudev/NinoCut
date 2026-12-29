@@ -555,7 +555,7 @@ fn z_index_default_and_auto_keep_layout_and_serde_compatible() {
     assert_eq!(
         legacy_object.get("z_index"),
         Some(&serde_json::json!({ "integer": -4 })),
-        "serialized styled ComputedStyle must include z_index: {legacy}"
+        "serialized styled ComputedStyle must include z_index"
     );
     assert!(
         legacy_object.remove("z_index").is_some(),
