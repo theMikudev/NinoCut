@@ -1592,7 +1592,6 @@ struct ActiveFloat {
     x: f32,
     y: f32,
     width: f32,
-    height: f32,
     bottom: f32,
 }
 
@@ -2141,6 +2140,15 @@ impl<'a> Engine<'a> {
                     );
                 }
             }
+            if unsupported_reason.is_none() && !child_style.clear.is_none() {
+                let margins = used_margins(&child_style, content_width);
+                if let Some(clear_bottom) = self.clear_bottom(child_style.clear) {
+                    let required = (clear_bottom - content_y - margins.top).max(0.0);
+                    if required > cursor {
+                        cursor = required;
+                    }
+                }
+            }
             if unsupported_reason.is_none() && !child_style.float.is_none() {
                 match self.layout_float_child(
                     child,
@@ -2157,15 +2165,6 @@ impl<'a> Engine<'a> {
                     FloatChildOutcome::NormalFlow { advance } => {
                         cursor += advance;
                         continue;
-                    }
-                }
-            }
-            if unsupported_reason.is_none() && !child_style.clear.is_none() {
-                let margins = used_margins(&child_style, content_width);
-                if let Some(clear_bottom) = self.clear_bottom(child_style.clear) {
-                    let required = (clear_bottom - content_y - margins.top).max(0.0);
-                    if required > cursor {
-                        cursor = required;
                     }
                 }
             }
@@ -2459,12 +2458,6 @@ impl<'a> Engine<'a> {
             };
         }
         let mut y = outer_y;
-        if let Some(clear_bottom) = self.clear_bottom(style.clear) {
-            let needed = clear_bottom - margin_top;
-            if needed > y {
-                y = needed;
-            }
-        }
         let container_left = content_x;
         let container_right = content_x + content_width.max(0.0);
         let mut placed_x = match side {
@@ -2569,7 +2562,6 @@ impl<'a> Engine<'a> {
             x: placed_x,
             y,
             width: outer_width,
-            height: outer_height,
             bottom: y + outer_height,
         });
         FloatChildOutcome::Placed
@@ -4476,8 +4468,16 @@ impl<'a> Engine<'a> {
                 line_width = 0.0;
                 line_height = base_line_height.max(1.0);
                 line_has_content = false;
-                line_x = x;
-                line_available = available_width;
+                self.place_inline_line_start(
+                    &mut line_x,
+                    &mut line_available,
+                    &mut line_top,
+                    &mut total_height,
+                    x,
+                    available_width,
+                    line_height,
+                    0.0,
+                );
                 pieces.push_front(piece);
                 continue;
             }
