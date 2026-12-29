@@ -147,6 +147,7 @@ fn probe_classified(container: ContainerFormat, bytes: &[u8]) -> Result<MediaInf
         ContainerFormat::Avif => crate::avif::probe_avif(bytes),
         ContainerFormat::Heif => crate::heif::probe_heif(bytes),
         ContainerFormat::Qoi => crate::qoi::probe_qoi(bytes),
+        ContainerFormat::Jxl => crate::jxl::probe_jxl(bytes),
         ContainerFormat::Netpbm => crate::netpbm::probe_netpbm(bytes),
         ContainerFormat::Pcx => crate::pcx::probe_pcx(bytes),
         ContainerFormat::Pict => crate::pict::probe_pict(bytes),
@@ -221,6 +222,7 @@ fn probe_input_limit(container: ContainerFormat) -> Option<(usize, String)> {
         Avif => (PROBE_LIMIT_256_MIB, format!("AVIF input exceeds the {PROBE_LIMIT_256_MIB}-byte input limit")),
         Heif => (PROBE_LIMIT_256_MIB, format!("HEIF input exceeds the {PROBE_LIMIT_256_MIB}-byte input limit")),
         Qoi => (PROBE_LIMIT_256_MIB, format!("QOI input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Jxl => (PROBE_LIMIT_256_MIB, format!("JPEG XL input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
         Netpbm => (PROBE_LIMIT_256_MIB, format!("Netpbm input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
         Pcx => (PROBE_LIMIT_256_MIB, format!("PCX input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
         Pict => (PROBE_LIMIT_256_MIB, format!("PICT input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
@@ -388,7 +390,8 @@ pub fn probe_media_path(path: &Path) -> Result<MediaInfo, CodecError> {
         }
         ContainerFormat::Hdr
         | ContainerFormat::Netpbm
-        | ContainerFormat::Jpeg => {
+        | ContainerFormat::Jpeg
+        | ContainerFormat::Jxl => {
             if let Ok(info) = probe_classified(container, &prefix) {
                 return Ok(info);
             }

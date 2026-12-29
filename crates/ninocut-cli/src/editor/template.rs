@@ -61,7 +61,7 @@ const VARIATION_RESULT_SCHEMA: &str = "ninocut.template.variations/v1";
 
 const IMAGE_ASSET_EXTENSIONS: &[&str] = &[
     "png", "gif", "webp", "jpg", "jpeg", "bmp", "dds", "ktx2", "tga", "ico", "cur", "xbm", "xpm", "pcx", "pict", "pct", "dpx", "cin", "emf", "wmf", "xwd", "ras", "sun", "sgi", "rgb", "bw", "rgba",
-    "tif", "tiff", "exr", "hdr", "pic", "icns", "avif", "heic", "heif", "qoi", "pnm", "ppm",
+    "tif", "tiff", "exr", "hdr", "pic", "icns", "avif", "heic", "heif", "qoi", "jxl", "pnm", "ppm",
     "pgm", "pbm", "pam", "psd",
 ];
 const VIDEO_ASSET_EXTENSIONS: &[&str] = &[

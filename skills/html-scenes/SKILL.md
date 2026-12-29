@@ -775,7 +775,7 @@ M19 engine features are integrated as follows:
   atomic save.
 - **M24-M26 asset/render coverage:** accepted asset extensions include
   `png`, `gif`, `webp`, `jpg`, `jpeg`, `avif`, `heic`, `heif`, `qoi`, `pnm`, `ppm`, `pgm`, `pbm`, `pam`, `psd`, `glb`, `gltf`, `mp4`, `webm`,
-  `avi`, `wav`, `mp3`, `flac`, `ogg`, `oga`, `opus`; PNG/JPEG/HEIC/HEIF/QOI/Netpbm/PSD and single-frame
+  `avi`, `wav`, `mp3`, `flac`, `ogg`, `oga`, `opus`; PNG/JPEG/HEIC/HEIF/QOI/JPEG XL/Netpbm/PSD and single-frame
   GIF/WebP are still, multi-frame GIF/WebP store all frames/timing and animate
   deterministically on image nodes and timeline image clips (HTML frame export
   selects the timed frame; HTML markup URL images remain unsupported). Render

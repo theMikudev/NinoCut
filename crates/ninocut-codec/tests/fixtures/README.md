@@ -61,3 +61,68 @@
 - Format: lossless Huffman JPEG (SOF3), 64x48, 1 component, precision 12.
 - SHA-256: 599F10A509921E02F6551A0FA85731D86CB5D8A505FAACDC96B9B0A0E27BF469
 - Purpose: deterministic offline 12-bit lossless grayscale scaling fixture.
+
+## `jxl_rgb8_raw.jxl`
+
+- Source: deterministic synthetic RGB8 test fixture generated for NinoCut
+  with libjxl (via FFmpeg 9.0 `-c:v libjxl -distance 0`, lossless) from an 8x8
+  RGB24 pattern with R=32*x, G=32*y, B=128+x+y; committed as project test data
+  under the repository MIT license.
+- Format: raw JPEG XL codestream (`ff 0a`), 8x8, 8-bit, 3-channel RGB, opaque.
+- SHA-256: 1F6A6C8A6DCC264E58B932E2C44A07258E7BBF563CF3F22E51216FF6B6638B8B
+- Purpose: deterministic raw-codestream RGB decode fixture. Every pixel is
+  RGBA (32*x, 32*y, 128+x+y, 255), so (0,0)=(0,0,128,255),
+  (1,0)=(32,0,129,255), (0,1)=(0,32,128,255), and (7,7)=(224,224,142,255).
+
+## `jxl_rgb8_box.jxl`
+
+- Source: original handcrafted JXL box container generated for NinoCut:
+  signature box (`JXL \x0d\x0a\x87\x0a`), `ftyp` box (brand `jxl `), and one
+  `jxlc` box wrapping the exact codestream from `jxl_rgb8_raw.jxl`. Contains
+  no third-party data beyond that fixture and is committed as project test
+  data under the repository MIT license.
+- Format: JPEG XL box container, 8x8, 8-bit, 3-channel RGB, opaque.
+- SHA-256: EAA6871449A0DA439E88A2DD916E3C0B8340A312FBBBC9CFFC5775D3ABE38DED
+- Purpose: deterministic box-container classification and decode fixture;
+  must decode identically to `jxl_rgb8_raw.jxl`.
+
+## `jxl_alpha_straight.jxl`
+
+- Source: [JPEG XL conformance test corpus](https://github.com/libjxl/conformance)
+  `alpha_nonpremultiplied/input.jxl` (Copyright the JPEG XL Project Authors,
+  BSD-style license); copied unchanged as test data.
+- Format: raw JPEG XL codestream, 1024x1024, 12-bit, 4 channels (RGB plus
+  straight alpha).
+- SHA-256: 15ACBE3EDBFD5A75C7609726AE60526FFC812642B5DD6BE8475F0B990CE9B1DB
+- Purpose: deterministic straight-alpha 12-bit decode fixture. Samples within
+  +/-1 per channel: (0,0)=(0,0,0,0), (512,512)=(255,128,128,128),
+  (256,256)=(128,64,64,64), (768,256)=(255,191,191,64),
+  (256,768)=(128,64,64,191), (768,768)=(255,191,191,191),
+  (1023,1023)=(255,255,255,255).
+
+## `jxl_alpha_associated.jxl`
+
+- Source: [JPEG XL conformance test corpus](https://github.com/libjxl/conformance)
+  `alpha_premultiplied/input.jxl` (Copyright the JPEG XL Project Authors,
+  BSD-style license); copied unchanged as test data.
+- Format: raw JPEG XL codestream, 1024x1024, 12-bit RGB with 16-bit associated
+  (premultiplied) alpha.
+- SHA-256: 5028E630DC358BF4031CBF06E8A80F2BFBFA21FD0D088AF74D83B473D3DD540A
+- Purpose: deterministic associated-alpha decode fixture verifying
+  un-premultiplication to straight alpha. Samples within +/-3 per channel:
+  (512,512)=(255,128,127,128), (256,256)=(127,65,64,64),
+  (768,256)=(255,193,188,64), (256,768)=(128,64,64,191),
+  (768,768)=(255,192,192,191), (1023,1023)=(255,255,255,255). Pixels with
+  alpha 0 have arbitrary straight-alpha colour and are not asserted.
+
+## `jxl_grayscale8.jxl`
+
+- Source: [JPEG XL conformance test corpus](https://github.com/libjxl/conformance)
+  `grayscale/input.jxl` (Copyright the JPEG XL Project Authors, BSD-style
+  license); copied unchanged as test data.
+- Format: raw JPEG XL codestream, 200x200, 8-bit grayscale with embedded grey
+  ICC colour metadata.
+- SHA-256: 78FBBBA852E99946D187DCF0BCBD7FB0E7C22BE2F0852523AAAE6ED91E7E3C39
+- Purpose: deterministic grayscale decode fixture with embedded colour
+  metadata; decoded opaque RGBA8 expands the single channel equally, with
+  (0,0)=(0,0,0,255) and (199,199)=(255,255,255,255).
