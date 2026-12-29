@@ -1463,6 +1463,7 @@ impl FrameExporter<'_> {
                                         &compilation,
                                         eval.local_bounds,
                                         eval.effective_opacity,
+                                        self.renderer.text_renderer(),
                                     )?;
                                 let mut css = Css::new();
                                 css.push("position", "absolute");

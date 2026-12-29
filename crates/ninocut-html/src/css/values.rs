@@ -14,7 +14,7 @@ use crate::style::{
     FlexWrap, FontStyle, GradientStop, GridAutoFlow, GridLine, GridPlacement, IterationCount,
     JustifyContent, LineHeight, LinearGradient, OutlineStyle, Overflow, OverflowWrap, Position,
     RadialGradient, RadialShape, Radius, TextAlign, TextDecorationLine, TextDecorationStyle,
-    TextDecorationThickness, TextTransform, TextShadow, TextUnderlineOffset, TrackSize,
+    TextDecorationThickness, TextOverflow, TextTransform, TextShadow, TextUnderlineOffset, TrackSize,
     TransformOp, VerticalAlign, Visibility, WhiteSpace, WordBreak, ZIndex,
 };
 
@@ -102,6 +102,7 @@ pub enum PropertyId {
     WordBreak,
     Opacity,
     Overflow,
+    TextOverflow,
     Transform,
     BoxShadow,
     TextShadow,
@@ -213,6 +214,7 @@ impl PropertyId {
             Self::WordBreak => "word-break",
             Self::Opacity => "opacity",
             Self::Overflow => "overflow",
+            Self::TextOverflow => "text-overflow",
             Self::Transform => "transform",
             Self::BoxShadow => "box-shadow",
             Self::TextShadow => "text-shadow",
@@ -324,6 +326,7 @@ impl PropertyId {
             "word-break" => Self::WordBreak,
             "opacity" => Self::Opacity,
             "overflow" => Self::Overflow,
+            "text-overflow" => Self::TextOverflow,
             "transform" => Self::Transform,
             "box-shadow" => Self::BoxShadow,
             "text-shadow" => Self::TextShadow,
@@ -474,6 +477,7 @@ pub enum PropertyValue {
     WordBreak(WordBreak),
     Opacity(f32),
     Overflow(Overflow),
+    TextOverflow(TextOverflow),
     Transform(Vec<TransformOp>),
     BoxShadow(Vec<BoxShadow>),
     TextShadow(Vec<TextShadow>),
@@ -3230,6 +3234,63 @@ fn parse_overflow(components: &[Component], property: &str) -> Result<PropertyVa
     }
 }
 
+fn parse_text_overflow(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let tokens = trim(components);
+    if tokens.is_empty() {
+        return Err(ValueError::invalid(property, "expected a text-overflow keyword"));
+    }
+    let groups = split_whitespace(components);
+    if groups.len() > 1 {
+        let all_keywords = groups.iter().all(|group| {
+            matches!(
+                single(group),
+                Some(Component::Ident(value))
+                    if value.eq_ignore_ascii_case("clip") || value.eq_ignore_ascii_case("ellipsis")
+            )
+        });
+        if groups.len() == 2 && all_keywords {
+            return Err(ValueError::unsupported(
+                property,
+                "two-value text-overflow is outside the supported subset",
+            ));
+        }
+        return Err(ValueError::invalid(
+            property,
+            "expected a single text-overflow keyword",
+        ));
+    }
+    let Some(component) = single(tokens) else {
+        return Err(ValueError::invalid(property, "expected a single text-overflow keyword"));
+    };
+    match component {
+        Component::Ident(value) => {
+            let keyword = value.to_ascii_lowercase();
+            match keyword.as_str() {
+                "clip" => Ok(PropertyValue::TextOverflow(TextOverflow::Clip)),
+                "ellipsis" => Ok(PropertyValue::TextOverflow(TextOverflow::Ellipsis)),
+                "inherit" | "initial" | "unset" | "revert" | "revert-layer" => Err(
+                    ValueError::unsupported(
+                        property,
+                        format!("text-overflow: {value} CSS-wide keyword is outside the supported subset"),
+                    ),
+                ),
+                other => Err(ValueError::unsupported(
+                    property,
+                    format!("text-overflow: {other} is outside the supported subset"),
+                )),
+            }
+        }
+        Component::Function(name, _) => Err(ValueError::unsupported(
+            property,
+            format!("text-overflow: {name}() is outside the supported subset"),
+        )),
+        _ => Err(ValueError::invalid(
+            property,
+            "expected a text-overflow keyword",
+        )),
+    }
+}
+
 fn parse_font_weight(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
     match single(components) {
         Some(Component::Ident(value)) if value.eq_ignore_ascii_case("normal") => {
@@ -3687,6 +3748,7 @@ pub(crate) fn parse_property(
         PropertyId::WordBreak => parse_word_break(components, name),
         PropertyId::Opacity => parse_opacity(components, name),
         PropertyId::Overflow => parse_overflow(components, name),
+        PropertyId::TextOverflow => parse_text_overflow(components, name),
         PropertyId::Transform => parse_transform(components, context, name),
         PropertyId::BoxShadow => parse_box_shadow(components, context, name),
         PropertyId::TextShadow => parse_text_shadow(components, context, name),

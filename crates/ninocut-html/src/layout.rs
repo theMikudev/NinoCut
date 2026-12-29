@@ -585,6 +585,152 @@ fn fitting_prefix_metrics(
     }
 }
 
+/// U+2026 horizontal ellipsis inserted by single-line `text-overflow: ellipsis`.
+pub const TEXT_OVERFLOW_ELLIPSIS: &str = "\u{2026}";
+
+/// Tolerance shared with inline layout when comparing measured advances.
+const TEXT_OVERFLOW_TOLERANCE: f32 = 0.01;
+
+/// One laid-out single-line text fragment considered for ellipsis planning.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextOverflowFragment<'a> {
+    /// Laid-out text of the fragment, after text-transform and whitespace
+    /// processing.
+    pub text: &'a str,
+    /// Left edge of the fragment in layout page coordinates.
+    pub x: f32,
+    /// Style used to measure, shape, and paint the fragment.
+    pub style: &'a TextStyle,
+}
+
+/// Ellipsis placement produced by [`plan_text_overflow`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextOverflowEllipsis {
+    /// Index into the input fragments of the first truncated fragment.
+    pub fragment_index: usize,
+    /// Left edge of the ellipsis glyph in layout page coordinates.
+    pub x: f32,
+    /// Measured advance width of the ellipsis glyph.
+    pub width: f32,
+}
+
+/// Deterministic single-line `text-overflow: ellipsis` plan for one line.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TextOverflowPlan {
+    /// Leading bytes kept for each input fragment, in input order.
+    pub kept_bytes: Vec<usize>,
+    /// Ellipsis glyph placement when one is painted.
+    pub ellipsis: Option<TextOverflowEllipsis>,
+    /// Whether at least one fragment overflows the content right edge.
+    pub overflowing: bool,
+}
+
+/// Plan single-line `text-overflow: ellipsis` for laid-out text fragments.
+///
+/// Fragments must be ordered visually from left to right in layout page
+/// coordinates. Each fragment starts at its laid-out `x`; measured advances
+/// decide fit so gaps between inline boxes are preserved. Fragments are kept
+/// whole while their right edge fits inside `content` (with the layout 0.01px
+/// tolerance). At the first overflowing fragment, the longest UTF-8
+/// scalar-boundary prefix whose measured width plus the U+2026 ellipsis width
+/// fits between the fragment's left edge and the content right edge is kept;
+/// all later fragments keep zero bytes. The ellipsis uses the first truncated
+/// fragment's style and is placed at `fragment.x + prefix_width`. If even the
+/// ellipsis does not fit, no ellipsis is produced. Non-finite fragment
+/// positions or content edges leave every fragment unchanged. When nothing
+/// overflows, every byte is kept and no ellipsis is produced.
+#[must_use]
+pub fn plan_text_overflow(
+    fragments: &[TextOverflowFragment<'_>],
+    content: Rect,
+    measurer: &dyn TextMeasurer,
+) -> TextOverflowPlan {
+    let unchanged = || TextOverflowPlan {
+        kept_bytes: fragments
+            .iter()
+            .map(|fragment| fragment.text.len())
+            .collect(),
+        ellipsis: None,
+        overflowing: false,
+    };
+    let content_right = content.x + content.width;
+    if !content_right.is_finite() || !content.y.is_finite() || !content.height.is_finite() {
+        return unchanged();
+    }
+    if fragments.iter().any(|fragment| !fragment.x.is_finite()) {
+        return unchanged();
+    }
+    let mut plan = unchanged();
+    for (index, fragment) in fragments.iter().enumerate() {
+        let full_width =
+            clamped_measured_width(measurer.measure(fragment.text, fragment.style).width);
+        if fragment.x + full_width <= content_right + TEXT_OVERFLOW_TOLERANCE {
+            continue;
+        }
+        plan.overflowing = true;
+        for kept in plan.kept_bytes.iter_mut().skip(index) {
+            *kept = 0;
+        }
+        let remaining = content_right - fragment.x;
+        let ellipsis_width = clamped_measured_width(
+            measurer
+                .measure(TEXT_OVERFLOW_ELLIPSIS, fragment.style)
+                .width,
+        );
+        if !remaining.is_finite()
+            || remaining < 0.0
+            || ellipsis_width > remaining + TEXT_OVERFLOW_TOLERANCE
+        {
+            return plan;
+        }
+        let prefix_budget = remaining - ellipsis_width;
+        let (kept, prefix_width) =
+            longest_fitting_prefix(fragment.text, prefix_budget, fragment.style, measurer);
+        plan.kept_bytes[index] = kept;
+        plan.ellipsis = Some(TextOverflowEllipsis {
+            fragment_index: index,
+            x: fragment.x + prefix_width,
+            width: ellipsis_width,
+        });
+        return plan;
+    }
+    plan
+}
+
+/// Longest UTF-8 scalar-boundary prefix whose measured width fits in
+/// `budget` (with the layout 0.01px tolerance), together with its width.
+fn longest_fitting_prefix(
+    text: &str,
+    budget: f32,
+    style: &TextStyle,
+    measurer: &dyn TextMeasurer,
+) -> (usize, f32) {
+    if text.is_empty() || !budget.is_finite() || budget < -TEXT_OVERFLOW_TOLERANCE {
+        return (0, 0.0);
+    }
+    if prefix_widths_may_shrink(style) {
+        let mut best_len = 0usize;
+        let mut best_width = 0.0f32;
+        for (offset, character) in text.char_indices() {
+            let len = offset + character.len_utf8();
+            if len >= text.len() {
+                break;
+            }
+            let width = clamped_measured_width(measurer.measure(&text[..len], style).width);
+            if width <= budget + TEXT_OVERFLOW_TOLERANCE {
+                best_len = len;
+                best_width = width;
+            }
+        }
+        (best_len, best_width)
+    } else {
+        match fitting_prefix_metrics(text, budget.max(0.0), style, measurer) {
+            Some((len, metrics)) => (len, metrics.width.max(0.0)),
+            None => (0, 0.0),
+        }
+    }
+}
+
 /// Widest single Unicode scalar (non-whitespace) for min-content sizing when
 /// breaks are allowed between any two characters.
 fn widest_scalar_width(text: &str, style: &TextStyle, measurer: &dyn TextMeasurer) -> f32 {

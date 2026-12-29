@@ -573,7 +573,7 @@ pub use style::{
     Easing, Edges, FlexDirection, FlexWrap, FontStyle, GradientStop, GridAutoFlow, GridLine,
     GridPlacement, IterationCount, JustifyContent, LineHeight, LinearGradient, OutlineStyle,
     Overflow, OverflowWrap, Position, RadialGradient, RadialShape, Radius, Size, TextAlign,
-    TextDecoration, TextDecorationLine, TextDecorationStyle, TextDecorationThickness, TextShadow,
-    TextTransform, TextStyle, TextUnderlineOffset, TrackSize, TransformOp, TransitionSpec,
+    TextDecoration, TextDecorationLine, TextDecorationStyle, TextDecorationThickness, TextOverflow,
+    TextShadow, TextTransform, TextStyle, TextUnderlineOffset, TrackSize, TransformOp, TransitionSpec,
     VerticalAlign, Visibility, WhiteSpace, WordBreak, ZIndex,
 };
