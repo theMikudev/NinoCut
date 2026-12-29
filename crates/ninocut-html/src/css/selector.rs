@@ -297,7 +297,7 @@ fn nth_argument_text(inner: &[Component]) -> Option<String> {
                 out.push_str(value);
                 after_n = value.ends_with('n') || value.ends_with('N');
             }
-            Component::Number(value) => {
+            Component::Number(value, _) => {
                 if after_n && *value >= 0.0 {
                     out.push('+');
                 }

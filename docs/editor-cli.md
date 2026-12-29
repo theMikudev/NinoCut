@@ -751,6 +751,15 @@ pivot:
   and skip their own paint; descendant `visibility: visible` overrides paint,
   and hidden descendants of visible boxes stay unpainted. See the `html-scenes`
   skill.
+  Non-inherited `z-index` v1 (initial `auto`) accepts case-insensitive `auto`
+  or a signed decimal integer within the `i32` range; floats, exponents,
+  percentages, units, malformed or multiple-token values, and out-of-range
+  integers report `html_invalid_value`, while CSS-wide keywords and functions
+  report `html_unsupported_value`, both falling back to the previous
+  declaration or initial `auto`. Integers apply to positioned boxes and direct
+  flex/grid items, create a stacking context, and order participating boxes at
+  the nearest stacking context; see the CSS z-index v1 note below. See the
+  `html-scenes` skill.
   CSS letter-spacing v1 supports the inherited `letter-spacing` property:
   initial `normal` and explicit `normal` compute to `0px`; author values
   are signed `px`/`em`/`rem` lengths or `calc()` (`em`/`rem` resolve
@@ -935,6 +944,37 @@ pivot:
   approximate visibility parity feature. Limits: `collapse` is unsupported
   and there is no table-collapse/grid visibility grouping beyond per-element
   inheritance and override. See the `html-scenes` skill.
+  CSS z-index v1 supports the non-inherited `z-index` property (initial
+  `auto`, not inherited) with case-insensitive `auto` or a signed decimal
+  integer within the `i32` range. Floats, exponents, percentages, units,
+  malformed or multiple-token values, and out-of-range integers report
+  `html_invalid_value`; CSS-wide keywords (`inherit`/`initial`/`unset`/
+  `revert`/`revert-layer`) and functions report `html_unsupported_value`; both
+  fall back to the previous declaration or initial `auto`, and supported
+  values never emit `html_unsupported_property`. Duplicate declarations,
+  `!important`, specificity, `var()`, and forced states use the existing
+  cascade. `z-index` never changes layout geometry, and no `z-index` or all
+  `auto` stays pixel-identical. `auto` creates no stacking context and keeps
+  legacy paint order. An integer applies only to positioned boxes
+  (`relative`/`absolute`/`fixed`) and direct flex/grid items; it creates a
+  stacking context whose subtree paints atomically, ordered among
+  participating boxes at the nearest stacking context: negative values
+  ascending below in-flow content, then flow content, then zero/positive
+  values ascending above flow, with ties keeping document/paint order.
+  Unpositioned non-flex/grid boxes with an integer value are a paint-order
+  no-op. Existing opacity `< 1` paint groups act as local ordering boundaries
+  (descendant z-index stays inside the group, and a participating opacity box
+  still orders as a whole at its parent context). Appended rendering applies
+  this static paint order; materialization reorders direct child element
+  groups deterministically using the same negative/flow/non-negative key with
+  stable ties, but native scene nodes carry no z-index semantics and nested
+  participant descendants are not hoisted out of their parent group (render
+  statically for full nested-context ordering). HTML frame semantic export
+  emits computed `z-index` declarations for integer elements and omits `auto`,
+  adding no approximate z-index parity feature. Limits: table cells/columns,
+  isolation, will-change, and extra stacking contexts from transform,
+  filter, contain, or other properties (beyond the existing opacity paint
+  group boundary) are not modeled. See the `html-scenes` skill.
   CSS borders v1 supports `border`, per-side `border-top/right/bottom/left`,
   `border-width/style/color` shorthands and longhands with `solid`,
   `dashed`, `dotted`, `none`, and `hidden` (`hidden` behaves as `none`;

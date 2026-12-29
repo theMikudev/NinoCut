@@ -15,7 +15,10 @@ pub(crate) enum Component {
     String(String),
     Url(String),
     Delim(char),
-    Number(f32),
+    /// Numeric token: numeric value and the exact integer value when the
+    /// source token is a CSS integer (no decimal point, exponent, or
+    /// out-of-range value).
+    Number(f32, Option<i32>),
     Percentage(f32),
     Dimension(f32, String),
     Whitespace,
@@ -73,12 +76,33 @@ pub(crate) fn components(input: &str) -> Result<Vec<Component>, ComponentError> 
     parse_component_list(&mut parser, 0)
 }
 
+fn css_integer_literal(raw: &str) -> Option<i32> {
+    let bytes = raw.as_bytes();
+    let (negative, digits) = match bytes.split_first()? {
+        (b'-', rest) => (true, rest),
+        (b'+', rest) => (false, rest),
+        _ => (false, bytes),
+    };
+    if digits.is_empty() || !digits.iter().all(|digit| digit.is_ascii_digit()) {
+        return None;
+    }
+    let mut magnitude = 0_i64;
+    for digit in digits {
+        magnitude = magnitude
+            .checked_mul(10)?
+            .checked_add(i64::from(digit - b'0'))?;
+    }
+    let value = if negative { -magnitude } else { magnitude };
+    i32::try_from(value).ok()
+}
+
 fn parse_component_list(
     parser: &mut Parser<'_>,
     depth: usize,
 ) -> Result<Vec<Component>, ComponentError> {
     let mut out = Vec::new();
     loop {
+        let start = parser.position();
         let token = match parser.next_including_whitespace_and_comments() {
             Ok(token) => token.clone(),
             Err(_) => break,
@@ -92,7 +116,13 @@ fn parse_component_list(
             Token::UnquotedUrl(value) => Component::Url(value.to_string()),
             Token::BadUrl(_) | Token::BadString(_) => Component::Invalid,
             Token::Delim(character) => Component::Delim(character),
-            Token::Number { value, .. } => Component::Number(value),
+            Token::Number { value, .. } => {
+                // cssparser clamps out-of-range integer tokens to `i32::MAX`
+                // or `i32::MIN`; recover the exact i32 value from the raw
+                // token so `z-index` can reject values outside the range.
+                let raw = parser.slice_from(start);
+                Component::Number(value, css_integer_literal(raw))
+            }
             Token::Percentage { unit_value, .. } => Component::Percentage(unit_value),
             Token::Dimension { value, unit, .. } => {
                 Component::Dimension(value, unit.to_string())
@@ -228,7 +258,7 @@ pub(crate) fn serialize(components: &[Component]) -> String {
                 out.push(')');
             }
             Component::Delim(character) => out.push(*character),
-            Component::Number(value) => out.push_str(&format_number(*value)),
+            Component::Number(value, _) => out.push_str(&format_number(*value)),
             Component::Percentage(fraction) => {
                 out.push_str(&format_number(fraction * 100.0));
                 out.push('%');
@@ -359,9 +389,18 @@ pub(crate) fn strip_important(components: Vec<Component>) -> (Vec<Component>, bo
 /// Parse an integer from a single component.
 pub(crate) fn integer(component: &Component) -> Option<i32> {
     match component {
-        Component::Number(value) if value.fract() == 0.0 && value.abs() <= i32::MAX as f32 => {
+        Component::Number(value, _) if value.fract() == 0.0 && value.abs() <= i32::MAX as f32 => {
             Some(*value as i32)
         }
+        _ => None,
+    }
+}
+
+/// Parse a strict CSS integer token (rejects floats such as `1.0` and
+/// out-of-range values).
+pub(crate) fn strict_integer(component: &Component) -> Option<i32> {
+    match component {
+        Component::Number(_, Some(value)) => Some(*value),
         _ => None,
     }
 }
@@ -369,7 +408,7 @@ pub(crate) fn integer(component: &Component) -> Option<i32> {
 /// Parse a finite number from a single component.
 pub(crate) fn number(component: &Component) -> Option<f32> {
     match component {
-        Component::Number(value) if value.is_finite() => Some(*value),
+        Component::Number(value, _) if value.is_finite() => Some(*value),
         _ => None,
     }
 }
