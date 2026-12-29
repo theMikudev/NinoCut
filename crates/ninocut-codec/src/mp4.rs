@@ -911,6 +911,224 @@ fn build_flac_audio_trak(
     Ok(mp4_box(b"trak", &payload))
 }
 
+const MAX_OPUS_MP4_PCM_SAMPLES: u64 = 64_000_000;
+const OPUS_MP4_SAMPLE_RATE: u32 = 48_000;
+
+/// Encode PCM16 48 kHz Opus audio (1-8 channels, quality 0..=100) as a
+/// deterministic Opus-in-M4A ISO BMFF file.
+///
+/// The file uses the `M4A `/`isom`/`mp42` `ftyp` compatible brands, a
+/// single audio track (`soun`/`SoundHandler`), and an `Opus` sample entry
+/// carrying a version-0 `dOps` OpusSpecificBox. Mono/stereo use mapping
+/// family 0; 3-8 channels use mapping family 1 with the stream layout produced
+/// by the native Opus encoder. One Opus packet is one MP4 sample in `mdat`
+/// (one sample per chunk via `stsc`/`stco`); `stts` uses a 48000 Hz media
+/// timescale with 960-sample packet durations and a trimmed final sample so
+/// the total sample duration equals pre-skip plus the exact input frame count.
+pub fn encode_opus_m4a(audio: &AudioBuffer, quality: u8) -> Result<Vec<u8>, CodecError> {
+    encode_opus_wrapper_mp4(audio, quality, Mp4AudioBrand::M4a)
+}
+
+/// Encode PCM16 48 kHz Opus audio (1-8 channels, quality 0..=100) as a
+/// deterministic Opus-in-MP4 ISO BMFF file (`isom`/`isom`/`mp41` `ftyp`).
+///
+/// Uses the same audio-only single-track `Opus`/`dOps` layout, pre-skip and
+/// sample-duration trimming as [`encode_opus_m4a`]. No video track is written.
+pub fn encode_opus_mp4(audio: &AudioBuffer, quality: u8) -> Result<Vec<u8>, CodecError> {
+    encode_opus_wrapper_mp4(audio, quality, Mp4AudioBrand::Iso)
+}
+
+fn encode_opus_wrapper_mp4(
+    audio: &AudioBuffer,
+    quality: u8,
+    brand: Mp4AudioBrand,
+) -> Result<Vec<u8>, CodecError> {
+    let encoded = crate::opus::encode_opus_ogg(audio, quality)?;
+    let packet_count = encoded.packets.len();
+    if packet_count == 0 || encoded.input_samples == 0 || encoded.channels == 0 {
+        return Err(CodecError::Encode(
+            "Opus-in-MP4 encoding requires audio samples".to_string(),
+        ));
+    }
+    if packet_count > MAX_MP4_SAMPLES {
+        return Err(CodecError::Unsupported(
+            "MP4 has more than 1000000 samples".to_string(),
+        ));
+    }
+    let head = crate::opus::parse_opus_head_ogg(&encoded.opus_head)?;
+    if head.channels != encoded.channels {
+        return Err(CodecError::Encode(
+            "Opus encoder header channel count disagrees with input".to_string(),
+        ));
+    }
+    let frame_samples = crate::opus::OPUS_FRAME_SAMPLES as u64;
+    let packet_count_u64 = packet_count as u64;
+    let decoded_samples = packet_count_u64
+        .checked_mul(frame_samples)
+        .ok_or_else(|| CodecError::Unsupported("Opus packet count overflows".to_string()))?;
+    let total_duration = u64::from(head.pre_skip)
+        .checked_add(encoded.input_samples)
+        .ok_or_else(|| CodecError::Unsupported("Opus sample count overflows".to_string()))?;
+    if total_duration == 0 || total_duration > decoded_samples {
+        return Err(CodecError::Encode(
+            "Opus encoder produced an inconsistent packet timeline".to_string(),
+        ));
+    }
+    let leading_duration = (packet_count_u64 - 1)
+        .checked_mul(frame_samples)
+        .ok_or_else(|| CodecError::Unsupported("Opus sample count overflows".to_string()))?;
+    let last_duration = total_duration
+        .checked_sub(leading_duration)
+        .ok_or_else(|| CodecError::Encode("Opus final sample duration underflows".to_string()))?;
+    if last_duration == 0 || last_duration > frame_samples {
+        return Err(CodecError::Encode(
+            "Opus final sample duration is out of range".to_string(),
+        ));
+    }
+    let last_duration_u32 = u32::try_from(last_duration)
+        .map_err(|_| CodecError::Unsupported("Opus sample duration overflows".to_string()))?;
+    let mut durations = vec![crate::opus::OPUS_FRAME_SAMPLES as u32; packet_count];
+    durations[packet_count - 1] = last_duration_u32;
+    let media_duration = u32::try_from(total_duration)
+        .map_err(|_| CodecError::Unsupported("MP4 Opus duration exceeds 32 bits".to_string()))?;
+    let duration_ms = encoded
+        .input_samples
+        .checked_mul(u64::from(MOVIE_TIMESCALE))
+        .ok_or_else(|| CodecError::Encode("MP4 duration overflows".to_string()))?
+        / u64::from(OPUS_MP4_SAMPLE_RATE);
+    let sample_entry = opus_sample_entry(&head)?;
+    let stsd = opus_stsd(&sample_entry);
+    let packet_refs: Vec<&[u8]> = encoded.packets.iter().map(Vec::as_slice).collect();
+    assemble_m4a(&packet_refs, duration_ms, brand, |sizes, offsets, duration| {
+        build_opus_audio_trak(
+            &durations,
+            media_duration,
+            &stsd,
+            sizes,
+            offsets,
+            duration,
+        )
+    })
+}
+
+fn opus_dops(head: &crate::opus::OpusHead) -> Result<Vec<u8>, CodecError> {
+    let pre_skip = u16::try_from(head.pre_skip)
+        .map_err(|_| CodecError::Unsupported("Opus pre-skip exceeds 16 bits".to_string()))?;
+    let mut payload = Vec::with_capacity(21 + head.channel_mapping.as_ref().map_or(0, Vec::len));
+    payload.push(0);
+    payload.push(
+        u8::try_from(head.channels)
+            .map_err(|_| CodecError::Unsupported("Opus channel count exceeds 8 bits".to_string()))?,
+    );
+    put_u16(&mut payload, pre_skip);
+    payload.extend_from_slice(&head.input_sample_rate.to_be_bytes());
+    payload.extend_from_slice(&0i16.to_be_bytes());
+    match &head.channel_mapping {
+        None => payload.push(0),
+        Some(mapping) => {
+            payload.push(1);
+            payload.push(head.stream_count);
+            payload.push(head.coupled_count);
+            payload.extend_from_slice(mapping);
+        }
+    }
+    Ok(mp4_box(b"dOps", &payload))
+}
+
+fn opus_sample_entry(head: &crate::opus::OpusHead) -> Result<Vec<u8>, CodecError> {
+    let mut entry = Vec::new();
+    entry.extend_from_slice(&[0u8; 6]);
+    put_u16(&mut entry, 1);
+    put_u16(&mut entry, 0);
+    put_u16(&mut entry, 0);
+    put_u32(&mut entry, 0);
+    put_u16(&mut entry, head.channels);
+    put_u16(&mut entry, 16);
+    put_u16(&mut entry, 0);
+    put_u16(&mut entry, 0);
+    put_u32(&mut entry, OPUS_MP4_SAMPLE_RATE << 16);
+    entry.extend_from_slice(&opus_dops(head)?);
+    Ok(mp4_box(b"Opus", &entry))
+}
+
+fn opus_stsd(entry: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    put_u32(&mut payload, 1);
+    payload.extend_from_slice(entry);
+    full_box(b"stsd", 0, 0, &payload)
+}
+
+fn build_opus_audio_trak(
+    durations: &[u32],
+    media_duration: u32,
+    stsd: &[u8],
+    sizes: &[u32],
+    offsets: &[u32],
+    duration_ms: u64,
+) -> Result<Vec<u8>, CodecError> {
+    if durations.is_empty() || durations.len() != sizes.len() || sizes.len() != offsets.len() {
+        return Err(CodecError::Encode(
+            "Opus-in-MP4 track has inconsistent sample tables".to_string(),
+        ));
+    }
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for &duration in durations {
+        if duration == 0 {
+            return Err(CodecError::Encode(
+                "Opus sample has zero duration".to_string(),
+            ));
+        }
+        if let Some(last) = runs.last_mut() {
+            if last.1 == duration {
+                last.0 = last
+                    .0
+                    .checked_add(1)
+                    .ok_or_else(|| CodecError::Encode("Opus sample timing count overflows".to_string()))?;
+                continue;
+            }
+        }
+        runs.push((1, duration));
+    }
+    let mut stts_payload = Vec::with_capacity(4 + runs.len() * 8);
+    put_u32(
+        &mut stts_payload,
+        u32::try_from(runs.len())
+            .map_err(|_| CodecError::Unsupported("too many MP4 sample timing entries".to_string()))?,
+    );
+    for (count, delta) in runs {
+        put_u32(&mut stts_payload, count);
+        put_u32(&mut stts_payload, delta);
+    }
+    let stts = full_box(b"stts", 0, 0, &stts_payload);
+    let stbl = build_stbl(stsd, &stts, sizes, offsets, None)?;
+    let mut minf_payload = Vec::new();
+    minf_payload.extend_from_slice(&smhd());
+    minf_payload.extend_from_slice(&dinf());
+    minf_payload.extend_from_slice(&stbl);
+    let minf = mp4_box(b"minf", &minf_payload);
+    let mdia = build_mdia(
+        OPUS_MP4_SAMPLE_RATE,
+        media_duration,
+        0x55C4,
+        b"soun",
+        b"SoundHandler",
+        &minf,
+    );
+    let tkhd = build_tkhd(
+        1,
+        3,
+        u32::try_from(duration_ms)
+            .map_err(|_| CodecError::Unsupported("MP4 duration exceeds 32 bits".to_string()))?,
+        0x0100,
+        0,
+        0,
+    );
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&tkhd);
+    payload.extend_from_slice(&mdia);
+    Ok(mp4_box(b"trak", &payload))
+}
+
 /// Encode RGBA frames as H.264 video with HE-AAC v1 audio in a native MP4.
 ///
 /// Video uses the same Constrained Baseline H.264 encoder as
@@ -3596,6 +3814,308 @@ fn decode_alac_audio_track(
     crate::alac::decode_alac_frames(config, &frame_refs)
 }
 
+fn parse_opus_sample_entry(
+    bytes: &[u8],
+    entry_start: usize,
+    entry_end: usize,
+) -> Result<crate::opus::OpusHead, CodecError> {
+    let children_start = probe_offset(entry_start, 36, "Opus sample entry")?;
+    if children_start > entry_end {
+        return Err(CodecError::Decode(
+            "short MP4 Opus sample entry".to_string(),
+        ));
+    }
+    let channels = probe_be_u16(bytes, entry_start + 24)?;
+    let samplesize = probe_be_u16(bytes, entry_start + 26)?;
+    let entry_rate = be_u32(bytes, entry_start + 32)? >> 16;
+    if samplesize != 16 {
+        return Err(CodecError::Decode(format!(
+            "MP4 Opus samplesize {samplesize} must be 16"
+        )));
+    }
+    if entry_rate != OPUS_MP4_SAMPLE_RATE {
+        return Err(CodecError::Decode(format!(
+            "MP4 Opus samplerate {entry_rate} must be 48000"
+        )));
+    }
+    if channels == 0 || channels > 8 {
+        return Err(CodecError::Unsupported(format!(
+            "Opus dOps channel count {channels} is not supported (only 1 to 8)"
+        )));
+    }
+    let mut dops_box = None;
+    for child in child_boxes(bytes, children_start, entry_end)? {
+        if child.key == *b"sinf" || child.key == *b"schm" || child.key == *b"tenc" {
+            return Err(CodecError::Unsupported(
+                "MP4 encrypted Opus sample entry is not supported".to_string(),
+            ));
+        }
+        if child.key == *b"dOps" {
+            if dops_box.is_some() {
+                return Err(CodecError::Decode(
+                    "MP4 Opus sample entry has multiple dOps boxes".to_string(),
+                ));
+            }
+            dops_box = Some(child);
+        }
+    }
+    let dops = dops_box.ok_or_else(|| {
+        CodecError::Decode("MP4 Opus sample entry is missing dOps".to_string())
+    })?;
+    let payload = bytes
+        .get(dops.body_start..dops.body_end)
+        .ok_or_else(|| CodecError::Decode("truncated MP4 dOps".to_string()))?;
+    if payload.len() < 11 {
+        return Err(CodecError::Decode(
+            "short MP4 dOps OpusSpecificBox".to_string(),
+        ));
+    }
+    let version = payload[0];
+    if version != 0 {
+        return Err(CodecError::Unsupported(format!(
+            "MP4 dOps version {version} is not supported"
+        )));
+    }
+    let dops_channels = u16::from(payload[1]);
+    if dops_channels != channels {
+        return Err(CodecError::Decode(format!(
+            "MP4 Opus channelcount {channels} disagrees with dOps channel count {dops_channels}"
+        )));
+    }
+    let pre_skip = u16::from_be_bytes([payload[2], payload[3]]);
+    let input_sample_rate =
+        u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
+    let output_gain = i16::from_be_bytes([payload[8], payload[9]]);
+    if output_gain != 0 {
+        return Err(CodecError::Unsupported(format!(
+            "MP4 Opus output gain {output_gain} is not supported"
+        )));
+    }
+    let mapping_family = payload[10];
+    let mut head = Vec::with_capacity(21 + usize::from(channels));
+    head.extend_from_slice(b"OpusHead");
+    head.push(1);
+    head.push(u8::try_from(channels).map_err(|_| {
+        CodecError::Unsupported("Opus channel count exceeds 8 bits".to_string())
+    })?);
+    head.extend_from_slice(&pre_skip.to_le_bytes());
+    head.extend_from_slice(&input_sample_rate.to_le_bytes());
+    head.extend_from_slice(&0i16.to_le_bytes());
+    head.push(mapping_family);
+    match mapping_family {
+        0 => {
+            if payload.len() != 11 {
+                return Err(CodecError::Decode(format!(
+                    "MP4 dOps mapping family 0 has {} unexpected trailing byte(s)",
+                    payload.len() - 11
+                )));
+            }
+        }
+        1 => {
+            let expected = 13usize
+                .checked_add(usize::from(channels))
+                .ok_or_else(|| CodecError::Decode("MP4 dOps length overflows".to_string()))?;
+            if payload.len() != expected {
+                return Err(CodecError::Decode(format!(
+                    "MP4 dOps mapping family 1 has {} byte(s), expected {expected}",
+                    payload.len()
+                )));
+            }
+            head.push(payload[11]);
+            head.push(payload[12]);
+            head.extend_from_slice(&payload[13..]);
+        }
+        other => {
+            return Err(CodecError::Unsupported(format!(
+                "MP4 Opus mapping family {other} is not supported"
+            )));
+        }
+    }
+    crate::opus::parse_opus_head_ogg(&head)
+}
+
+fn parse_opus_stts_duration(
+    bytes: &[u8],
+    stbl: BoxRef,
+    sample_count: usize,
+) -> Result<u64, CodecError> {
+    let stts = required_child(bytes, stbl, b"stts", "stbl")?;
+    let entry_count = be_u32(bytes, probe_offset(stts.body_start, 4, "stts")?)? as usize;
+    if entry_count > 1_000_000 {
+        return Err(CodecError::Unsupported(
+            "MP4 has more than 1000000 sample timing entries".to_string(),
+        ));
+    }
+    let table = probe_offset(stts.body_start, 8, "stts")?;
+    let table_end = checked_table_end(table, entry_count, 8)
+        .ok_or_else(|| CodecError::Decode("truncated MP4 stts table".to_string()))?;
+    if table_end > stts.body_end {
+        return Err(CodecError::Decode(
+            "truncated MP4 stts table".to_string(),
+        ));
+    }
+    let mut total_samples = 0u64;
+    let mut total_duration = 0u64;
+    for index in 0..entry_count {
+        let base = table + index * 8;
+        let count = u64::from(be_u32(bytes, base)?);
+        let delta = u64::from(be_u32(bytes, base + 4)?);
+        if count == 0 || delta == 0 {
+            return Err(CodecError::Decode(
+                "MP4 Opus stts entries must have nonzero count and duration".to_string(),
+            ));
+        }
+        total_samples = total_samples
+            .checked_add(count)
+            .ok_or_else(|| CodecError::Decode("MP4 Opus stts count overflows".to_string()))?;
+        let run_duration = count
+            .checked_mul(delta)
+            .ok_or_else(|| CodecError::Decode("MP4 Opus stts duration overflows".to_string()))?;
+        total_duration = total_duration
+            .checked_add(run_duration)
+            .ok_or_else(|| CodecError::Decode("MP4 Opus stts duration overflows".to_string()))?;
+    }
+    if total_samples != sample_count as u64 {
+        return Err(CodecError::Decode(format!(
+            "MP4 Opus stts covers {total_samples} sample(s), expected {sample_count}"
+        )));
+    }
+    Ok(total_duration)
+}
+
+fn decode_opus_audio_track(
+    bytes: &[u8],
+    mdia: BoxRef,
+    entry_start: usize,
+    entry_end: usize,
+    ranges: &[(usize, usize)],
+) -> Result<AudioBuffer, CodecError> {
+    let head = parse_opus_sample_entry(bytes, entry_start, entry_end)?;
+    if ranges.is_empty() {
+        return Err(CodecError::Decode(
+            "MP4 Opus track has no samples".to_string(),
+        ));
+    }
+    if ranges.len() > MAX_MP4_SAMPLES {
+        return Err(CodecError::Unsupported(
+            "MP4 has more than 1000000 samples".to_string(),
+        ));
+    }
+    let mdhd = required_child(bytes, mdia, b"mdhd", "mdia")?;
+    let (media_timescale, media_duration) =
+        probe_timescale_duration(bytes, mdhd, "mdia")?;
+    if media_timescale != OPUS_MP4_SAMPLE_RATE {
+        return Err(CodecError::Unsupported(format!(
+            "MP4 Opus media timescale {media_timescale} is not supported (requires 48000)"
+        )));
+    }
+    let minf = required_child(bytes, mdia, b"minf", "mdia")?;
+    let stbl = required_child(bytes, minf, b"stbl", "minf")?;
+    let total_duration = parse_opus_stts_duration(bytes, stbl, ranges.len())?;
+    if media_duration != total_duration {
+        return Err(CodecError::Decode(format!(
+            "MP4 Opus media duration {media_duration} disagrees with sample durations {total_duration}"
+        )));
+    }
+    let mut total_coded = 0u64;
+    let mut packet_refs: Vec<&[u8]> = Vec::with_capacity(ranges.len());
+    for &(offset, size) in ranges {
+        let packet = sample_slice(bytes, offset, size, "Opus sample")?;
+        if packet.is_empty() {
+            return Err(CodecError::Decode(
+                "MP4 Opus sample is empty".to_string(),
+            ));
+        }
+        total_coded = total_coded
+            .checked_add(packet.len() as u64)
+            .ok_or_else(|| CodecError::Unsupported("encoded Opus size overflows".to_string()))?;
+        if total_coded > crate::opus::MAX_OPUS_ENCODED_BYTES {
+            return Err(CodecError::Unsupported(format!(
+                "MP4 Opus stream exceeds the {}-byte limit",
+                crate::opus::MAX_OPUS_ENCODED_BYTES
+            )));
+        }
+        packet_refs.push(packet);
+    }
+    let mut head_bytes = Vec::with_capacity(21 + head.channel_mapping.as_ref().map_or(0, Vec::len));
+    head_bytes.extend_from_slice(b"OpusHead");
+    head_bytes.push(1);
+    head_bytes.push(u8::try_from(head.channels).map_err(|_| {
+        CodecError::Unsupported("Opus channel count exceeds 8 bits".to_string())
+    })?);
+    let pre_skip_u16 = u16::try_from(head.pre_skip)
+        .map_err(|_| CodecError::Unsupported("Opus pre-skip exceeds 16 bits".to_string()))?;
+    head_bytes.extend_from_slice(&pre_skip_u16.to_le_bytes());
+    head_bytes.extend_from_slice(&head.input_sample_rate.to_le_bytes());
+    head_bytes.extend_from_slice(&0i16.to_le_bytes());
+    match &head.channel_mapping {
+        None => head_bytes.push(0),
+        Some(mapping) => {
+            head_bytes.push(1);
+            head_bytes.push(head.stream_count);
+            head_bytes.push(head.coupled_count);
+            head_bytes.extend_from_slice(mapping);
+        }
+    }
+    crate::opus::decode_opus_ogg(
+        &packet_refs,
+        &head_bytes,
+        Some(total_duration),
+        MAX_OPUS_MP4_PCM_SAMPLES,
+    )
+}
+
+/// Decode the first Opus audio track from an ISO BMFF M4A file into 48 kHz
+/// PCM16 (1-8 channels).
+pub fn decode_opus_m4a(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
+    decode_opus_mp4_inner(bytes)
+}
+
+/// Decode the first Opus audio track from an ISO BMFF MP4 (or M4A) file into
+/// 48 kHz PCM16 (1-8 channels); identical mapping to [`decode_opus_m4a`].
+pub fn decode_opus_mp4(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
+    decode_opus_mp4_inner(bytes)
+}
+
+fn decode_opus_mp4_inner(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
+    if bytes.len() < 8 || &bytes[4..8] != b"ftyp" {
+        return Err(CodecError::Decode("not an MP4 stream".to_string()));
+    }
+    let top = child_boxes(bytes, 0, bytes.len())?;
+    let moov = top
+        .iter()
+        .copied()
+        .find(|item| &item.key == b"moov")
+        .ok_or_else(|| CodecError::Decode("MP4 has no moov box".to_string()))?;
+    if child_box(bytes, moov, b"mvex")?.is_some() {
+        return Err(CodecError::Unsupported(
+            "fragmented MP4 (mvex) is not supported".to_string(),
+        ));
+    }
+    box_timescale(bytes, moov, b"mvhd", "moov")?;
+    for trak in child_boxes(bytes, moov.body_start, moov.body_end)? {
+        if &trak.key != b"trak" {
+            continue;
+        }
+        let mdia = required_child(bytes, trak, b"mdia", "trak")?;
+        let handler = probe_handler(bytes, mdia)?;
+        if &handler != b"soun" {
+            continue;
+        }
+        let minf = required_child(bytes, mdia, b"minf", "mdia")?;
+        let stbl = required_child(bytes, minf, b"stbl", "minf")?;
+        let (entry_start, entry_end, entry_type) = probe_sample_entry(bytes, stbl)?;
+        if &entry_type != b"Opus" {
+            continue;
+        }
+        let ranges = sample_ranges(bytes, stbl)?;
+        return decode_opus_audio_track(bytes, mdia, entry_start, entry_end, &ranges);
+    }
+    Err(CodecError::Unsupported(
+        "MP4 contains no Opus audio track".to_string(),
+    ))
+}
+
 /// Probe a native MP4 without decoding frames.
 pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
     if bytes.len() < 8 || &bytes[4..8] != b"ftyp" {
@@ -3710,6 +4230,7 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
             let channels: u16;
             let mut audio_bits_per_sample: Option<u8> = None;
             let mut audio_profile: Option<String> = None;
+            let mut opus_pre_skip: u64 = 0;
             match &entry_type[..] {
                 b"sowt" => {
                     let audio_end = probe_offset(entry_start, 36, "sowt sample entry")?;
@@ -3783,9 +4304,21 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
                     sample_rate = parsed.config.sample_rate;
                     audio_bits_per_sample = Some(parsed.config.bit_depth);
                 }
+                b"Opus" => {
+                    let parsed = parse_opus_sample_entry(bytes, entry_start, entry_end)?;
+                    let sample_count = probe_sample_count(bytes, stbl)?;
+                    if sample_count == 0 {
+                        return Err(CodecError::Decode(
+                            "MP4 Opus track has no samples".to_string(),
+                        ));
+                    }
+                    channels = parsed.channels;
+                    sample_rate = OPUS_MP4_SAMPLE_RATE;
+                    opus_pre_skip = u64::from(parsed.pre_skip);
+                }
                 _ => {
                     return Err(CodecError::Unsupported(format!(
-                        "MP4 audio sample entry '{}' is not supported; native decoding supports PCM16, FLAC, ALAC, and AAC",
+                        "MP4 audio sample entry '{}' is not supported; native decoding supports PCM16, FLAC, ALAC, Opus, and AAC",
                         String::from_utf8_lossy(&entry_type)
                     )));
                 }
@@ -3811,13 +4344,18 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
                         ),
                     )
                 } else {
+                    let presentation_duration = media_duration.checked_sub(opus_pre_skip).ok_or_else(|| {
+                        CodecError::Decode(
+                            "MP4 Opus media duration is smaller than dOps pre-skip".to_string(),
+                        )
+                    })?;
                     (
                         crate::media::ticks_to_ms(
-                            u128::from(media_duration),
+                            u128::from(presentation_duration),
                             u64::from(media_timescale),
                         ),
                         crate::media::ticks_to_audio_frames(
-                            u128::from(media_duration),
+                            u128::from(presentation_duration),
                             u64::from(media_timescale),
                             sample_rate,
                         ),
@@ -3829,6 +4367,7 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
                     b"sowt" => "pcm",
                     b"fLaC" => "flac",
                     b"alac" => "alac",
+                    b"Opus" => "opus",
                     _ => "aac",
                 };
                 info.audio_codec = Some(audio_label.to_string());
@@ -3858,7 +4397,7 @@ pub fn decode_mjpeg_mp4(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffer>
 }
 
 /// Decode a NinoCut-style native MP4 (MJPEG, H.264, HEVC, or AV1 video, optional
-/// PCM16, AAC/HE-AAC, or `fLaC` FLAC wrapper-profile audio).
+/// PCM16, AAC/HE-AAC, FLAC, ALAC, or Opus audio).
 ///
 /// AV1 video uses `av01` sample entries with a validated `av1C` record
 /// (8-bit 4:2:0 Main profile, non-monochrome) and optional `colr` nclx SDR
@@ -3871,11 +4410,12 @@ pub fn decode_native_mp4(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffer
 
 /// Decode the first supported audio track (`sowt` PCM16, `mp4a` AAC-LC/HE-AAC
 /// including explicit hierarchical SBR signaling, `fLaC` FLAC wrapper
-/// profile PCM16 mono/stereo 8-96 kHz, or `alac` ALAC wrapper profile PCM16
-/// mono/stereo 8-96 kHz) from an ISO BMFF M4A or MP4 file into PCM16 without
-/// requiring a video track. Extended FLAC-in-MP4 profiles use
-/// [`decode_flac_m4a_extended`]; extended ALAC-in-MP4 profiles use
-/// [`decode_alac_m4a_extended`].
+/// profile PCM16 mono/stereo 8-96 kHz, `alac` ALAC wrapper profile PCM16
+/// mono/stereo 8-96 kHz, or `Opus` Opus-in-ISOBMFF 48 kHz 1-8 channels) from an
+/// ISO BMFF M4A or MP4 file into PCM16 without requiring a video track.
+/// Extended FLAC-in-MP4 profiles use [`decode_flac_m4a_extended`]; extended
+/// ALAC-in-MP4 profiles use [`decode_alac_m4a_extended`]; Opus uses
+/// [`decode_opus_m4a`].
 pub fn decode_m4a(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
     if bytes.len() < 8 || &bytes[4..8] != b"ftyp" {
         return Err(CodecError::Decode("not an MP4 stream".to_string()));
@@ -4606,6 +5146,16 @@ fn decode_audio_track(
         }
         let extended = decode_alac_audio_track(bytes, entry_start, entry_end, ranges)?;
         return Ok(Some(crate::alac::wrapper_audio_from_extended(extended)?));
+    }
+    if entry_type == b"Opus" {
+        if !allow_aac {
+            return Err(CodecError::Unsupported(
+                "MP4 Opus audio requires the native MP4 decoder".to_string(),
+            ));
+        }
+        return Ok(Some(decode_opus_audio_track(
+            bytes, mdia, entry_start, entry_end, ranges,
+        )?));
     }
     if entry_type == b"sowt" {
         let audio_end = entry_start

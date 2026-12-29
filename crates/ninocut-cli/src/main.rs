@@ -1440,6 +1440,9 @@ pub(crate) fn decode_audio_supported(
             } else if info.audio_codec.as_deref() == Some("alac") {
                 let audio = ninocut_codec::decode_alac_m4a_extended(bytes).map_err(codec_error)?;
                 Ok((alac_audio_to_extended(&audio), "alac-mp4"))
+            } else if info.audio_codec.as_deref() == Some("opus") {
+                let audio = ninocut_codec::decode_opus_m4a(bytes).map_err(codec_error)?;
+                Ok(pcm(audio, "opus-mp4"))
             } else {
                 let audio = ninocut_codec::decode_m4a(bytes).map_err(codec_error)?;
                 Ok(pcm(audio, "mp4"))
@@ -1558,6 +1561,10 @@ fn decode_native_audio(
                     .map_err(|error| error.to_string())?;
                 let extended = alac_audio_to_extended(&audio);
                 extended_audio_to_buffer(&extended)
+                    .map(Some)
+                    .map_err(|error| error.to_string())
+            } else if audio_codec.as_deref() == Some("opus") {
+                ninocut_codec::decode_opus_m4a(&bytes)
                     .map(Some)
                     .map_err(|error| error.to_string())
             } else {
@@ -2972,7 +2979,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["mp4"],
                 "encode": true,
                 "decode": true,
-                "notes": "Native AV1 (8-bit 4:2:0 Main profile 0, non-monochrome, rav1e/rav1d via isolated FFI adapter) in ISO BMFF MP4 with an av01 sample entry, required av1C derived from the encoded sequence header (marker/version/profile/level/tier/bit-depth/subsampling/configOBUs validated), one raw OBU access unit per sample, and deterministic BT.709 limited colr nclx metadata. Encode via codec av1 <png-dir> <out.mp4> (optional AAC-LC 16..=192 kbps, HE-AAC v1 8..=192 kbps, or PCM16 sowt audio) or render .mp4 --video-codec av1; decode via codec frames (with audio extraction) and scene/timeline .mp4 assets, probe reports video_codec av1. External av01 tracks decode with validated av1C/colr metadata, stco/co64/stsc/stsz/stts sample tables, OBU frame-boundary checks, and av1C configOBUs prepended to the first sample when it lacks an in-band sequence header. 10/12-bit, other profiles/chroma layouts, monochrome, HDR/full-range colr, encrypted/encv/sinf tracks, fragmented (mvex) MP4, subtitles, and multi-track AV1 are unsupported; no edit lists are written for AV1 video and Opus-in-MP4 is not implemented.",
+                "notes": "Native AV1 (8-bit 4:2:0 Main profile 0, non-monochrome, rav1e/rav1d via isolated FFI adapter) in ISO BMFF MP4 with an av01 sample entry, required av1C derived from the encoded sequence header (marker/version/profile/level/tier/bit-depth/subsampling/configOBUs validated), one raw OBU access unit per sample, and deterministic BT.709 limited colr nclx metadata. Encode via codec av1 <png-dir> <out.mp4> (optional AAC-LC 16..=192 kbps, HE-AAC v1 8..=192 kbps, or PCM16 sowt audio) or render .mp4 --video-codec av1; decode via codec frames (with audio extraction) and scene/timeline .mp4 assets, probe reports video_codec av1. External av01 tracks decode with validated av1C/colr metadata, stco/co64/stsc/stsz/stts sample tables, OBU frame-boundary checks, and av1C configOBUs prepended to the first sample when it lacks an in-band sequence header. 10/12-bit, other profiles/chroma layouts, monochrome, HDR/full-range colr, encrypted/encv/sinf tracks, fragmented (mvex) MP4, subtitles, and multi-track AV1 are unsupported; no edit lists are written for AV1 video; audio-only Opus-in-MP4 uses the separate opus-mp4 codec path and is not muxed with AV1 video.",
                 "limits": {"video_quality": "1..=100", "max_frames": 100000, "max_side": 16384, "max_pixels_per_frame": 67108864, "max_encoded_bytes": 536870912, "max_bitstream_bytes": 1073741824, "max_decoded_bytes": 8589934592u64, "audio": "AAC-LC 16..=192 kbps, HE-AAC v1 8..=192 kbps, PCM16 sowt optional"}
             },
             {
@@ -3084,6 +3091,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "decode": true,
                 "notes": "Pure-Rust ALAC (Apple Lossless) in ISO BMFF: standard alac sample entry carrying an alac magic-cookie child atom (36-byte FullBox wrapping the 24-byte ALACSpecificConfig) for audio-only .m4a (M4A/isom/mp42 ftyp) and .mp4 (isom/isom/mp41 ftyp) files. One ALAC frame per MP4 sample in mdat with one sample per chunk (stsc/stco), stts durations equal to frame block sizes, mdhd timescale = native sample rate, mvhd timescale 1000; sample entry channelcount/samplesize match the cookie and samplerate is 16.16 (0 above 65535 Hz, cookie authoritative). Encoder emits deterministic ALAC elements (SCE mono / CPE stereo, order-31 first-order predictor with Rice/escape residuals, per-frame compressed-or-verbatim choice, valid END tag) and validates all magic-cookie fields (compatibleVersion=0, 16/24-bit, mono/stereo, 8000..=192000 Hz, pb/mb/kb, maxRun, maxFrameBytes, avgBitRate). Decoder accepts standard ALAC frames including adaptive LPC predictors (order 0..=31 and prediction_type 15), Rice history/escape, zero runs, stereo decorrelation, 16/24-bit extra bits, and rejects malformed/truncated frames, unsupported cookies, encrypted or non-alac sample entries, and resource limits with typed errors. Audio-only muxing: no video track, no gapless edit lists, no cover art, no multi-track or fragmented MP4; bounded in-memory API only. Legacy encode_alac_m4a/decode_alac_m4a are the PCM16 mono/stereo 8-96000 Hz wrapper; extended APIs cover 16/24-bit mono/stereo 8-192000 Hz. CLI codec convert WAV -> .m4a/.mp4 with --codec alac (plain .m4a stays HE-AAC v1), codec alac WAV <-> .m4a/.mp4 (decode preserves PCM bit depth to WAV), codec probe reports container mp4, audio_codec alac, audio_bits_per_sample, audio analyze/master/effect and timeline/asset input accept ALAC-in-MP4/M4A (asset kind audio_m4a for .m4a).",
                 "limits": {"bit_depth": "16/24", "sample_rate": "8000..=192000", "channels": "mono/stereo", "legacy_bit_depth": 16, "legacy_sample_rate": "8000..=96000", "legacy_channels": "mono/stereo", "max_bytes": 268435456, "max_pcm_samples": 32000000, "max_samples": 1000000, "max_frame_length": 65536}
+            },
+            {
+                "name": "opus-mp4",
+                "container_format": "mp4",
+                "kind": "audio",
+                "extensions": ["m4a", "mp4"],
+                "encode": true,
+                "decode": true,
+                "notes": "Deterministic pure-Rust Opus-in-ISO-BMFF v1: audio-only .m4a (M4A /isom/mp42 ftyp) or .mp4 (isom/isom/mp41 ftyp), soun track, Opus sample entry carrying exactly one version-0 dOps OpusSpecificBox (big-endian pre-skip/input rate/output gain), one 20 ms Opus packet per MP4 sample in mdat with one sample per chunk (stsc/stco), 48000 Hz media timescale, stts 960-sample durations with a trimmed final sample duration so mdhd/stts duration equals pre-skip plus exact input frames, no edit list; reuses native Opus encode 48 kHz PCM16 1-8 channels (mapping family 0 mono/stereo, family 1 multichannel) and bounded decode with pre-skip/trailing trim. Decode validates Opus sample entry samplesize=16, 48000 entry/media timescale, dOps version/channel count/output gain 0/mapping family 0 or 1 layout, channelcount=dOps channels, mdhd duration=stts sum, nonempty samples, sample/byte limits, and existing Opus packet decoder; rejects encrypted/fragmented MP4 and unsupported profiles with typed errors. Encoder quality 0..=100 (CLI 1..=100 default 80); audio-only mux (no video track, no multi-track, no edit lists, no cover art). CLI codec convert --codec opus writes .m4a/.mp4 (plain .m4a stays HE-AAC v1), codec probe reports container mp4, audio_codec opus, audio_sample_rate 48000, audio_channels, audio_sample_frames and no bits_per_sample, and audio analyze/master/effect and timeline/asset input decode Opus-in-MP4/M4A (asset kind audio_m4a for .m4a).",
+                "limits": {"sample_rate": "48000", "channels": "1..=8", "max_bytes": 268435456, "max_pcm_samples": 64000000, "max_samples": 1000000, "quality": "0..=100 (CLI 1..=100)"}
             },
             {
                 "name": "vp8-ivf",
@@ -7179,6 +7196,8 @@ enum ConvertTarget {
     AudioMp4Flac,
     AudioM4aAlac,
     AudioMp4Alac,
+    AudioM4aOpus,
+    AudioMp4Opus,
 }
 
 impl ConvertTarget {
@@ -7225,7 +7244,9 @@ impl ConvertTarget {
             | Self::AudioM4aFlac
             | Self::AudioMp4Flac
             | Self::AudioM4aAlac
-            | Self::AudioMp4Alac => "audio",
+            | Self::AudioMp4Alac
+            | Self::AudioM4aOpus
+            | Self::AudioMp4Opus => "audio",
         }
     }
 
@@ -7281,6 +7302,8 @@ impl ConvertTarget {
             Self::AudioMp4Flac => "flac-mp4",
             Self::AudioM4aAlac => "alac-m4a",
             Self::AudioMp4Alac => "alac-mp4",
+            Self::AudioM4aOpus => "opus-m4a",
+            Self::AudioMp4Opus => "opus-mp4",
         }
     }
 
@@ -7328,6 +7351,8 @@ impl ConvertTarget {
             Self::AudioMp4Flac => "mp4",
             Self::AudioM4aAlac => "m4a",
             Self::AudioMp4Alac => "mp4",
+            Self::AudioM4aOpus => "m4a",
+            Self::AudioMp4Opus => "mp4",
         }
     }
 }
@@ -7511,11 +7536,12 @@ fn dispatch_codec_convert(
             None => ConvertTarget::AudioHeAacM4a,
             Some("flac") => ConvertTarget::AudioM4aFlac,
             Some("alac") => ConvertTarget::AudioM4aAlac,
+            Some("opus") => ConvertTarget::AudioM4aOpus,
             Some(other) => {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "--codec {other} is not valid for .m4a output; use --codec flac for FLAC-in-M4A, --codec alac for ALAC-in-M4A, or omit --codec for HE-AAC v1"
+                        "--codec {other} is not valid for .m4a output; use --codec flac for FLAC-in-M4A, --codec alac for ALAC-in-M4A, --codec opus for Opus-in-M4A, or omit --codec for HE-AAC v1"
                     ),
                 ));
             }
@@ -7523,18 +7549,19 @@ fn dispatch_codec_convert(
         "mp4" => match requested_codec.as_deref() {
             Some("flac") => ConvertTarget::AudioMp4Flac,
             Some("alac") => ConvertTarget::AudioMp4Alac,
+            Some("opus") => ConvertTarget::AudioMp4Opus,
             Some(other) => {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "--codec {other} is not valid for .mp4 output; FLAC-in-MP4 requires --codec flac, ALAC-in-MP4 requires --codec alac"
+                        "--codec {other} is not valid for .mp4 output; FLAC-in-MP4 requires --codec flac, ALAC-in-MP4 requires --codec alac, Opus-in-MP4 requires --codec opus"
                     ),
                 ));
             }
             None => {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    "codec convert .mp4 output requires --codec flac or --codec alac (audio-only FLAC/ALAC-in-MP4; video MP4 encoding uses codec h264, codec hevc, or codec av1)",
+                    "codec convert .mp4 output requires --codec flac, --codec alac, or --codec opus (audio-only FLAC/ALAC/Opus-in-MP4; video MP4 encoding uses codec h264, codec hevc, or codec av1)",
                 ));
             }
         },
@@ -7551,7 +7578,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.pcx/.pict/.pct/.ras/.sun/.sgi/.rgb/.xwd/.dpx/.cin/.emf/.wmf/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac; ALAC-in-MP4 requires --codec alac)",
+                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.pcx/.pict/.pct/.ras/.sun/.sgi/.rgb/.xwd/.dpx/.cin/.emf/.wmf/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac; ALAC-in-MP4 requires --codec alac; Opus-in-MP4 requires --codec opus)",
                     destination.display()
                 ),
             ));
@@ -7586,12 +7613,14 @@ fn dispatch_codec_convert(
             | ConvertTarget::ImageAvif
             | ConvertTarget::ImageHeif
             | ConvertTarget::AudioOgg
+            | ConvertTarget::AudioM4aOpus
+            | ConvertTarget::AudioMp4Opus
     );
     if quality.is_some() && !quality_target {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "--quality applies only to JPEG, AVIF, HEIF/HEIC, and Ogg targets in codec convert, not {} output",
+                "--quality applies only to JPEG, AVIF, HEIF/HEIC, Ogg, and Opus-in-MP4 targets in codec convert, not {} output",
                 target.output_format("opus")
             ),
         ));
@@ -7616,12 +7645,14 @@ fn dispatch_codec_convert(
             | ConvertTarget::AudioMp4Flac
             | ConvertTarget::AudioM4aAlac
             | ConvertTarget::AudioMp4Alac
+            | ConvertTarget::AudioM4aOpus
+            | ConvertTarget::AudioMp4Opus
     );
     if requested_codec.is_some() && !supports_codec_flag {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "--codec applies only to Ogg (opus/vorbis/flac) and FLAC/ALAC-in-MP4 (.m4a/.mp4 with flac or alac) targets in codec convert, not {} output",
+                "--codec applies only to Ogg (opus/vorbis/flac) and FLAC/ALAC/Opus-in-MP4 (.m4a/.mp4 with flac, alac, or opus) targets in codec convert, not {} output",
                 target.output_format("opus")
             ),
         ));
@@ -7678,7 +7709,9 @@ fn dispatch_codec_convert(
             validate_quality_flag(value, "--quality")?;
             Some(value)
         }
-        ConvertTarget::AudioOgg => {
+        ConvertTarget::AudioOgg
+        | ConvertTarget::AudioM4aOpus
+        | ConvertTarget::AudioMp4Opus => {
             let value = quality.unwrap_or(80);
             validate_quality_flag(value, "--quality")?;
             Some(value)
@@ -7788,6 +7821,12 @@ fn dispatch_codec_convert(
                     ("audio", "alac-m4a")
                 } else {
                     ("audio", "alac-mp4")
+                }
+            } else if info.audio_codec.as_deref() == Some("opus") {
+                if path_extension_lower(&input) == "m4a" {
+                    ("audio", "opus-m4a")
+                } else {
+                    ("audio", "opus-mp4")
                 }
             } else {
                 ("audio", "mp4")
@@ -8229,6 +8268,25 @@ fn dispatch_codec_convert(
                 ninocut_codec::encode_alac_m4a_extended(&alac).map_err(codec_error)?
             } else {
                 ninocut_codec::encode_alac_mp4_extended(&alac).map_err(codec_error)?
+            }
+        }
+        ConvertTarget::AudioM4aOpus | ConvertTarget::AudioMp4Opus => {
+            let (audio, _) = decode_audio_supported(container, &input_bytes)?;
+            let frames = audio.samples_interleaved_i32.len() / usize::from(audio.channels).max(1);
+            let quality = effective_quality.ok_or_else(|| {
+                ErrorInfo::new(ErrorCode::Internal, "missing Opus quality for conversion")
+            })?;
+            payload["sample_rate"] = serde_json::json!(audio.sample_rate);
+            payload["channels"] = serde_json::json!(audio.channels);
+            payload["frames"] = serde_json::json!(frames);
+            payload["quality"] = serde_json::json!(quality);
+            payload["codec"] = serde_json::json!("opus");
+            payload["bits_per_sample"] = serde_json::json!(16);
+            let buffer = extended_audio_to_buffer(&audio).map_err(codec_error)?;
+            if target == ConvertTarget::AudioM4aOpus {
+                ninocut_codec::encode_opus_m4a(&buffer, quality).map_err(codec_error)?
+            } else {
+                ninocut_codec::encode_opus_mp4(&buffer, quality).map_err(codec_error)?
             }
         }
         ConvertTarget::AudioOgg => {
