@@ -148,6 +148,7 @@ fn probe_classified(container: ContainerFormat, bytes: &[u8]) -> Result<MediaInf
         ContainerFormat::Qoi => crate::qoi::probe_qoi(bytes),
         ContainerFormat::Netpbm => crate::netpbm::probe_netpbm(bytes),
         ContainerFormat::Pcx => crate::pcx::probe_pcx(bytes),
+        ContainerFormat::Pict => crate::pict::probe_pict(bytes),
         ContainerFormat::SunRaster => crate::sunraster::probe_sunraster(bytes),
         ContainerFormat::SgiRgb => crate::sgi::probe_sgi(bytes),
         ContainerFormat::Xwd => crate::xwd::probe_xwd(bytes),
@@ -221,6 +222,7 @@ fn probe_input_limit(container: ContainerFormat) -> Option<(usize, String)> {
         Qoi => (PROBE_LIMIT_256_MIB, format!("QOI input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
         Netpbm => (PROBE_LIMIT_256_MIB, format!("Netpbm input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
         Pcx => (PROBE_LIMIT_256_MIB, format!("PCX input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Pict => (PROBE_LIMIT_256_MIB, format!("PICT input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
         SunRaster => (PROBE_LIMIT_256_MIB, format!("Sun Raster input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
         SgiRgb => (PROBE_LIMIT_256_MIB, format!("SGI RGB input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
         Xwd => (PROBE_LIMIT_256_MIB, format!("XWD input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
@@ -325,6 +327,7 @@ pub fn probe_media_path(path: &Path) -> Result<MediaInfo, CodecError> {
     match container {
         ContainerFormat::Png
         | ContainerFormat::Pcx
+        | ContainerFormat::Pict
         | ContainerFormat::Qoi => return probe_classified(container, &prefix),
         ContainerFormat::Dds => {
             return crate::dds::probe_dds_with_len(&prefix, total_len);

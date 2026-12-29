@@ -32,6 +32,7 @@ pub enum ContainerFormat {
     Qoi,
     Netpbm,
     Pcx,
+    Pict,
     SunRaster,
     SgiRgb,
     Xwd,
@@ -124,6 +125,8 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         ContainerFormat::MpegTs
     } else if crate::flv::looks_like_flv(prefix) {
         ContainerFormat::Flv
+    } else if crate::pict::looks_like_pict(prefix) {
+        ContainerFormat::Pict
     } else if crate::hevc::looks_like_hevc_annexb(prefix) {
         ContainerFormat::Hevc
     } else if crate::h264::looks_like_h264_annexb(prefix) {
