@@ -528,7 +528,7 @@ fn etc2_rejects_malformed_dfd_and_levels() {
 
     // Per-sample bit length, bit offset, channel/qualifiers, positions, range.
     let mut bad = valid.clone();
-    bad[OFF_DFD_SAMPLE0 + 2] = 63;
+    bad[OFF_DFD_SAMPLE0 + 2] = 31;
     expect_decode(decode_ktx2(&bad), "bit length");
     let mut bad = valid.clone();
     bad[OFF_DFD_SAMPLE0 + 1] = 1;
