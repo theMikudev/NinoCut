@@ -1466,7 +1466,7 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   implemented** (branch CI 50612174101; `av01`+`av1C`/`colr` mux/demux,
   AV1+AAC-LC/HE-AAC v1/PCM16 audio, `codec av1 ... .mp4`, render `.mp4
   --video-codec av1`, probe/frames/convert/assets/capabilities, strict
-  validation; 8-bit 4:2:0 Main, no Opus-in-MP4/edit lists/fragmented MP4),
+  validation; 8-bit 4:2:0 Main, no Opus audio in video MP4/edit lists/fragmented MP4),
   **full Matroska/MKV implemented** (branch CI 50670376560; DocType
   matroska, V_MPEG4/ISO/AVC H.264 Baseline + avcC, V_MPEGH/ISO/HEVC Main +
   hvcC, V_AV1 + av1C, V_VP9; A_AAC AAC-LC/HE-AAC v1, A_OPUS 48k mono/stereo
@@ -1521,9 +1521,18 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   with `alac` sample entry + magic cookie, one frame per sample, sample
   tables, encrypted/unsupported markers rejected; probe `audio_codec: alac`,
   `codec convert --codec alac`, `codec alac` WAV<->M4A/MP4, timeline/asset
-  audio; bounds 256 MiB coded/PCM and 32M samples), AC-3/E-AC-3,
-  DTS, WavPack, Speex, Opus/FLAC in additional
-  containers, Vorbis >2-channel encode, HE-AAC v2/PS.
+  audio; bounds 256 MiB coded/PCM and 32M samples), **Opus in
+  MP4/M4A implemented** (branch CI 52466072857; deterministic pure-Rust
+  audio-only ISO BMFF mux/demux `Opus` sample entry + exactly one version-0
+  `dOps`, 48 kHz PCM16 1-8 channels mapping family 0/1, 20 ms CELT packets,
+  pre-skip 120 with trimmed final `stts` sample, strict sample-entry/dOps/
+  timescale/duration/sample-table validation, encryption/fragmented MP4
+  rejected; probe `audio_codec: opus`, `codec convert --codec opus`
+  `.m4a`/`.mp4` labels `opus-m4a`/`opus-mp4`, capabilities, timeline/asset
+  `.m4a` audio and decode routing; bounds 256 MiB/64M PCM samples/1M MP4
+  samples; audio-only, no video+Opus MP4/edit lists/multi-track), AC-3/E-AC-3,
+  DTS, WavPack, Speex, FLAC in additional containers, Vorbis >2-channel
+  encode, HE-AAC v2/PS.
 - **Newly identified missing image codecs (codec search 2026-12-20):** **QOI
   implemented** (branch CI 50698162016; `decode_qoi`/`encode_qoi`, strict
   `qoif` header/all opcodes/end marker, deterministic lossless RGBA8,
