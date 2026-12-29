@@ -129,7 +129,10 @@
 //!   and evaluate deterministically against the layout base.
 //!   Supported properties: `width`, `height`, `min-width`, `max-width`,
 //!   `min-height`, `max-height`, `margin`/`padding` longhands and shorthands,
-//!   `top`/`right`/`bottom`/`left`, `font-size`, `line-height` (length or
+//!   `top`/`right`/`bottom`/`left` longhands and the `inset` shorthand
+//!   (one to four CSS side values expand to top/right/bottom/left and accept
+//!   the same `auto`, length, percentage, `calc()`, and math-function
+//!   values), `font-size`, `line-height` (length or
 //!   number), border radius longhands and shorthand, `gap`/`row-gap`/
 //!   `column-gap`, `flex-basis` and the basis part of `flex`, `translate()`/
 //!   `translateX()`/`translateY()` length arguments, border width longhands/
@@ -168,7 +171,7 @@
 //!   Outside math functions (\`calc()\`, \`min()\`, \`max()\`, \`clamp()\`),
 //!   plain \`vw\`/\`vh\` remain unsupported, as do trigonometry, \`env()\`,
 //!   \`attr()\`, other units (\`ch\`, \`ex\`, \`vmin\`, \`vmax\`, \`cm\`,
-//!   \`mm\`, \`in\`, \`pt\`), the \`inset\` shorthand, and math functions in
+//!   \`mm\`, \`in\`, \`pt\`), and math functions in
 //!   colors, shadows, gradients, opacity, \`flex-grow\`/\`flex-shrink\`, or
 //!   other non-listed properties. \`currentColor\` resolves against the element's final cascaded
 //!   \`color\` for every supported color property.
