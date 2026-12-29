@@ -11,6 +11,7 @@ pub enum ContainerFormat {
     Gif,
     Webp,
     Jpeg,
+    Jxl,
     Wav,
     Aiff,
     Aifc,
@@ -68,6 +69,8 @@ const PROBE_PREFIX_BYTES: usize = 4096;
 pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
     if prefix.starts_with(&crate::ktx2::KTX2_IDENTIFIER) {
         ContainerFormat::Ktx2
+    } else if crate::jxl::is_jxl_signature_prefix(prefix) {
+        ContainerFormat::Jxl
     } else if prefix.starts_with(crate::qoi::QOI_MAGIC) {
         ContainerFormat::Qoi
     } else if prefix.starts_with(crate::psd::PSD_SIGNATURE) {

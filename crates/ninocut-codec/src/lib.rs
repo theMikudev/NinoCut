@@ -65,7 +65,9 @@
 //! bounded raster-record subset composited onto opaque white RGBA8, typed
 //! Unsupported errors for vector/text/other records, deterministic
 //! STRETCHDIBITS/STRETCHDIB encode), QOI
-//! (lossless RGB/RGBA straight-alpha decode/encode), Netpbm (P1-P7
+//! (lossless RGB/RGBA straight-alpha decode/encode), JPEG XL still images
+//! (decode-only raw codestream and container, straight-alpha RGBA8 frame 0),
+//! Netpbm (P1-P7
 //! PBM/PGM/PPM/PAM decode, deterministic P6 PPM encode), PSD (v1 composite
 //! RGB/Grayscale/CMYK 8/16-bit Raw/RLE decode, deterministic minimal RGB8/RGBA8
 //! encode), Radiance HDR (RGBE/XYZE RGBE RLE and raw to
@@ -119,6 +121,7 @@ mod heif;
 mod hevc;
 mod ivf;
 mod jpeg;
+mod jxl;
 mod ktx2;
 mod matroska;
 mod media;
@@ -226,6 +229,10 @@ pub use jpeg::{decode_jpeg, encode_jpeg};
 pub use ktx2::{
     MAX_KTX2_DIMENSION, MAX_KTX2_INPUT_BYTES, MAX_KTX2_OUTPUT_BYTES, MAX_KTX2_PIXELS, decode_ktx2,
     encode_ktx2,
+};
+pub use jxl::{
+    MAX_JXL_DIMENSION, MAX_JXL_INPUT_BYTES, MAX_JXL_OUTPUT_BYTES, MAX_JXL_PIXELS,
+    MAX_JXL_WORKING_BYTES, decode_jxl,
 };
 pub use matroska::{
     MkvAudioCodec, MkvAudioConfig, MkvVideoCodec, decode_native_mkv, encode_mkv,

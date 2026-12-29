@@ -24,11 +24,11 @@ pub(crate) const MAX_ASSET_HASH_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 
 const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &[
     "png", "gif", "webp", "jpg", "jpeg", "bmp", "dds", "ktx2", "tga", "ico", "cur", "xbm", "xpm", "pcx", "pict", "pct", "dpx", "cin", "emf", "wmf", "xwd", "ras", "sun", "sgi", "rgb", "bw", "rgba", "tif", "tiff", "exr", "hdr", "pic",
-    "icns", "avif", "heic", "heif", "qoi", "pnm", "ppm", "pgm", "pbm", "pam", "psd", "glb", "gltf", "mp4", "mkv", "webm", "avi", "mov", "ogv", "ivf", "h264", "hevc", "h265", "ts", "flv",
+    "icns", "avif", "heic", "heif", "qoi", "jxl", "pnm", "ppm", "pgm", "pbm", "pam", "psd", "glb", "gltf", "mp4", "mkv", "webm", "avi", "mov", "ogv", "ivf", "h264", "hevc", "h265", "ts", "flv",
     "wav", "aiff", "aif", "aifc", "caf", "mp3", "flac", "ogg", "oga", "opus", "m4a",
 ];
 const SUPPORTED_ASSET_EXTENSION_LIST: &str =
-    "png, gif, webp, jpg, jpeg, bmp, dds, ktx2, tga, ico, cur, xbm, xpm, pcx, pict, pct, dpx, cin, emf, wmf, xwd, ras, sun, sgi, rgb, bw, rgba, tif, tiff, exr, hdr, pic, icns, avif, heic, heif, qoi, pnm, ppm, pgm, pbm, pam, psd, glb, gltf, mp4, mkv, webm, avi, mov, ogv, ivf, h264, hevc, h265, ts, flv, wav, aiff, aif, aifc, caf, mp3, flac, ogg, oga, opus, or m4a";
+    "png, gif, webp, jpg, jpeg, bmp, dds, ktx2, tga, ico, cur, xbm, xpm, pcx, pict, pct, dpx, cin, emf, wmf, xwd, ras, sun, sgi, rgb, bw, rgba, tif, tiff, exr, hdr, pic, icns, avif, heic, heif, qoi, jxl, pnm, ppm, pgm, pbm, pam, psd, glb, gltf, mp4, mkv, webm, avi, mov, ogv, ivf, h264, hevc, h265, ts, flv, wav, aiff, aif, aifc, caf, mp3, flac, ogg, oga, opus, or m4a";
 
 fn extension_of(path: &str) -> Option<String> {
     Path::new(path)
@@ -68,6 +68,7 @@ pub(crate) fn asset_kind(relative: &str) -> &'static str {
         Some("heic") => "image_heic",
         Some("heif") => "image_heif",
         Some("qoi") => "image_qoi",
+        Some("jxl") => "image_jxl",
         Some("pnm" | "ppm" | "pgm" | "pbm" | "pam") => "image_netpbm",
         Some("psd") => "image_psd",
         Some("glb" | "gltf") => "mesh",

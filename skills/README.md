@@ -120,7 +120,10 @@ ninocut session stop --id <ID> --json
   unsupported items (optional Windows H.264/HEVC hardware only; alpha in
   VP8/AV1/HEVC/Theora/ProRes 422; HEVC Main 8 4:2:0 only; Vorbis encode mono/stereo only; HE-AAC v1
   ADTS/M4A/MP4 only (no v2/PS; M4A/MP4 no gapless edit-list trim); ProRes
-  single video track no audio; Theora 4:2:0 decode only).
+  single video track no audio; Theora 4:2:0 decode only; JPEG XL `.jxl` is
+  decode-only v1 via pure-Rust `jxl-oxide` 0.12.6, keyframe 0 oriented
+  straight-alpha RGBA8 only, with no encoder and no `.jxl` convert/render
+  output target).
 
 The installer copies these into `<install>/skills/`; each GitHub release also
 attaches the same `skills/` tree as `NinoCut-<version>-skills.zip` and the

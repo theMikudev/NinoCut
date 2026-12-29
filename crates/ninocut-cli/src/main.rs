@@ -1228,6 +1228,9 @@ fn decode_native_frames(
         ninocut_codec::ContainerFormat::Qoi => {
             vec![ninocut_codec::decode_qoi(&bytes).map_err(|error| error.to_string())?]
         }
+        ninocut_codec::ContainerFormat::Jxl => {
+            vec![ninocut_codec::decode_jxl(&bytes).map_err(|error| error.to_string())?]
+        }
         ninocut_codec::ContainerFormat::Netpbm => {
             vec![ninocut_codec::decode_netpbm(&bytes).map_err(|error| error.to_string())?]
         }
@@ -1260,7 +1263,7 @@ fn decode_native_frames(
         }
         _ => {
             return Err(
-                "unsupported video container; native decoding supports MP4, MPEG-TS, FLV, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT, Sun Raster, SGI RGB, TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm, PSD, GIF, and WebP"
+                "unsupported video container; native decoding supports MP4, MPEG-TS, FLV, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT, Sun Raster, SGI RGB, TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, Netpbm, PSD, GIF, and WebP"
                     .to_string(),
             );
         }
@@ -2843,6 +2846,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
             },
             {
+                "name": "jxl",
+                "container_format": "jxl",
+                "kind": "image",
+                "extensions": ["jxl"],
+                "encode": false,
+                "decode": true,
+                "notes": "Pure-Rust JPEG XL (.jxl) still-image decode-only v1 via jxl-oxide 0.12.6 built without rayon, threads, C, or FFI: accepts bare codestreams (ff 0a) and JXL box containers, decodes keyframe 0 to straight-alpha RGBA8 with orientation applied and color requested as sRGB (grayscale expands opaque; embedded ICC/enum color conversions use jxl-oxide's built-in path). The first alpha extra channel is preserved; associated (premultiplied) alpha is un-premultiplied to straight alpha, and extra channels other than the first alpha (including spot colors) are ignored. CMYK inputs (Black extra channel), unsupported color/ICC encodings, and resource limits return typed unsupported; malformed/truncated/bad-box input returns typed decode. Animated JPEG XL decodes the first displayed keyframe only and ignores later frames/timing; probe reports frame_count when single-frame (animated inputs omit it), orientation-applied width/height, image_bits_per_channel (source header depth normalized to RGBA8), image_color_type rgb/rgba/grayscale/grayscale_alpha/cmyk/cmyk_alpha, image_channels, and image_colorspace rgb/gray/xyb/unknown (cmyk for Black). No encoder: .jxl is not a codec convert target or render output extension. Supported by codec probe/convert/frames, engine still-image assets (.jxl, kind image_jxl), and editor asset lists.",
+                "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456, "max_working_bytes": 536870912}
+            },
+            {
                 "name": "netpbm",
                 "container_format": "netpbm",
                 "kind": "image",
@@ -3243,6 +3256,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
             "EMF (.emf) decodes strict little-endian EMF streams: EMR_HEADER first (88/100/108+ bytes, multiple of 4, signature 0x464D4520, version 0x10000, exact nBytes/nRecords, reserved 0, positive bounds/frame, bounded non-overlapping description/pixel-format ranges), 4-byte aligned records >=8 bytes, mandatory last EMR_EOF with exact SizeLast and no trailing bytes, canvas from rclBounds origin/dimensions; raster subset composited onto opaque white RGBA8 alpha 255: EMR_BITBLT/EMR_STRETCHBLT/EMR_SETDIBITSTODEVICE/EMR_STRETCHDIBITS/EMR_ALPHABLEND (AC_SRC_OVER AlphaFormat 0/1), SRCCOPY and identity transform only, bounded BmiSrc/BitsSrc with exact DIB byte counts, 1/4/8/16/24/32-bit BI_RGB/BI_BITFIELDS, mirroring/nearest-neighbor/clipping; all other records and no-raster streams typed unsupported naming the record. Deterministic encode writes 108-byte Extension2 header + EMR_STRETCHDIBITS with 40-byte BITMAPINFOHEADER bottom-up 32-bit BI_RGB BGRA (alpha dropped opaque, exact 8-bit RGB roundtrip) + 20-byte EMR_EOF. Probe reports container/format/video_codec emf, bits 8/channels 4/color_type rgba/compression metafile/video_bits_per_pixel 32; engine assets report image_emf.",
             "WMF (.wmf) decodes strict little-endian WMF streams: optional validated 22-byte placeable header (key 0x9AC6CDD7, reserved 0, XOR checksum, positive bbox), 18-byte standard header (type 1/2, header size 9 words, version 0x0300 with 0x0100 unsupported, exact 32-bit word count matching remaining bytes, MaxRecord >=3 words within record area), 16-bit word-sized records >=3 words, mandatory exact META_EOF 0x0000 last with no trailing bytes; raster subset composited onto opaque white RGBA8 alpha 255: META_DIBBITBLT (with bitmap high byte 9), META_DIBSTRETCHBLT (high byte 11), META_SETDIBTODEV, META_STRETCHDIB, SRCCOPY and DIB_RGB_COLORS only, packed DIB consuming payload with <=1 zero pad, 1/4/8/16/24/32-bit BI_RGB/BI_BITFIELDS, mirroring/nearest-neighbor/clipping; canvas from placeable bbox or max positive destination extents; without-bitmap blits, other records, other ROPs/usage/compressed DIBs and no-raster streams typed unsupported naming the function. Deterministic encode writes 22-byte placeable + 18-byte standard header + META_STRETCHDIB (0x0F43, SRCCOPY, 40-byte BITMAPINFOHEADER bottom-up 32-bit BI_RGB BGRA, alpha dropped opaque, exact 8-bit RGB roundtrip) + 6-byte META_EOF. Probe reports container/format/video_codec wmf, bits 8/channels 4/color_type rgba/compression metafile/video_bits_per_pixel 32; engine assets report image_wmf.",
             "QOI (.qoi) decodes strict qoif headers and INDEX/DIFF/LUMA/RUN/RGB/RGBA chunks with exact end-marker/trailing checks to straight-alpha RGBA8; deterministic standard encode writes colorspace 0 sRGB, channels 3 for opaque frames or 4 with lossless alpha, and losslessly roundtrips RGBA8. Probe reports container/format/video_codec qoi, image_channels 3|4, image_colorspace srgb|linear; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; engine assets report image_qoi.",
+            "JPEG XL (.jxl) decode-only v1 accepts raw codestream and JXL box containers, decodes keyframe 0 to straight-alpha RGBA8 with orientation applied, sRGB color request, grayscale expansion, associated-alpha un-premultiplication, and first-alpha-only handling; CMYK, unsupported color encodings, and limits are typed unsupported, malformed/truncated/bad-box input typed decode; animated inputs decode only the first keyframe. Probe reports container/format/video_codec jxl, width/height, image_bits_per_channel, image_color_type, image_channels, image_colorspace, and frame_count for stills; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output, 512 MiB working allocations; engine assets report image_jxl; not a convert target or render output.",
             "Netpbm (.pnm/.ppm/.pgm/.pbm/.pam) decodes P1/P2/P3 ASCII and P4/P5/P6 binary PBM/PGM/PPM plus P7 PAM (MAXVAL 1..=255 scaled to RGBA8; >255/16-bit typed unsupported; PAM BLACKANDWHITE/GRAYSCALE/RGB/BLACKANDWHITE_ALPHA/GRAYSCALE_ALPHA/RGB_ALPHA; straight alpha) and encodes deterministic binary PPM P6 RGB8 MAXVAL 255 dropping alpha. Probe reports container/format/video_codec netpbm, source depth in image_channels, and image_color_type; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; engine assets report image_netpbm.",
             "PSD (.psd) decodes PSD v1 composite images (8BPS signature, version 1, zeroed reserved bytes, 1..=56 channels, 8/16-bit depth, RGB/Grayscale/CMYK modes; PSB version 2, bitmap/indexed/duotone/Lab/multichannel typed unsupported) with skipped bounds-checked color mode data/image resources/layer and mask sections (flattened composite only), Raw (0) and PackBits RLE (1) channel-planar image data with strict row-length/overflow/trailing validation (ZIP/other typed unsupported), 16-bit high-byte normalization, exact-alpha channel convention (RGB 4, grayscale 2, CMYK 5; extra channels ignored opaque), naive CMYK-to-RGB conversion, and straight-alpha RGBA8 output; deterministic encode writes minimal PSD v1 RGB8/RGBA8 with empty helper sections and Raw planar channels, losslessly roundtripping RGBA8. Probe reports container/format/video_codec psd, image_bits_per_channel 8|16, source image_channels, image_color_type, image_color_mode, and image_compression raw|rle; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; engine assets report image_psd.",
             "Codec filesystem inputs and outputs are contained in the active session folder; outputs are written atomically. Hardware acceleration is optional: Windows registers Media Foundation hardware-only H.264/HEVC decode/encode with safe byte-identical software fallback on any failure, Linux uses the unavailable placeholder, and AV1/VP9/audio hardware codecs remain software; probe_hardware reports backends honestly and software codecs remain deterministic fallbacks."
@@ -4956,6 +4970,16 @@ fn dispatch_codec(
                     let frame = ninocut_codec::decode_qoi(&bytes).map_err(codec_error)?;
                     (vec![frame], None)
                 }
+                ninocut_codec::ContainerFormat::Jxl => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: JPEG XL image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_jxl(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
                 ninocut_codec::ContainerFormat::Netpbm => {
                     if audio_output.is_some() {
                         return Err(ErrorInfo::new(
@@ -5038,7 +5062,7 @@ fn dispatch_codec(
                 _ => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
-                        "codec frames accepts AVI, MP4, MPEG-TS, FLV, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT, Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, HDR, ICNS, AVIF, or HEIC/HEIF"
+                        "codec frames accepts AVI, MP4, MPEG-TS, FLV, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT, Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, Netpbm, or PSD"
                     ));
                 }
             };
@@ -6567,6 +6591,7 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::Avif => "avif",
         ninocut_codec::ContainerFormat::Heif => "heif",
         ninocut_codec::ContainerFormat::Qoi => "qoi",
+        ninocut_codec::ContainerFormat::Jxl => "jxl",
         ninocut_codec::ContainerFormat::Netpbm => "netpbm",
         ninocut_codec::ContainerFormat::Psd => "psd",
         ninocut_codec::ContainerFormat::Avi => "avi",
@@ -7418,6 +7443,9 @@ fn decode_convert_image(
         ninocut_codec::ContainerFormat::Qoi => {
             ninocut_codec::decode_qoi(bytes).map_err(codec_error)
         }
+        ninocut_codec::ContainerFormat::Jxl => {
+            ninocut_codec::decode_jxl(bytes).map_err(codec_error)
+        }
         ninocut_codec::ContainerFormat::Netpbm => {
             ninocut_codec::decode_netpbm(bytes).map_err(codec_error)
         }
@@ -7565,6 +7593,15 @@ fn dispatch_codec_convert(
                 ));
             }
         },
+        "jxl" => {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "codec convert output {} uses .jxl, which is decode-only in JPEG XL v1 (no encoder); choose a supported image target such as .png",
+                    destination.display()
+                ),
+            ));
+        }
         "gif" => {
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
@@ -7790,6 +7827,7 @@ fn dispatch_codec_convert(
         ninocut_codec::ContainerFormat::Avif => ("image", "avif"),
         ninocut_codec::ContainerFormat::Heif => ("image", "heif"),
         ninocut_codec::ContainerFormat::Qoi => ("image", "qoi"),
+        ninocut_codec::ContainerFormat::Jxl => ("image", "jxl"),
         ninocut_codec::ContainerFormat::Netpbm => ("image", "netpbm"),
         ninocut_codec::ContainerFormat::Psd => ("image", "psd"),
         ninocut_codec::ContainerFormat::Wav => ("audio", "wav"),
@@ -7902,7 +7940,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT (.pict/.pct), Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm (PBM/PGM/PPM/PAM/PNM), PSD, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, WebM/Matroska audio tracks, and ProRes MOV audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT (.pict/.pct), Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, Netpbm (PBM/PGM/PPM/PAM/PNM), PSD, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, WebM/Matroska audio tracks, and ProRes MOV audio tracks",
                     input.display()
                 ),
             ));

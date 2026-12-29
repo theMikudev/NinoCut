@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 jpeg-decoder = "0.3"
 jpeg-encoder = "0.6"
+jxl-oxide = { version = "=0.12.6", default-features = false }
 png = "0.18"
 rusty-opus = { version = "=1.2.1", default-features = false }
 rusty_aac = { version = "=2.3.0", default-features = false }
