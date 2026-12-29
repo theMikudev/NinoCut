@@ -1556,7 +1556,7 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   spec DFD models, 4x4x1 blocks, bytesPlane/typeSize/alignment/exact block
   byte count/trailing validation, partial-block cropping, shared DDS block
   decoder, SRGB raw bytes/straight alpha, probe video_pixel_format+
-  image_compression; encoder stays uncompressed RGBA8; BC6H/BC7/ETC/ASTC/
+  image_compression; encoder stays uncompressed RGBA8; BC6H/BC7/ASTC/
   signed/SNORM/Basis/Zstd/ZLIB/other supercompression/cubemaps/arrays/3D/
   premultiplied/mipmaps remain unsupported), **BC6H/BC7 decode implemented**
   (branch CI 51834814161; pure-Rust no-deps 16-byte block decoders, BC7 modes
@@ -1566,9 +1566,20 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   clipped linear-to-sRGB RGBA8; DDS DX10 95/96/98/99 and KTX2 vkFormat
   143-146 with validated BC6H/BC7 DFD models, alignment, partial-block crop
   and SRGB; probe labels/image_compression; encoder stays uncompressed RGBA8;
-  BC6H/BC7 encode, ETC/ASTC/Basis/Zstd/ZLIB/other supercompression/cubemaps/
-  arrays/3D/premultiplied/mipmaps remain unsupported), remaining DDS/KTX2 compressed
-  formats (Basis/Zstd),
+  BC6H/BC7 encode, ASTC/Basis/Zstd/ZLIB/other supercompression/cubemaps/
+  arrays/3D/premultiplied/mipmaps remain unsupported), **KTX2 ETC2 decode
+  implemented** (branch CI 52522535587; pure-Rust no-deps decode-only ETC2
+  vkFormat 147/148 ETC2_R8G8B8_UNORM/SRGB (8-byte ETC1/ETC2 RGB blocks, alpha
+  255) and 151/152 ETC2_R8G8B8A8_UNORM/SRGB (8-byte EAC alpha + 8-byte ETC2
+  RGB, straight alpha); ETC1 individual/differential, ETC2 T/H/Planar and EAC
+  alpha including multiplier 0/clamping; strict KHR_DF_MODEL_ETC2 DFD model/
+  sample descriptors 4x4x1 bytesPlane0 8/16/SRGB/LINEAR alpha validation,
+  exact block sizes/alignment/bounds/overlap/partial-block crop/trailing-mip
+  validation; probe `video_pixel_format` + `image_compression: etc2|etc2a`,
+  bits-per-pixel 4/8, CLI convert/frames; encoder stays uncompressed RGBA8;
+  149/150 punchthrough, 153-156 EAC R/R11, ASTC/Basis/Zstd/ZLIB/cubemaps/
+  arrays/3D/premultiplied/other supercompression remain unsupported), remaining
+  DDS/KTX2 compressed formats (Basis/Zstd),
   newly identified missing classic raster codecs (codec search 2026-12-23):
   **PCX implemented** (branch CI 51456305261; pure-Rust no deps, header
   versions 0/2/3/4/5, encoding 0 raw/1 strict per-plane-row byte-run RLE,
