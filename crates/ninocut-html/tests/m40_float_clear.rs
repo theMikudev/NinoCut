@@ -1189,7 +1189,7 @@ fn unsupported_float_and_clear_contexts_fall_back_with_diagnostics() {
             matching.iter().map(|d| (&d.code, &d.message)).collect::<Vec<_>>()
         );
     }
-    for diagnostic in &compilation.diagnostics {
+    for diagnostic in compilation.diagnostics.iter() {
         if diagnostic.selector.as_deref().is_some_and(|selector| {
             matches!(
                 selector,
