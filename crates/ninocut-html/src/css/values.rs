@@ -10,7 +10,7 @@ use crate::style::{
     AlignContent, AlignItems, AlignSelf, AnimationDirection, AnimationFillMode, BackgroundClip,
     BackgroundEdge, BackgroundImage, BackgroundOrigin, BackgroundPosition,
     BackgroundPositionComponent, BackgroundRepeat, BackgroundRepeatAxis, BackgroundSize,
-    BorderStyle, BoxShadow, BoxSizing, Dimension, Display, Easing, FlexDirection,
+    BorderStyle, BoxShadow, BoxSizing, Clear, Dimension, Display, Easing, FlexDirection, Float,
     FlexWrap, FontStyle, GradientStop, GridAutoFlow, GridLine, GridPlacement, IterationCount,
     JustifyContent, LineHeight, LinearGradient, OutlineStyle, Overflow, OverflowWrap, Position,
     RadialGradient, RadialShape, Radius, TextAlign, TextDecorationLine, TextDecorationStyle,
@@ -37,6 +37,8 @@ pub enum PropertyId {
     Display,
     Visibility,
     ZIndex,
+    Float,
+    Clear,
     Position,
     BoxSizing,
     Width,
@@ -149,6 +151,8 @@ impl PropertyId {
             Self::Display => "display",
             Self::Visibility => "visibility",
             Self::ZIndex => "z-index",
+            Self::Float => "float",
+            Self::Clear => "clear",
             Self::Position => "position",
             Self::BoxSizing => "box-sizing",
             Self::Width => "width",
@@ -261,6 +265,8 @@ impl PropertyId {
             "display" => Self::Display,
             "visibility" => Self::Visibility,
             "z-index" => Self::ZIndex,
+            "float" => Self::Float,
+            "clear" => Self::Clear,
             "position" => Self::Position,
             "box-sizing" => Self::BoxSizing,
             "width" => Self::Width,
@@ -441,6 +447,8 @@ pub enum PropertyValue {
     Display(Display),
     Visibility(Visibility),
     ZIndex(ZIndex),
+    Float(Float),
+    Clear(Clear),
     Position(Position),
     BoxSizing(BoxSizing),
     Dimension(Dimension),
@@ -3291,6 +3299,118 @@ fn parse_text_overflow(components: &[Component], property: &str) -> Result<Prope
     }
 }
 
+fn is_css_wide_keyword(keyword: &str) -> bool {
+    matches!(
+        keyword,
+        "inherit" | "initial" | "unset" | "revert" | "revert-layer"
+    )
+}
+
+fn parse_float(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let tokens = trim(components);
+    if tokens.is_empty() {
+        return Err(ValueError::invalid(property, "expected a float keyword"));
+    }
+    let groups = split_whitespace(components);
+    if groups.len() > 1 {
+        let all_keywords = groups
+            .iter()
+            .all(|group| matches!(single(group), Some(Component::Ident(_))));
+        if groups.len() == 2 && all_keywords {
+            return Err(ValueError::unsupported(
+                property,
+                "two-keyword float values are outside the supported subset",
+            ));
+        }
+        return Err(ValueError::invalid(
+            property,
+            "expected a single float keyword",
+        ));
+    }
+    let Some(component) = single(tokens) else {
+        return Err(ValueError::invalid(property, "expected a single float keyword"));
+    };
+    match component {
+        Component::Ident(value) => {
+            let keyword = value.to_ascii_lowercase();
+            match keyword.as_str() {
+                "none" => Ok(PropertyValue::Float(Float::None)),
+                "left" => Ok(PropertyValue::Float(Float::Left)),
+                "right" => Ok(PropertyValue::Float(Float::Right)),
+                other if is_css_wide_keyword(other) => Err(ValueError::unsupported(
+                    property,
+                    format!("float: {value} CSS-wide keyword is outside the supported subset"),
+                )),
+                other => Err(ValueError::unsupported(
+                    property,
+                    format!("float: {other} is outside the supported subset"),
+                )),
+            }
+        }
+        Component::Function(name, _) => Err(ValueError::unsupported(
+            property,
+            format!("float: {name}() is outside the supported subset"),
+        )),
+        _ => Err(ValueError::invalid(
+            property,
+            "expected a float keyword",
+        )),
+    }
+}
+
+fn parse_clear(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let tokens = trim(components);
+    if tokens.is_empty() {
+        return Err(ValueError::invalid(property, "expected a clear keyword"));
+    }
+    let groups = split_whitespace(components);
+    if groups.len() > 1 {
+        let all_keywords = groups
+            .iter()
+            .all(|group| matches!(single(group), Some(Component::Ident(_))));
+        if groups.len() == 2 && all_keywords {
+            return Err(ValueError::unsupported(
+                property,
+                "two-keyword clear values are outside the supported subset",
+            ));
+        }
+        return Err(ValueError::invalid(
+            property,
+            "expected a single clear keyword",
+        ));
+    }
+    let Some(component) = single(tokens) else {
+        return Err(ValueError::invalid(property, "expected a single clear keyword"));
+    };
+    match component {
+        Component::Ident(value) => {
+            let keyword = value.to_ascii_lowercase();
+            match keyword.as_str() {
+                "none" => Ok(PropertyValue::Clear(Clear::None)),
+                "left" => Ok(PropertyValue::Clear(Clear::Left)),
+                "right" => Ok(PropertyValue::Clear(Clear::Right)),
+                "both" => Ok(PropertyValue::Clear(Clear::Both)),
+                other if is_css_wide_keyword(other) => Err(ValueError::unsupported(
+                    property,
+                    format!("clear: {value} CSS-wide keyword is outside the supported subset"),
+                )),
+                other => Err(ValueError::unsupported(
+                    property,
+                    format!("clear: {other} is outside the supported subset"),
+                )),
+            }
+        }
+        Component::Function(name, _) => Err(ValueError::unsupported(
+            property,
+            format!("clear: {name}() is outside the supported subset"),
+        )),
+        _ => Err(ValueError::invalid(
+            property,
+            "expected a clear keyword",
+        )),
+    }
+}
+
 fn parse_font_weight(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
     match single(components) {
         Some(Component::Ident(value)) if value.eq_ignore_ascii_case("normal") => {
@@ -3675,6 +3795,8 @@ pub(crate) fn parse_property(
         PropertyId::Display => parse_display(components, name),
         PropertyId::Visibility => parse_visibility(components, name),
         PropertyId::ZIndex => parse_z_index(components, name),
+        PropertyId::Float => parse_float(components, name),
+        PropertyId::Clear => parse_clear(components, name),
         PropertyId::Position => parse_position(components, name),
         PropertyId::BoxSizing => parse_box_sizing(components, name),
         PropertyId::Width | PropertyId::Height => parse_dimension(components, context, name, false),

@@ -185,6 +185,8 @@ fn apply_value(
         (PropertyId::Display, PropertyValue::Display(value)) => style.display = value,
         (PropertyId::Visibility, PropertyValue::Visibility(value)) => style.visibility = value,
         (PropertyId::ZIndex, PropertyValue::ZIndex(value)) => style.z_index = value,
+        (PropertyId::Float, PropertyValue::Float(value)) => style.float = value,
+        (PropertyId::Clear, PropertyValue::Clear(value)) => style.clear = value,
         (PropertyId::Position, PropertyValue::Position(value)) => style.position = value,
         (PropertyId::BoxSizing, PropertyValue::BoxSizing(value)) => style.box_sizing = value,
         (PropertyId::Width, PropertyValue::Dimension(value)) => style.width = value,
