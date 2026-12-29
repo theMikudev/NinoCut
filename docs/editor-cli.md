@@ -744,6 +744,13 @@ pivot:
   boxes/heights, intrinsic flex/grid/inline-block sizing, appended rendering,
   forced states, materialization, and HTML frame semantic export. See the
   `html-scenes` skill.
+  Inherited `visibility` v1 (initial `visible`) accepts `visible` and `hidden`
+  case-insensitively; `collapse` and CSS-wide keywords report
+  `html_unsupported_value`, while empty, malformed, or multiple-token values
+  report `html_invalid_value` and fall back. Hidden boxes keep layout space
+  and skip their own paint; descendant `visibility: visible` overrides paint,
+  and hidden descendants of visible boxes stay unpainted. See the `html-scenes`
+  skill.
   CSS letter-spacing v1 supports the inherited `letter-spacing` property:
   initial `normal` and explicit `normal` compute to `0px`; author values
   are signed `px`/`em`/`rem` lengths or `calc()` (`em`/`rem` resolve
@@ -902,6 +909,32 @@ pivot:
   render the HTML node statically for those effects. HTML frame semantic
   export adds approximate `html.vertical_align` parity when any element has
   a non-baseline computed value. See the `html-scenes` skill.
+  CSS visibility v1 supports the inherited `visibility` property (initial
+  `visible`) with `visible` and `hidden` accepted case-insensitively;
+  `collapse` and CSS-wide keywords (`inherit`/`initial`/`unset`) report
+  `html_unsupported_value`, while empty, malformed, multiple-token, and
+  non-identifier values report `html_invalid_value`; both fall back to the
+  previous declaration or inherited/initial value, and supported values never
+  emit `html_unsupported_property`. Duplicate declarations, `!important`,
+  specificity, `var()`, and forced states use the existing cascade.
+  `visibility: hidden` boxes keep identical layout geometry (same content,
+  padding, border, margin, and line-box positions as `visible`) but skip
+  painting their own box background, gradient, borders, outer/inset shadows,
+  outline, text, text decorations, and text shadows; `visibility: visible` on
+  a descendant overrides inherited `hidden` and paints at its laid-out
+  position (nested overrides work in both directions), while descendants that
+  inherit `hidden` stay unpainted. Hidden boxes still apply their opacity
+  group and transform to visible descendants and keep recursion/paint order
+  intact; this is distinct from `display: none` (which removes layout space).
+  Appended rendering skips hidden paint, materialization skips hidden own
+  backgrounds, borders, outlines and hidden text nodes while still creating
+  element groups and materializing visible descendants at their laid-out
+  positions (hidden own background-image/box-shadow and hidden text-shadow
+  warnings are suppressed), and HTML frame semantic export emits computed
+  `visibility` on every flattened element and text line without adding an
+  approximate visibility parity feature. Limits: `collapse` is unsupported
+  and there is no table-collapse/grid visibility grouping beyond per-element
+  inheritance and override. See the `html-scenes` skill.
   CSS borders v1 supports `border`, per-side `border-top/right/bottom/left`,
   `border-width/style/color` shorthands and longhands with `solid`,
   `dashed`, `dotted`, `none`, and `hidden` (`hidden` behaves as `none`;

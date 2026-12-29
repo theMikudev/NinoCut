@@ -303,6 +303,21 @@ impl Display {
     }
 }
 
+/// CSS `visibility` value.
+///
+/// Hidden boxes keep their layout geometry and skip their own paint; the value
+/// is inherited, so descendants can override back to `visible`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Visibility {
+    /// Paint the box and its content normally.
+    #[default]
+    Visible,
+    /// Skip painting the box itself while keeping layout space and allowing
+    /// descendants with `visibility: visible` to paint.
+    Hidden,
+}
+
 /// Positioning scheme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1537,6 +1552,10 @@ pub struct TextStyle {
 pub struct ComputedStyle {
     /// Display type.
     pub display: Display,
+    /// Visibility (inherited; initial `visible`; hidden boxes keep layout
+    /// space and skip their own paint while descendants may override).
+    #[serde(default)]
+    pub visibility: Visibility,
     /// Positioning scheme.
     pub position: Position,
     /// Box sizing model.
@@ -1721,6 +1740,7 @@ impl ComputedStyle {
     pub fn initial() -> Self {
         Self {
             display: Display::Inline,
+            visibility: Visibility::Visible,
             position: Position::Static,
             box_sizing: BoxSizing::ContentBox,
             width: Dimension::Auto,
@@ -1806,6 +1826,7 @@ impl ComputedStyle {
     #[must_use]
     pub fn inherited_from(parent: &Self) -> Self {
         let mut style = Self::initial();
+        style.visibility = parent.visibility;
         style.color = parent.color;
         style.font_family = parent.font_family.clone();
         style.font_size = parent.font_size;

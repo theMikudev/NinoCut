@@ -15,7 +15,7 @@ use ninocut_html::style::{
     FontStyle as HtmlFontStyle,
     GradientStop as HtmlGradientStop, LinearGradient, OutlineStyle, OverflowWrap, RadialGradient,
     RadialShape as HtmlRadialShape, TextAlign as HtmlTextAlign, TextDecoration,
-    TextDecorationLine, TextStyle as HtmlTextStyle, VerticalAlign, WordBreak,
+    TextDecorationLine, TextStyle as HtmlTextStyle, VerticalAlign, Visibility, WordBreak,
 };
 use ninocut_html::Compilation;
 use ninocut_render::display::Affine;
@@ -104,6 +104,7 @@ fn walk_boxes(
                 .and_then(|parent| compilation.style(parent))
         });
         let shadows = parent_style.map(|style| style.text_shadows.as_slice()).unwrap_or(&[]);
+        let visibility = parent_style.map_or(Visibility::Visible, |style| style.visibility);
         for line in &text.lines {
             if line.text.trim().is_empty() {
                 continue;
@@ -115,6 +116,7 @@ fn walk_boxes(
                 &text.style,
                 &text.decorations,
                 shadows,
+                visibility,
                 world,
                 box_opacity,
                 parent_html_id,
@@ -196,6 +198,7 @@ fn emit_element(
     css.push("transform-origin", "0 0");
     css.push("transform", &matrix_at(world, border.x, border.y));
     css.push("opacity", &number(opacity));
+    css.push("visibility", visibility_css(style.visibility));
     css.push("white-space", style.white_space.as_str());
     if style.overflow_wrap != OverflowWrap::Normal {
         css.push("overflow-wrap", style.overflow_wrap.as_str());
@@ -489,6 +492,7 @@ fn emit_text_line(
     style: &HtmlTextStyle,
     decorations: &[TextDecoration],
     shadows: &[ninocut_html::style::TextShadow],
+    visibility: Visibility,
     world: Affine,
     opacity: f32,
     parent_html_id: Option<&str>,
@@ -509,6 +513,7 @@ fn emit_text_line(
     css.push("transform-origin", "0 0");
     css.push("transform", &matrix_at(world, line.rect.x, line.rect.y));
     css.push("opacity", &number(opacity));
+    css.push("visibility", visibility_css(visibility));
     let family = style
         .font_family
         .first()
@@ -864,6 +869,13 @@ fn background_size_css(size: &BackgroundSize) -> String {
             background_size_component_css(width.as_ref()),
             background_size_component_css(height.as_ref())
         ),
+    }
+}
+
+fn visibility_css(visibility: Visibility) -> &'static str {
+    match visibility {
+        Visibility::Visible => "visible",
+        Visibility::Hidden => "hidden",
     }
 }
 
