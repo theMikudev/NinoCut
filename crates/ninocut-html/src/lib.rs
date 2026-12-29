@@ -31,6 +31,14 @@
 //! * Layout: block flow (without margin collapsing), inline flow with a
 //!   pluggable [\`TextMeasurer\`], border-box and content-box sizing, min/max
 //!   sizes, auto horizontal margins, relative/absolute/fixed positioning.
+//! * Visibility: inherited `visibility` (initial `visible`; supported values
+//!   `visible` and `hidden`, case-insensitive). Hidden boxes keep identical
+//!   layout geometry and skip their own background, border, shadow, outline,
+//!   decoration, and text paint; descendants can override back to `visible`
+//!   in either direction. `collapse` and CSS-wide keywords report
+//!   `unsupported_value`; malformed or multiple-token values report
+//!   `invalid_value`, falling back to the previous declaration or
+//!   inherited/initial value.
 //! * Flexbox: row/column and reverse directions, wrap, justify-content,
 //!   align-items/self, align-content, gap, grow/shrink, flex-basis. Item
 //!   intrinsic heights are estimated for auto sizing.
@@ -546,5 +554,5 @@ pub use style::{
     Overflow, OverflowWrap, Position, RadialGradient, RadialShape, Radius, Size, TextAlign,
     TextDecoration, TextDecorationLine, TextDecorationStyle, TextDecorationThickness, TextShadow,
     TextTransform, TextStyle, TextUnderlineOffset, TrackSize, TransformOp, TransitionSpec,
-    VerticalAlign, WhiteSpace, WordBreak,
+    VerticalAlign, Visibility, WhiteSpace, WordBreak,
 };

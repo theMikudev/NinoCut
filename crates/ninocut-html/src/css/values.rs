@@ -15,7 +15,7 @@ use crate::style::{
     JustifyContent, LineHeight, LinearGradient, OutlineStyle, Overflow, OverflowWrap, Position,
     RadialGradient, RadialShape, Radius, TextAlign, TextDecorationLine, TextDecorationStyle,
     TextDecorationThickness, TextTransform, TextShadow, TextUnderlineOffset, TrackSize,
-    TransformOp, VerticalAlign, WhiteSpace, WordBreak,
+    TransformOp, VerticalAlign, Visibility, WhiteSpace, WordBreak,
 };
 
 use super::calc::{self, CalcValue};
@@ -35,6 +35,7 @@ pub const MAX_FONT_SIZE: f32 = 4_096.0;
 #[serde(rename_all = "kebab-case")]
 pub enum PropertyId {
     Display,
+    Visibility,
     Position,
     BoxSizing,
     Width,
@@ -144,6 +145,7 @@ impl PropertyId {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Display => "display",
+            Self::Visibility => "visibility",
             Self::Position => "position",
             Self::BoxSizing => "box-sizing",
             Self::Width => "width",
@@ -253,6 +255,7 @@ impl PropertyId {
     pub fn from_name(name: &str) -> Option<Self> {
         let property = match name {
             "display" => Self::Display,
+            "visibility" => Self::Visibility,
             "position" => Self::Position,
             "box-sizing" => Self::BoxSizing,
             "width" => Self::Width,
@@ -430,6 +433,7 @@ pub fn is_supported_property(name: &str) -> bool {
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum PropertyValue {
     Display(Display),
+    Visibility(Visibility),
     Position(Position),
     BoxSizing(BoxSizing),
     Dimension(Dimension),
@@ -730,6 +734,24 @@ fn parse_display(components: &[Component], property: &str) -> Result<PropertyVal
         }
     };
     Ok(PropertyValue::Display(display))
+}
+
+fn parse_visibility(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let value = match single(components) {
+        Some(Component::Ident(value)) => value.to_ascii_lowercase(),
+        _ => return Err(ValueError::invalid(property, "expected a visibility keyword")),
+    };
+    let visibility = match value.as_str() {
+        "visible" => Visibility::Visible,
+        "hidden" => Visibility::Hidden,
+        other => {
+            return Err(ValueError::unsupported(
+                property,
+                format!("visibility: {other} is outside the supported subset"),
+            ))
+        }
+    };
+    Ok(PropertyValue::Visibility(visibility))
 }
 
 fn parse_position(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
@@ -3539,6 +3561,7 @@ pub(crate) fn parse_property(
     let name = property.as_str();
     match property {
         PropertyId::Display => parse_display(components, name),
+        PropertyId::Visibility => parse_visibility(components, name),
         PropertyId::Position => parse_position(components, name),
         PropertyId::BoxSizing => parse_box_sizing(components, name),
         PropertyId::Width | PropertyId::Height => parse_dimension(components, context, name, false),

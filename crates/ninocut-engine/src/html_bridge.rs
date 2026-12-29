@@ -14,7 +14,7 @@ use ninocut_html::style::{
     BackgroundPosition, BackgroundPositionComponent, BackgroundRepeat, BackgroundRepeatAxis,
     BackgroundSize, BorderStyle, ComputedStyle, Display, GradientStop as HtmlGradientStop,
     OutlineStyle, Overflow, RadialShape as HtmlRadialShape, TextAlign as HtmlTextAlign,
-    TextDecoration, TransformOp, TextStyle as HtmlTextStyle, VerticalAlign,
+    TextDecoration, TransformOp, TextStyle as HtmlTextStyle, VerticalAlign, Visibility,
 };
 use ninocut_html::{Compilation, CompileOptions, ForcedStates};
 use ninocut_render::display::{
@@ -335,7 +335,11 @@ fn materialize_box(
         return Ok(());
     };
     if layout_box.kind == BoxKind::Text {
-        if let Some(style) = text_parent_style(compilation, layout_box) {
+        let parent_style = text_parent_style(compilation, layout_box);
+        if parent_style.is_some_and(|style| !matches!(style.visibility, Visibility::Visible)) {
+            return Ok(());
+        }
+        if let Some(style) = parent_style {
             if !style.text_shadows.is_empty() {
                 push_materialize_warning(
                     warnings,
@@ -433,6 +437,7 @@ fn materialize_box(
     }
 
     let style = compilation.style(layout_box.dom);
+    let paints_own = style.map_or(true, |style| matches!(style.visibility, Visibility::Visible));
     if style.is_some_and(|style| !matches!(style.vertical_align, VerticalAlign::Baseline))
         && !warnings
             .iter()
@@ -459,54 +464,58 @@ fn materialize_box(
     );
     if let Some(style) = style {
         group.opacity = style.opacity;
-        if !matches!(style.background_image, BackgroundImage::None) {
-            push_materialize_warning(
-                warnings,
-                "html_materialized_background_image_unsupported",
-                "background-image",
-            );
-        }
-        if !style.box_shadows.is_empty() {
-            push_materialize_warning(
-                warnings,
-                "html_materialized_box_shadow_unsupported",
-                "box-shadow (outer and inset)",
-            );
+        if paints_own {
+            if !matches!(style.background_image, BackgroundImage::None) {
+                push_materialize_warning(
+                    warnings,
+                    "html_materialized_background_image_unsupported",
+                    "background-image",
+                );
+            }
+            if !style.box_shadows.is_empty() {
+                push_materialize_warning(
+                    warnings,
+                    "html_materialized_box_shadow_unsupported",
+                    "box-shadow (outer and inset)",
+                );
+            }
         }
     }
     scene.add_node(group)?;
     scene.reparent(&group_id, Some(parent), None)?;
     created.push(group_id.clone());
 
-    if let Some(style) = style {
-        if style.background_color.a > 0.0 {
-            let clip_rect = background_box_rect(layout_box, style.background_clip.as_box());
-            if clip_rect.width > 0.0 && clip_rect.height > 0.0 {
-                let background_id = unique_id(scene, &format!("{group_id}:bg"))?;
-                let mut background = Node::rect(
-                    background_id.clone(),
-                    Vec2::new(clip_rect.width, clip_rect.height),
-                );
-                background.transform.position = Vec3::new(
-                    clip_rect.x - border.x,
-                    clip_rect.y - border.y,
-                    0.0,
-                );
-                background.material.fill = Some(style.background_color);
-                if let NodeKind::Rect { corner_radii, .. } = &mut background.kind {
-                    let radius = if style.background_clip == BackgroundClip::BorderBox {
-                        html_radius(style, border)
-                    } else {
-                        0.0
-                    };
-                    *corner_radii = CornerRadii::uniform(radius);
+    if paints_own {
+        if let Some(style) = style {
+            if style.background_color.a > 0.0 {
+                let clip_rect = background_box_rect(layout_box, style.background_clip.as_box());
+                if clip_rect.width > 0.0 && clip_rect.height > 0.0 {
+                    let background_id = unique_id(scene, &format!("{group_id}:bg"))?;
+                    let mut background = Node::rect(
+                        background_id.clone(),
+                        Vec2::new(clip_rect.width, clip_rect.height),
+                    );
+                    background.transform.position = Vec3::new(
+                        clip_rect.x - border.x,
+                        clip_rect.y - border.y,
+                        0.0,
+                    );
+                    background.material.fill = Some(style.background_color);
+                    if let NodeKind::Rect { corner_radii, .. } = &mut background.kind {
+                        let radius = if style.background_clip == BackgroundClip::BorderBox {
+                            html_radius(style, border)
+                        } else {
+                            0.0
+                        };
+                        *corner_radii = CornerRadii::uniform(radius);
+                    }
+                    scene.add_node(background)?;
+                    scene.reparent(&background_id, Some(&group_id), None)?;
+                    created.push(background_id);
                 }
-                scene.add_node(background)?;
-                scene.reparent(&background_id, Some(&group_id), None)?;
-                created.push(background_id);
             }
+            materialize_border(scene, &group_id, layout_box, style, created, warnings)?;
         }
-        materialize_border(scene, &group_id, layout_box, style, created, warnings)?;
     }
 
     for child in &layout_box.children {
@@ -521,8 +530,10 @@ fn materialize_box(
             warnings,
         )?;
     }
-    if let Some(style) = style {
-        materialize_outline(scene, &group_id, layout_box, style, created, warnings)?;
+    if paints_own {
+        if let Some(style) = style {
+            materialize_outline(scene, &group_id, layout_box, style, created, warnings)?;
+        }
     }
     Ok(())
 }
@@ -856,6 +867,9 @@ fn paint_box(
         return;
     };
     let style = compilation.style(layout_box.dom);
+    let visibility = text_parent_style(compilation, layout_box)
+        .map_or(Visibility::Visible, |style| style.visibility);
+    let paints_own = matches!(visibility, Visibility::Visible);
     let box_opacity = style.map_or(1.0, |style| {
         if style.opacity.is_finite() {
             style.opacity.clamp(0.0, 1.0)
@@ -874,77 +888,79 @@ fn paint_box(
     let world = world.compose(css_transform_affine(style, layout_box, origin));
 
     if let Some(style) = style {
-        paint_box_shadows(
-            style,
-            layout_box,
-            origin,
-            world,
-            1.0,
-            clip,
-            html_node,
-            display,
-            warnings,
-        );
-        if style.background_color.a > 0.0 {
-            let border = layout_box.border_box();
-            let clip_rect = background_box_rect(layout_box, style.background_clip.as_box());
-            if clip_rect.width > 0.0 && clip_rect.height > 0.0 {
-                let radius = if style.background_clip == BackgroundClip::BorderBox {
-                    html_radius(style, border)
-                } else {
-                    0.0
-                };
-                let layer_id = layer_id(layout_box, html_node, "bg");
-                let layer = Layer::rounded(
-                    layer_id,
-                    Rect::new(
-                        origin.x + clip_rect.x,
-                        origin.y + clip_rect.y,
-                        clip_rect.width,
-                        clip_rect.height,
-                    ),
-                    style.background_color,
-                    radius,
-                )
-                .with_affine(world)
-                .with_clip(clip);
-                display.push(layer);
+        if paints_own {
+            paint_box_shadows(
+                style,
+                layout_box,
+                origin,
+                world,
+                1.0,
+                clip,
+                html_node,
+                display,
+                warnings,
+            );
+            if style.background_color.a > 0.0 {
+                let border = layout_box.border_box();
+                let clip_rect = background_box_rect(layout_box, style.background_clip.as_box());
+                if clip_rect.width > 0.0 && clip_rect.height > 0.0 {
+                    let radius = if style.background_clip == BackgroundClip::BorderBox {
+                        html_radius(style, border)
+                    } else {
+                        0.0
+                    };
+                    let layer_id = layer_id(layout_box, html_node, "bg");
+                    let layer = Layer::rounded(
+                        layer_id,
+                        Rect::new(
+                            origin.x + clip_rect.x,
+                            origin.y + clip_rect.y,
+                            clip_rect.width,
+                            clip_rect.height,
+                        ),
+                        style.background_color,
+                        radius,
+                    )
+                    .with_affine(world)
+                    .with_clip(clip);
+                    display.push(layer);
+                }
             }
+            // CSS paints the background image over the background color.
+            paint_background_gradient(
+                style,
+                layout_box,
+                origin,
+                world,
+                1.0,
+                clip,
+                html_node,
+                display,
+                warnings,
+            );
+            paint_inset_box_shadows(
+                style,
+                layout_box,
+                origin,
+                world,
+                1.0,
+                clip,
+                html_node,
+                display,
+                warnings,
+            );
+            paint_border(
+                style,
+                layout_box,
+                origin,
+                world,
+                1.0,
+                clip,
+                html_node,
+                display,
+                warnings,
+            );
         }
-        // CSS paints the background image over the background color.
-        paint_background_gradient(
-            style,
-            layout_box,
-            origin,
-            world,
-            1.0,
-            clip,
-            html_node,
-            display,
-            warnings,
-        );
-        paint_inset_box_shadows(
-            style,
-            layout_box,
-            origin,
-            world,
-            1.0,
-            clip,
-            html_node,
-            display,
-            warnings,
-        );
-        paint_border(
-            style,
-            layout_box,
-            origin,
-            world,
-            1.0,
-            clip,
-            html_node,
-            display,
-            warnings,
-        );
         if style.overflow != Overflow::Visible {
             push_warning(
                 warnings,
@@ -954,185 +970,187 @@ fn paint_box(
             );
         }
     }
-    if let Some(text) = &layout_box.text {
-        let word_spacing = finite_or_zero(text.style.word_spacing);
-        for (line_index, line) in text.lines.iter().enumerate() {
-            if line.text.trim().is_empty() {
-                continue;
-            }
-            let justify_extra = finite_or_zero(line.justify_extra_space);
-            let justify_extra = if justify_extra > 0.0 {
-                justify_extra
-            } else {
-                0.0
-            };
-            let has_line_spacing = word_spacing != 0.0 || justify_extra > 0.0;
-            let mut native = native_style(
-                &text.style,
-                if has_line_spacing {
-                    None
+    if paints_own {
+        if let Some(text) = &layout_box.text {
+            let word_spacing = finite_or_zero(text.style.word_spacing);
+            for (line_index, line) in text.lines.iter().enumerate() {
+                if line.text.trim().is_empty() {
+                    continue;
+                }
+                let justify_extra = finite_or_zero(line.justify_extra_space);
+                let justify_extra = if justify_extra > 0.0 {
+                    justify_extra
                 } else {
-                    Some(line.rect.width.max(1.0))
-                },
-            );
-            if has_line_spacing {
-                native.align = TextAlign::Left;
-            }
-            let effective_word_spacing = if has_line_spacing {
-                let mut renderer = lock_text(text_renderer);
-                let style_spacing = if word_spacing == 0.0 {
                     0.0
-                } else {
-                    effective_word_spacing(&mut renderer, &native, word_spacing)
                 };
-                let combined = style_spacing + justify_extra;
-                if combined.is_finite() {
-                    combined
-                } else {
-                    style_spacing
-                }
-            } else {
-                0.0
-            };
-            let width = line.rect.width.ceil().max(1.0) as u32;
-            let height = line.rect.height.ceil().max(1.0) as u32;
-            if let Some(computed) = text_parent_style(compilation, layout_box) {
-                // Text shadows paint below the glyphs; the first CSS shadow is
-                // on top, so push them back to front.
-                for (shadow_index, shadow) in computed.text_shadows.iter().enumerate().rev() {
-                    if shadow.color.a <= 0.0
-                        || !shadow.offset_x.is_finite()
-                        || !shadow.offset_y.is_finite()
-                        || !shadow.blur.is_finite()
-                    {
-                        continue;
-                    }
-                    let mut shadow_style = native.clone();
-                    shadow_style.color = shadow.color;
-                    let mut renderer = lock_text(text_renderer);
-                    let shadow_rendered = if has_line_spacing {
-                        renderer.render_with_word_spacing(
-                            &line.text,
-                            &shadow_style,
-                            effective_word_spacing,
-                            &line.tab_generated_space_offsets,
-                            width,
-                            height,
-                        )
+                let has_line_spacing = word_spacing != 0.0 || justify_extra > 0.0;
+                let mut native = native_style(
+                    &text.style,
+                    if has_line_spacing {
+                        None
                     } else {
-                        renderer.render(&line.text, &shadow_style, width, height)
+                        Some(line.rect.width.max(1.0))
+                    },
+                );
+                if has_line_spacing {
+                    native.align = TextAlign::Left;
+                }
+                let effective_word_spacing = if has_line_spacing {
+                    let mut renderer = lock_text(text_renderer);
+                    let style_spacing = if word_spacing == 0.0 {
+                        0.0
+                    } else {
+                        effective_word_spacing(&mut renderer, &native, word_spacing)
                     };
-                    match shadow_rendered {
-                        Ok(rendered) => {
-                            let frame = Arc::new(rendered.frame);
-                            let mut layer = Layer::image(
-                                layer_id(
-                                    layout_box,
-                                    html_node,
-                                    &format!("text-{line_index}-shadow-{shadow_index}"),
-                                ),
-                                Rect::new(
-                                    origin.x + line.rect.x + shadow.offset_x,
-                                    origin.y + line.rect.y + shadow.offset_y,
-                                    frame.width() as f32,
-                                    frame.height() as f32,
-                                ),
-                                frame,
+                    let combined = style_spacing + justify_extra;
+                    if combined.is_finite() {
+                        combined
+                    } else {
+                        style_spacing
+                    }
+                } else {
+                    0.0
+                };
+                let width = line.rect.width.ceil().max(1.0) as u32;
+                let height = line.rect.height.ceil().max(1.0) as u32;
+                if let Some(computed) = text_parent_style(compilation, layout_box) {
+                    // Text shadows paint below the glyphs; the first CSS shadow is
+                    // on top, so push them back to front.
+                    for (shadow_index, shadow) in computed.text_shadows.iter().enumerate().rev() {
+                        if shadow.color.a <= 0.0
+                            || !shadow.offset_x.is_finite()
+                            || !shadow.offset_y.is_finite()
+                            || !shadow.blur.is_finite()
+                        {
+                            continue;
+                        }
+                        let mut shadow_style = native.clone();
+                        shadow_style.color = shadow.color;
+                        let mut renderer = lock_text(text_renderer);
+                        let shadow_rendered = if has_line_spacing {
+                            renderer.render_with_word_spacing(
+                                &line.text,
+                                &shadow_style,
+                                effective_word_spacing,
+                                &line.tab_generated_space_offsets,
+                                width,
+                                height,
                             )
-                            .with_affine(world)
-                            .with_clip(clip);
-                            if shadow.blur > 0.0 {
-                                if shadow.blur > ninocut_render::MAX_BLUR_RADIUS {
-                                    push_warning(
-                                        warnings,
+                        } else {
+                            renderer.render(&line.text, &shadow_style, width, height)
+                        };
+                        match shadow_rendered {
+                            Ok(rendered) => {
+                                let frame = Arc::new(rendered.frame);
+                                let mut layer = Layer::image(
+                                    layer_id(
+                                        layout_box,
                                         html_node,
-                                        "html_blur_clamped",
-                                        "text-shadow blur exceeds the supported maximum and is clamped",
-                                    );
+                                        &format!("text-{line_index}-shadow-{shadow_index}"),
+                                    ),
+                                    Rect::new(
+                                        origin.x + line.rect.x + shadow.offset_x,
+                                        origin.y + line.rect.y + shadow.offset_y,
+                                        frame.width() as f32,
+                                        frame.height() as f32,
+                                    ),
+                                    frame,
+                                )
+                                .with_affine(world)
+                                .with_clip(clip);
+                                if shadow.blur > 0.0 {
+                                    if shadow.blur > ninocut_render::MAX_BLUR_RADIUS {
+                                        push_warning(
+                                            warnings,
+                                            html_node,
+                                            "html_blur_clamped",
+                                            "text-shadow blur exceeds the supported maximum and is clamped",
+                                        );
+                                    }
+                                    layer = layer.with_effect(LayerEffect::Blur {
+                                        radius: shadow.blur,
+                                    });
                                 }
-                                layer = layer.with_effect(LayerEffect::Blur {
-                                    radius: shadow.blur,
-                                });
+                                // Text shadows paint below glyphs and inside the
+                                // same clip and element opacity group as the text.
+                                display.push(layer);
                             }
-                            // Text shadows paint below glyphs and inside the
-                            // same clip and element opacity group as the text.
-                            display.push(layer);
+                            Err(error) => push_warning(
+                                warnings,
+                                html_node,
+                                "html_text_shadow_error",
+                                &format!("HTML text shadow rasterization failed: {error}"),
+                            ),
                         }
-                        Err(error) => push_warning(
-                            warnings,
-                            html_node,
-                            "html_text_shadow_error",
-                            &format!("HTML text shadow rasterization failed: {error}"),
-                        ),
                     }
                 }
-            }
-            let mut renderer = lock_text(text_renderer);
-            let rendered = if has_line_spacing {
-                renderer.render_with_word_spacing(
-                    &line.text,
-                    &native,
-                    effective_word_spacing,
-                    &line.tab_generated_space_offsets,
-                    width,
-                    height,
-                )
-            } else {
-                renderer.render(&line.text, &native, width, height)
-            };
-            match rendered {
-                Ok(rendered) => {
-                    push_text_warnings(warnings, html_node, rendered.warnings());
-                    let ascent = rendered
-                        .layout
-                        .lines
-                        .first()
-                        .map_or(line.rect.height * 0.8, |laid_out| laid_out.baseline);
-                    let frame = Arc::new(rendered.frame);
-                    let layer = Layer::image(
-                        layer_id(layout_box, html_node, &format!("text-{line_index}")),
-                        Rect::new(
-                            origin.x + line.rect.x,
-                            origin.y + line.rect.y,
-                            frame.width() as f32,
-                            frame.height() as f32,
-                        ),
-                        frame,
+                let mut renderer = lock_text(text_renderer);
+                let rendered = if has_line_spacing {
+                    renderer.render_with_word_spacing(
+                        &line.text,
+                        &native,
+                        effective_word_spacing,
+                        &line.tab_generated_space_offsets,
+                        width,
+                        height,
                     )
-                    .with_affine(world)
-                    .with_clip(clip);
-                    display.push(layer);
-                    if !text.decorations.is_empty() {
-                        let rects =
-                            text_decoration_rects(line, &text.style, &text.decorations, ascent);
-                        for (decoration_index, decoration) in rects.into_iter().enumerate() {
-                            let layer = Layer::rounded(
-                                layer_id(
-                                    layout_box,
-                                    html_node,
-                                    &format!("text-{line_index}-deco-{decoration_index}"),
-                                ),
-                                Rect::new(
-                                    origin.x + decoration.x,
-                                    origin.y + decoration.y,
-                                    decoration.width,
-                                    decoration.height,
-                                ),
-                                decoration.color,
-                                0.0,
-                            )
-                            .with_affine(world)
-                            .with_clip(clip);
-                            display.push(layer);
+                } else {
+                    renderer.render(&line.text, &native, width, height)
+                };
+                match rendered {
+                    Ok(rendered) => {
+                        push_text_warnings(warnings, html_node, rendered.warnings());
+                        let ascent = rendered
+                            .layout
+                            .lines
+                            .first()
+                            .map_or(line.rect.height * 0.8, |laid_out| laid_out.baseline);
+                        let frame = Arc::new(rendered.frame);
+                        let layer = Layer::image(
+                            layer_id(layout_box, html_node, &format!("text-{line_index}")),
+                            Rect::new(
+                                origin.x + line.rect.x,
+                                origin.y + line.rect.y,
+                                frame.width() as f32,
+                                frame.height() as f32,
+                            ),
+                            frame,
+                        )
+                        .with_affine(world)
+                        .with_clip(clip);
+                        display.push(layer);
+                        if !text.decorations.is_empty() {
+                            let rects =
+                                text_decoration_rects(line, &text.style, &text.decorations, ascent);
+                            for (decoration_index, decoration) in rects.into_iter().enumerate() {
+                                let layer = Layer::rounded(
+                                    layer_id(
+                                        layout_box,
+                                        html_node,
+                                        &format!("text-{line_index}-deco-{decoration_index}"),
+                                    ),
+                                    Rect::new(
+                                        origin.x + decoration.x,
+                                        origin.y + decoration.y,
+                                        decoration.width,
+                                        decoration.height,
+                                    ),
+                                    decoration.color,
+                                    0.0,
+                                )
+                                .with_affine(world)
+                                .with_clip(clip);
+                                display.push(layer);
+                            }
                         }
                     }
+                    Err(error) => push_warning(
+                        warnings,
+                        html_node,
+                        "html_text_error",
+                        &format!("HTML text rasterization failed: {error}"),
+                    ),
                 }
-                Err(error) => push_warning(
-                    warnings,
-                    html_node,
-                    "html_text_error",
-                    &format!("HTML text rasterization failed: {error}"),
-                ),
             }
         }
     }
@@ -1151,18 +1169,20 @@ fn paint_box(
         );
     }
 
-    if let Some(style) = style {
-        paint_outline(
-            style,
-            layout_box,
-            origin,
-            world,
-            1.0,
-            clip,
-            html_node,
-            display,
-            warnings,
-        );
+    if paints_own {
+        if let Some(style) = style {
+            paint_outline(
+                style,
+                layout_box,
+                origin,
+                world,
+                1.0,
+                clip,
+                html_node,
+                display,
+                warnings,
+            );
+        }
     }
 
     if isolate && display.layers.len() > start {
