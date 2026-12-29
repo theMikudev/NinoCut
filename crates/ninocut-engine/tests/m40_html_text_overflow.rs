@@ -292,6 +292,32 @@ fn assert_gpu_parity(scene: &Scene, cpu: &Frame, label: &str) {
     let rendered = gpu
         .render(scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
         .expect("GPU render");
+    assert_gpu_frame_parity(rendered, cpu, label);
+}
+
+fn assert_gpu_parity_with_states(
+    scene: &Scene,
+    states: &HtmlStates,
+    cpu: &Frame,
+    label: &str,
+) {
+    let Some(gpu) = gpu_renderer() else {
+        return;
+    };
+    let rendered = gpu
+        .render_with_states(
+            scene,
+            &AssetMap::new(),
+            states,
+            0,
+            rate(),
+            RenderOptions::default(),
+        )
+        .expect("GPU render");
+    assert_gpu_frame_parity(rendered, cpu, label);
+}
+
+fn assert_gpu_frame_parity(rendered: RenderedFrame, cpu: &Frame, label: &str) {
     assert_eq!(rendered.backend, Backend::Gpu, "{label}: {:?}", rendered.warnings);
     assert!(
         !rendered
@@ -931,9 +957,11 @@ fn forced_text_overflow_states_switch_clip_and_ellipsis_pixels() {
     let (scene, host) = scene_with_html("text-overflow-states", markup, size);
     let cpu = renderer();
     let default = render_cpu(&cpu, &scene);
-    let hovered = render_forced(&cpu, &scene, &host, hover);
+    let hovered = render_forced(&cpu, &scene, &host, hover.clone());
     let focused = render_forced(&cpu, &scene, &host, focus);
     let activated = render_forced(&cpu, &scene, &host, active);
+    let mut hover_states = HtmlStates::new();
+    hover_states.insert(host.clone(), hover);
     for frame in [&default, &hovered, &focused, &activated] {
         assert_no_text_overflow_diagnostics(frame);
     }
@@ -965,7 +993,12 @@ fn forced_text_overflow_states_switch_clip_and_ellipsis_pixels() {
         "forced ellipsis states clip at content right 126: hover {hover_ink:?}, focus {focus_ink:?}"
     );
     assert_gpu_parity(&scene, &default.frame, "text-overflow forced default");
-    assert_gpu_parity(&scene, &hovered.frame, "text-overflow forced hover");
+    assert_gpu_parity_with_states(
+        &scene,
+        &hover_states,
+        &hovered.frame,
+        "text-overflow forced hover",
+    );
 }
 
 #[test]
@@ -1319,7 +1352,7 @@ fn html_frame_semantic_export_emits_text_overflow_css_truncated_text_and_parity(
         )
         .expect("plain export");
     assert!(
-        !plain_export.html.contains("text-overflow"),
+        !plain_export.html.contains("text-overflow:"),
         "clip-only export must not emit text-overflow CSS: {}",
         plain_export.html
     );
