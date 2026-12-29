@@ -365,6 +365,7 @@ impl PropertyId {
 pub(crate) enum Shorthand {
     Margin,
     Padding,
+    Inset,
     BorderWidth,
     BorderStyle,
     BorderColor,
@@ -393,6 +394,7 @@ pub(crate) fn shorthand(name: &str) -> Option<Shorthand> {
     match name {
         "margin" => Some(Shorthand::Margin),
         "padding" => Some(Shorthand::Padding),
+        "inset" => Some(Shorthand::Inset),
         "border-width" => Some(Shorthand::BorderWidth),
         "border-style" => Some(Shorthand::BorderStyle),
         "border-color" => Some(Shorthand::BorderColor),
@@ -4756,6 +4758,16 @@ pub(crate) fn expand_shorthand(
                 (PropertyId::PaddingRight, PropertyValue::Dimension(right)),
                 (PropertyId::PaddingBottom, PropertyValue::Dimension(bottom)),
                 (PropertyId::PaddingLeft, PropertyValue::Dimension(left)),
+            ])
+        }
+        Shorthand::Inset => {
+            let [top, right, bottom, left] =
+                parse_four_sides(components, context, "inset", true)?;
+            Ok(vec![
+                (PropertyId::Top, PropertyValue::Dimension(top)),
+                (PropertyId::Right, PropertyValue::Dimension(right)),
+                (PropertyId::Bottom, PropertyValue::Dimension(bottom)),
+                (PropertyId::Left, PropertyValue::Dimension(left)),
             ])
         }
         Shorthand::BorderWidth => {

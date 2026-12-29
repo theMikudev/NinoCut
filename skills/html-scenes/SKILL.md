@@ -522,7 +522,8 @@ arguments, equal-slope or dominating arguments, linear `px`+`%` forms) collapse 
 `Dimension::Math` and evaluate deterministically against the layout base.
 Supported properties: `width`, `height`,
 `min-width`, `max-width`, `min-height`, `max-height`, `margin`/`padding`
-longhands and shorthand, `top`/`right`/`bottom`/`left`, `font-size`,
+longhands and shorthand, `top`/`right`/`bottom`/`left` longhands
+and `inset` shorthand, `font-size`,
 `line-height` (length/number), border-radius longhands/shorthand,
 `gap`/`row-gap`/`column-gap`, `flex-basis` and the basis part of `flex`,
 `translate()`/`translateX()`/`translateY()` lengths, border-width
@@ -536,7 +537,12 @@ against the element's own computed line-height during layout),
 (resolved against font size at cascade; negative offsets allowed, negative
 thickness rejected), `grid-template-columns`/`grid-template-rows` tracks,
 `background-position`/`background-size`, and `font` shorthand
-size/line-height. `var()`
+size/line-height. `inset` follows CSS one-to-four-value expansion to
+`top`/`right`/`bottom`/`left` like margin/padding (1 value all sides,
+2 vertical/horizontal, 3 top/horizontal/bottom, 4 top/right/bottom/left),
+accepts `auto` and the same length/percentage/`calc()`/math values as the
+longhands, and diagnoses/falls back on too many components, malformed or
+unitless non-zero values, and CSS-wide keywords. `var()`
 substitution happens before parsing, so cascade variables/fallbacks work inside
 `calc()` and math functions. Values apply across layout/intrinsic
 flex/grid/inline-block sizing,
@@ -548,7 +554,7 @@ expressions, division by zero, and non-finite/overflow results emit contextual
 (selector/location/element) and fall back.
 Limits: no `env()`, `attr()`, trig/advanced math, other units (`ch`, `ex`,
 `vmin`, `vmax`, `cm`, `mm`, `in`, `pt`), plain `vw`/`vh` outside math
-functions, `inset` shorthand, or `calc()`/math functions in
+functions, or `calc()`/math functions in
 colors/shadows/gradients/opacity/`flex-grow`/`flex-shrink`, nor properties
 outside that list; line breaking still has no full UAX #14, CJK per-character,
 or bidi rules. Nesting is bounded (64 calc/math-function/parenthesis levels, 64 leading unary

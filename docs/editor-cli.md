@@ -1099,7 +1099,8 @@ pivot:
   evaluate deterministically against the layout base. Supported
   properties: `width`, `height`, `min-width`, `max-width`, `min-height`,
   `max-height`, `margin`/`padding` longhands and shorthand,
-  `top`/`right`/`bottom`/`left`, `font-size`, `line-height` (length or
+  `top`/`right`/`bottom`/`left` longhands and `inset` shorthand,
+  `font-size`, `line-height` (length or
   number), border-radius longhands/shorthand, `gap`/`row-gap`/`column-gap`,
   `flex-basis` and the basis part of `flex`, `translate()`/`translateX()`/
   `translateY()` lengths, border-width longhands/shorthands (absolute units),
@@ -1114,7 +1115,14 @@ pivot:
   `grid-template-columns`/
   `grid-template-rows` track sizes,
   `background-position`/`background-size`, and `font` shorthand
-  size/line-height. `var()` substitutes before value parsing, so
+  size/line-height. The `inset` shorthand follows CSS one-to-four-value
+  expansion to `top`/`right`/`bottom`/`left` like margin/padding
+  (1 value all sides, 2 vertical/horizontal, 3 top/horizontal/bottom,
+  4 top/right/bottom/left) and accepts `auto` plus the same length,
+  percentage, `calc()`, and math-function values as the longhands; too many
+  components, malformed expressions, unitless non-zero values, and CSS-wide
+  keywords emit typed diagnostics and fall back to the previous declaration.
+  `var()` substitutes before value parsing, so
   cascade variables and fallbacks work inside `calc()` and math functions.
   Wrong argument counts/types, unsupported functions/units, malformed
   expressions, division by zero, and overflow emit contextual
@@ -1128,7 +1136,7 @@ pivot:
   diagnostic with deterministic fallback instead of recursing without bound.
   Also unsupported: `env()`, `attr()`, trigonometry/advanced math, other
   units (`ch`, `ex`, `vmin`, `vmax`, `cm`, `mm`, `in`, `pt`), plain
-  `vw`/`vh` outside math functions, `inset` shorthand, `calc()`/math
+  `vw`/`vh` outside math functions, `calc()`/math
   functions in colors/shadows/gradients/opacity/`flex-grow`/`flex-shrink`,
   or properties outside this list; line breaking remains without
   full UAX #14, CJK per-character, or bidi rules.
