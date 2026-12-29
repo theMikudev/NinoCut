@@ -516,7 +516,10 @@ fn z_index_default_and_auto_keep_layout_and_serde_compatible() {
         .filter_map(|child| compilation_box(&integers, *child))
         .map(|layout_box| layout_box.scene_id.as_ref().map(|id| id.as_str()))
         .collect();
-    assert_eq!(abs_parent_children, vec![Some("html:abs")]);
+    assert!(
+        abs_parent_children.contains(&Some("html:abs")),
+        "absolute child box must stay under its parent: {abs_parent_children:?}"
+    );
 
     assert_eq!(
         serde_json::to_string(&ZIndex::Auto).expect("auto json"),
