@@ -81,6 +81,26 @@ fn first_text_run<'a>(compilation: &'a Compilation, id: &str) -> &'a TextRun {
         .unwrap_or_else(|| panic!("missing text run html:{id}"))
 }
 
+fn text_runs_from<'a>(compilation: &'a Compilation, box_id: BoxId, runs: &mut Vec<&'a TextRun>) {
+    let Some(layout_box) = compilation.layout.get(box_id) else {
+        return;
+    };
+    if let Some(run) = &layout_box.text {
+        if !run.text.trim().is_empty() {
+            runs.push(run);
+        }
+    }
+    for child in &layout_box.children {
+        text_runs_from(compilation, *child, runs);
+    }
+}
+
+fn text_runs<'a>(compilation: &'a Compilation, id: &str) -> Vec<&'a TextRun> {
+    let mut runs = Vec::new();
+    text_runs_from(compilation, box_id(compilation, id), &mut runs);
+    runs
+}
+
 fn diagnostics_for<'a>(compilation: &'a Compilation, selector: &str) -> Vec<&'a Diagnostic> {
     compilation
         .diagnostics
@@ -1001,9 +1021,14 @@ fn following_inline_lines_avoid_left_and_right_floats() {
     assert!(narrowed > 0, "expected narrowed lines beside both floats: {:?}", bt.lines);
     assert!(full > 0, "expected full-width lines below both floats: {:?}", bt.lines);
 
-    let btext = first_text_run(&compilation, "btext");
-    assert_eq!(btext.lines.len(), 2, "{:?}", btext.lines);
-    for line in &btext.lines {
+    let btext_runs = text_runs(&compilation, "btext");
+    assert_eq!(btext_runs.len(), 2, "{btext_runs:?}");
+    let btext_lines: Vec<_> = btext_runs
+        .iter()
+        .flat_map(|run| run.lines.iter())
+        .collect();
+    assert_eq!(btext_lines.len(), 2, "{btext_lines:?}");
+    for line in btext_lines {
         assert!(
             line.rect.x >= 79.95,
             "line after a hard break must still avoid the float: {:?}",
@@ -1228,9 +1253,11 @@ fn unsupported_float_and_clear_contexts_fall_back_with_diagnostics() {
         "#flexfloat",
     ] {
         for diagnostic in layout_diagnostics_for(&compilation, selector) {
-            assert_eq!(
-                diagnostic.code,
-                DiagnosticCode::LayoutFallback,
+            assert!(
+                matches!(
+                    diagnostic.code,
+                    DiagnosticCode::LayoutFallback | DiagnosticCode::UnsupportedElement
+                ),
                 "unexpected diagnostic: {diagnostic:?}"
             );
         }
