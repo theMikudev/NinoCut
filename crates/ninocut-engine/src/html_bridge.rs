@@ -14,7 +14,7 @@ use ninocut_html::style::{
     BackgroundPosition, BackgroundPositionComponent, BackgroundRepeat, BackgroundRepeatAxis,
     BackgroundSize, BorderStyle, ComputedStyle, Display, GradientStop as HtmlGradientStop,
     OutlineStyle, Overflow, RadialShape as HtmlRadialShape, TextAlign as HtmlTextAlign,
-    TextDecoration, TransformOp, TextStyle as HtmlTextStyle,
+    TextDecoration, TransformOp, TextStyle as HtmlTextStyle, VerticalAlign,
 };
 use ninocut_html::{Compilation, CompileOptions, ForcedStates};
 use ninocut_render::display::{
@@ -433,6 +433,17 @@ fn materialize_box(
     }
 
     let style = compilation.style(layout_box.dom);
+    if style.is_some_and(|style| !matches!(style.vertical_align, VerticalAlign::Baseline))
+        && !warnings
+            .iter()
+            .any(|warning| warning.code == "html_materialized_vertical_align_unsupported")
+    {
+        push_materialize_warning(
+            warnings,
+            "html_materialized_vertical_align_unsupported",
+            "vertical-align",
+        );
+    }
     let border = layout_box.border_box();
     let base = layout_box
         .scene_id

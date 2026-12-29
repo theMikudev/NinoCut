@@ -651,6 +651,43 @@ pub enum TextAlign {
     Justify,
 }
 
+/// Computed CSS `vertical-align` value (not inherited; initial `baseline`).
+///
+/// Keyword alignments are resolved during inline layout against the line
+/// box and font metrics. Signed length/percentage offsets are stored as
+/// computed [`Dimension`] values; percentages (including `calc()`/`min()`/
+/// `max()`/`clamp()` expressions with a percentage component) resolve against
+/// the element's own computed line-height in pixels during layout.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum VerticalAlign {
+    /// Align the box baseline with the line baseline (initial).
+    Baseline,
+    /// Align the vertical midpoint with the parent baseline plus half the
+    /// approximated x-height (0.25em of the parent font size).
+    Middle,
+    /// Align the top of the box with the top of the line box.
+    Top,
+    /// Align the bottom of the box with the bottom of the line box.
+    Bottom,
+    /// Align the top of the box with the top of the parent content area.
+    TextTop,
+    /// Align the bottom of the box with the bottom of the parent content area.
+    TextBottom,
+    /// Lower the baseline for subscripts (0.2em downward).
+    Sub,
+    /// Raise the baseline for superscripts (0.4em upward).
+    Super,
+    /// Signed length/percentage offset; positive values raise the box.
+    Offset(Dimension),
+}
+
+impl Default for VerticalAlign {
+    fn default() -> Self {
+        Self::Baseline
+    }
+}
+
 /// Text case transformation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1585,6 +1622,9 @@ pub struct ComputedStyle {
     pub text_indent: f32,
     /// Text alignment.
     pub text_align: TextAlign,
+    /// Vertical alignment of inline-level boxes (not inherited; initial baseline).
+    #[serde(default)]
+    pub vertical_align: VerticalAlign,
     /// Text case transformation.
     pub text_transform: TextTransform,
     /// Text decoration lines (not inherited; propagated visually to in-flow descendants).
@@ -1721,6 +1761,7 @@ impl ComputedStyle {
             word_spacing: 0.0,
             text_indent: 0.0,
             text_align: TextAlign::Left,
+            vertical_align: VerticalAlign::Baseline,
             text_transform: TextTransform::None,
             white_space: WhiteSpace::Normal,
             overflow_wrap: OverflowWrap::Normal,

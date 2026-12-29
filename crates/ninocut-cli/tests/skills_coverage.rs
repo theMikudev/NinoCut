@@ -357,6 +357,7 @@ fn bundled_skills_and_docs_document_render_warning_codes_and_issue21_limits() {
         "html_materialized_word_spacing_unsupported",
         "html_materialized_text_indent_unsupported",
         "html_materialized_justify_unsupported",
+        "html_materialized_vertical_align_unsupported",
         "timeline_clip_without_asset",
         "timeline_missing_asset",
         "timeline_video_decode",

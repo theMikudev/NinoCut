@@ -15,7 +15,7 @@ use ninocut_html::style::{
     FontStyle as HtmlFontStyle,
     GradientStop as HtmlGradientStop, LinearGradient, OutlineStyle, OverflowWrap, RadialGradient,
     RadialShape as HtmlRadialShape, TextAlign as HtmlTextAlign, TextDecoration,
-    TextDecorationLine, TextStyle as HtmlTextStyle, WordBreak,
+    TextDecorationLine, TextStyle as HtmlTextStyle, VerticalAlign, WordBreak,
 };
 use ninocut_html::Compilation;
 use ninocut_render::display::Affine;
@@ -75,6 +75,14 @@ fn walk_boxes(
         return Ok(());
     };
     let style = compilation.style(layout_box.dom);
+    if style.is_some_and(|style| !matches!(style.vertical_align, VerticalAlign::Baseline)) {
+        add_feature(
+            features,
+            "html.vertical_align",
+            HtmlParity::Approximate,
+            "vertical-align is applied during NinoCut inline layout and baked into flattened text-line and element box placement (box and line geometry is emitted absolutely positioned, and line boxes expand deterministically with NinoCut's 0.8em/0.2em parent content-area and 0.25em x-height constants for super/sub/middle/text-top/text-bottom); browser baseline metrics, font ascent/descent, percentage bases for nested offsets, and inline/atomic box baselines may differ",
+        );
+    }
     let box_opacity =
         (parent_opacity * style.map_or(1.0, |style| style.opacity)).clamp(0.0, 1.0);
     if box_opacity <= 0.0 {
