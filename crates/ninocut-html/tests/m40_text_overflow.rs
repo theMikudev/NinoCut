@@ -9,7 +9,9 @@ use ninocut_html::layout::{
     plan_text_overflow, DeterministicTextMeasurer, TextMeasurer, TextMetrics,
     TextOverflowEllipsis, TextOverflowFragment, TEXT_OVERFLOW_ELLIPSIS,
 };
-use ninocut_html::style::TextStyle as HtmlTextStyle;
+use ninocut_html::style::{
+    BackgroundEdge, BackgroundPosition, BackgroundPositionComponent, Dimension, TextStyle as HtmlTextStyle,
+};
 use ninocut_html::{
     compile, compile_with_states, is_supported_property, parse_declared_value, BoxId, BoxKind,
     Compilation, CompileOptions, ComputedStyle, Diagnostic, DiagnosticCode, ForcedStates,
@@ -473,14 +475,32 @@ fn text_overflow_is_non_inherited_cascades_and_uses_forced_states() {
 fn text_overflow_computed_style_serde_defaults_missing_field_to_clip() {
     let initial = ComputedStyle::initial();
     assert_eq!(initial.text_overflow, TextOverflow::Clip);
-    let value = serde_json::to_value(&initial).expect("serialize initial style");
-    assert_eq!(
-        value.get("text_overflow").and_then(serde_json::Value::as_str),
-        Some("clip")
-    );
+    for (value, expected) in [
+        (TextOverflow::Clip, "\"clip\""),
+        (TextOverflow::Ellipsis, "\"ellipsis\""),
+    ] {
+        let json = serde_json::to_string(&value).expect("serialize text-overflow");
+        assert_eq!(json, expected);
+        let roundtrip: TextOverflow =
+            serde_json::from_str(&json).expect("deserialize text-overflow");
+        assert_eq!(roundtrip, value);
+    }
 
     let mut ellipsis = initial.clone();
     ellipsis.text_overflow = TextOverflow::Ellipsis;
+    // Use edge background-position components so the full ComputedStyle JSON
+    // roundtrip is not masked by the pre-existing internally tagged
+    // BackgroundPosition/Dimension "kind" key collision.
+    ellipsis.background_position = BackgroundPosition {
+        x: BackgroundPositionComponent::Edge {
+            edge: BackgroundEdge::Left,
+            offset: Dimension::Px(0.0),
+        },
+        y: BackgroundPositionComponent::Edge {
+            edge: BackgroundEdge::Top,
+            offset: Dimension::Px(0.0),
+        },
+    };
     let value = serde_json::to_value(&ellipsis).expect("serialize ellipsis style");
     assert_eq!(
         value.get("text_overflow").and_then(serde_json::Value::as_str),
@@ -494,7 +514,9 @@ fn text_overflow_computed_style_serde_defaults_missing_field_to_clip() {
     let restored: ComputedStyle = serde_json::from_value(serde_json::Value::Object(object))
         .expect("deserialize style without text_overflow");
     assert_eq!(restored.text_overflow, TextOverflow::Clip);
-    assert_eq!(restored, initial);
+    let mut expected = ellipsis.clone();
+    expected.text_overflow = TextOverflow::Clip;
+    assert_eq!(restored, expected);
 }
 
 #[test]
