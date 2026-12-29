@@ -400,7 +400,7 @@ fn opus_m4a_rejects_malformed_entries_boxes_and_tables() {
     let (mdat_start, _) = box_span(&good, 0, good.len(), b"mdat");
     let body = dops_body(&good);
     assert_eq!(body.len(), 11);
-    assert_eq!(dops_start + 8, entry_start + 36);
+    assert_eq!(dops_start, entry_start + 36);
 
     // Top-level framing/truncation.
     assert_eq!(probe_media(b"not an mp4 stream").unwrap_err().code(), "unsupported");
