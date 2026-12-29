@@ -1142,7 +1142,7 @@ fn unsupported_float_and_clear_contexts_fall_back_with_diagnostics() {
         #flex-child { float: left; clear: both; width: 20px; height: 10px; }
         #grid { display: grid; width: 100px; grid-template-columns: 50px 50px; }
         #grid-child { float: right; clear: left; width: 20px; height: 10px; }
-        #abs { position: absolute; float: left; clear: both; width: 20px; height: 10px; }
+        #abs { position: absolute; left: 0; top: 0; float: left; clear: both; width: 20px; height: 10px; }
         #inline-child { float: left; clear: both; }
         #ib { display: inline-block; float: left; clear: both; width: 20px; height: 10px; }
         #replaced { float: left; clear: both; }
