@@ -297,8 +297,11 @@ fn collect_inline_text<'a>(
         let Some(style) = compilation.style(child.dom) else {
             continue;
         };
-        if style.display == Display::None || style.position.is_out_of_flow() {
+        if style.display == Display::None {
             continue;
+        }
+        if style.position.is_out_of_flow() {
+            return false;
         }
         let is_break = compilation
             .dom
@@ -1643,9 +1646,7 @@ fn paint_truncated_text_line(
                 Some(piece.width.max(1.0))
             },
         );
-        if has_line_spacing {
-            native.align = TextAlign::Left;
-        }
+        native.align = TextAlign::Left;
         if let Some(color) = color {
             native.color = color;
         }

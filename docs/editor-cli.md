@@ -760,6 +760,14 @@ pivot:
   flex/grid items, create a stacking context, and order participating boxes at
   the nearest stacking context; see the CSS z-index v1 note below. See the
   `html-scenes` skill.
+  Non-inherited `text-overflow` v1 (initial `clip`) accepts case-insensitive
+  `clip` or `ellipsis`; malformed and multiple-token non-keyword values report
+  `html_invalid_value`, while two-keyword values, CSS-wide keywords,
+  functions, and unknown keywords report `html_unsupported_value`, both falling
+  back to the previous declaration or initial `clip`. Single-line `ellipsis`
+  applies only to block containers with `overflow: hidden` and
+  `white-space: nowrap`/`pre`; see the CSS text-overflow v1 note below. See the
+  `html-scenes` skill.
   CSS letter-spacing v1 supports the inherited `letter-spacing` property:
   initial `normal` and explicit `normal` compute to `0px`; author values
   are signed `px`/`em`/`rem` lengths or `calc()` (`em`/`rem` resolve
@@ -918,6 +926,54 @@ pivot:
   render the HTML node statically for those effects. HTML frame semantic
   export adds approximate `html.vertical_align` parity when any element has
   a non-baseline computed value. See the `html-scenes` skill.
+  CSS text-overflow v1 supports the non-inherited `text-overflow` property
+  (initial `clip`) accepting case-insensitive single keyword `clip` or
+  `ellipsis`. Empty, malformed, and multiple-token non-keyword values report
+  `html_invalid_value`; two-keyword values, CSS-wide keywords (`inherit`/
+  `initial`/`unset`/`revert`/`revert-layer`), functions, and unknown keywords
+  report `html_unsupported_value`; both fall back to the previous declaration
+  or initial `clip`, and supported values never emit
+  `html_unsupported_property`. Duplicate declarations, `!important`,
+  specificity, `var()`, and forced states use the existing cascade. Layout
+  geometry and intrinsic sizes are unchanged; default/`clip` rendering stays
+  pixel-identical (the existing `overflow: hidden` clipping approximation and
+  `html_overflow` warning still apply). Ellipsis applies only to single-line
+  LTR inline content (text pieces and inline runs) inside `Display::Block`
+  containers with computed `overflow: hidden` and `white-space: nowrap` or
+  `pre`. The block is skipped (ellipsis behaves as clip) when it contains
+  `<br>`, multi-line text, nested blocks or other formatting contexts
+  (`inline-block`, flex, grid, replaced elements such as `img`/`svg`/`canvas`/
+  `video`/`audio`/`iframe`/`input`/`button`/`select`/`textarea`/`object`/
+  `embed`/`picture`), or an out-of-flow descendant; `display: none`
+  descendants are ignored. `overflow: visible` (or other non-`hidden` values)
+  and wrapping `white-space` values also keep ellipsis as a no-op;
+  `white-space: pre` applies when the content stays on one line. Fitting is
+  deterministic over laid-out fragments ordered left to right: each fragment is
+  measured with the shared text renderer, whole fragments are kept while their
+  right edge fits inside the block content box (0.01px layout tolerance), and at
+  the first overflowing fragment the longest UTF-8 scalar-boundary prefix whose
+  width plus the fragment's U+2026 ellipsis width fits between the fragment's
+  left edge and the content right edge is kept while later fragments keep zero
+  bytes. The ellipsis uses the first truncated fragment's style and is placed
+  at `fragment.x + prefix_width`; if the ellipsis itself does not fit, no
+  ellipsis is painted and the longest fitting prefix is kept instead (clip-like
+  fallback). Non-finite fragment positions or content edges leave every
+  fragment unchanged. Appended and forced-state rendering paint the kept prefix
+  and U+2026 glyph with the fragment's style, color, shadows, and decorations,
+  clipped at the block content-box right edge, while preserving background/border
+  paint; overflowing single-line center/right alignment starts at the content
+  left edge in layout, so ellipsis placement matches across left/center/right
+  alignment. Limits: no RTL/bidi, multi-line ellipsis, two-value
+  `text-overflow`, `fade`, or per-side/longhand forms. Materialized HTML text
+  nodes bake the kept prefix plus U+2026 (re-measured width and same laid-out
+  placement/style) and emit the typed warning
+  `html_materialized_text_overflow_unsupported` once per truncated text run
+  (nodes whose truncated text would be empty are skipped); render the HTML node
+  statically for exact clipping. HTML frame semantic export emits computed
+  non-default `text-overflow` CSS on flattened elements, trims flattened line
+  text/width to match baked truncation, keeps full text where v1 does not
+  apply, and adds approximate `html.text_overflow` parity when computed
+  `text-overflow` is `ellipsis`. See the `html-scenes` skill.
   CSS visibility v1 supports the inherited `visibility` property (initial
   `visible`) with `visible` and `hidden` accepted case-insensitively;
   `collapse` and CSS-wide keywords (`inherit`/`initial`/`unset`) report
@@ -3436,7 +3492,7 @@ removes incomplete output created by the failed render. Render warning codes:
 | `invalid_index`, `degenerate_triangle`, `missing_uv_set`, `missing_normal_uv_set`, `missing_skin_attributes`, `incomplete_primitive_data`, `unsupported_primitive_mode`, `texture_unavailable`, `texture_decode_failed`, `invalid_material_value`, `unsupported_texture_uv_set`, `invalid_light`, `light_budget_exceeded` | 3D renderer diagnostics forwarded from CPU/GPU 3D: invalid indices, degenerate triangles, missing UV/skin attributes, incomplete primitives, skipped primitive modes, missing/undecodable textures, invalid material/light values, texture maps using a non-base UV set sampled with the base UV set, light budget exceeded. |
 | `html_compile_error`, `html_empty_box`, `html_clip_approximated`, `html_overflow`, `html_blur_clamped`, `html_text_shadow_error`, `html_text_error`, `html_border`, `html_outline`, `html_box_shadow_inset`, `html_background_repeat_capped` | HTML/CSS subset warnings: compile failure, non-positive box, rotated overflow clipping approximation, overflow clipping to node box, clamped text/box shadow blur, text-shadow/text rasterization failure, `html_border` only for border approximations (dashed/dotted side exceeding 256 segments scales its period; dashed/dotted or differing per-side borders with `border-radius > 0` are clipped to the rounded outer rect; uniform solid rounded borders and zero-radius per-side/pattern borders are exact), `html_outline` only for outline approximations (dashed/dotted outline side exceeding 256 segments scales its period; dashed/dotted outlines with `border-radius > 0` are clipped to the rounded outer rect; solid rounded outlines and zero-radius outline patterns are exact), `html_box_shadow_inset` only for inset box-shadow rounded-corner approximation (uniform circular radius derived from the top-left border-radius; elliptical/non-uniform corners and exact inner corner curves are not modeled), `html_background_repeat_capped` when repeated gradient tiles exceed 256 per element (only the first 256 deterministic row-major tiles are painted; `space` and `round` tile counts are also clamped so a sub-pixel tile cannot explode the grid). |
 | `html_unsupported_property`, `html_unsupported_value`, `html_unsupported_at_rule`, `html_unsupported_element`, `html_invalid_selector`, `html_invalid_declaration`, `html_invalid_value`, `html_undefined_custom_property`, `html_malformed_css`, `html_malformed_html`, `html_duplicate_id`, `html_sanitized_id`, `html_grid_placement_fallback`, `html_layout_fallback`, `html_complexity_limit` | HTML/CSS parser/layout diagnostics prefixed `html_` (message includes selector/source position where available). `html_complexity_limit` reports deterministic selector or `var()` complexity budgets (`html_` diag message names the budget; selectors are skipped/non-matching and declarations fall back). Text-decoration styles `dashed`/`dotted`/`double`/`wavy` and `from-font` emit `html_unsupported_value` and fall back; invalid/duplicate/negative values emit `html_invalid_value` and fall back; propagation beyond 16 active decorations per text run is capped with `html_layout_fallback`. |
-| `html_materialized_text_shadow_unsupported`, `html_materialized_background_image_unsupported`, `html_materialized_box_shadow_unsupported`, `html_materialized_border_unsupported`, `html_materialized_outline_unsupported`, `html_materialized_word_spacing_unsupported`, `html_materialized_text_indent_unsupported`, `html_materialized_justify_unsupported`, `html_materialized_vertical_align_unsupported` | Materialized HTML scene nodes cannot paint these properties (including outer and inset box-shadow); rounded per-side or dashed/dotted borders are skipped in materialization (uniform solid borders including uniform radius become a native stroke rect, zero-radius per-side/pattern borders become `border-<n>` fill rects); rounded dashed/dotted outlines are skipped in materialization (uniform solid outlines including uniform radius become a native stroke rect, zero-radius outline patterns become `outline-<n>` fill rects); non-zero CSS word-spacing is omitted from materialized text because native `SceneTextStyle` has no word-spacing field; non-zero CSS text-indent on the enclosing block container is baked into materialized text-line placement and wrapping geometry, but native `SceneTextStyle` has no text-indent field, so materialized text also emits `html_materialized_text_indent_unsupported`; justified lines keep baked fragment placement and expanded line boxes, but native `SceneTextStyle` has no per-line justification expansion, so lines with justified collapsed-space expansion also emit `html_materialized_justify_unsupported`; non-baseline CSS vertical-align is baked into materialized placement and expanded line boxes, but native scene nodes carry no vertical-align semantics, so any element with a non-baseline computed vertical-align also emits `html_materialized_vertical_align_unsupported`. |
+| `html_materialized_text_shadow_unsupported`, `html_materialized_background_image_unsupported`, `html_materialized_box_shadow_unsupported`, `html_materialized_border_unsupported`, `html_materialized_outline_unsupported`, `html_materialized_word_spacing_unsupported`, `html_materialized_text_indent_unsupported`, `html_materialized_justify_unsupported`, `html_materialized_vertical_align_unsupported`, `html_materialized_text_overflow_unsupported` | Materialized HTML scene nodes cannot paint these properties (including outer and inset box-shadow); rounded per-side or dashed/dotted borders are skipped in materialization (uniform solid borders including uniform radius become a native stroke rect, zero-radius per-side/pattern borders become `border-<n>` fill rects); rounded dashed/dotted outlines are skipped in materialization (uniform solid outlines including uniform radius become a native stroke rect, zero-radius outline patterns become `outline-<n>` fill rects); non-zero CSS word-spacing is omitted from materialized text because native `SceneTextStyle` has no word-spacing field; non-zero CSS text-indent on the enclosing block container is baked into materialized text-line placement and wrapping geometry, but native `SceneTextStyle` has no text-indent field, so materialized text also emits `html_materialized_text_indent_unsupported`; justified lines keep baked fragment placement and expanded line boxes, but native `SceneTextStyle` has no per-line justification expansion, so lines with justified collapsed-space expansion also emit `html_materialized_justify_unsupported`; non-baseline CSS vertical-align is baked into materialized placement and expanded line boxes, but native scene nodes carry no vertical-align semantics, so any element with a non-baseline computed vertical-align also emits `html_materialized_vertical_align_unsupported`; single-line CSS text-overflow: ellipsis truncation is baked into materialized text nodes (kept prefix plus U+2026 with re-measured width), but native SceneTextStyle has no text-overflow field, so each truncated text run also emits `html_materialized_text_overflow_unsupported`. |
 | `timeline_clip_without_asset`, `timeline_missing_asset`, `timeline_video_decode`, `timeline_invalid_clip_id` | Timeline clip skipped: no asset reference, asset missing from map, video decode failed, or clip id not usable as overlay node id. |
 | `scene_video_probe`, `scene_video_source_time`, `scene_video_asset_conflict`, `scene_video_decode` | Scene video prepare warnings: asset probe failed/no video stream, invalid/non-finite/overflow source time, multiple scene nodes using the same video asset at different source frames (asset map holds one frame; last node wins), frame decode failed. |
 | `timeline_audio_decode`, `timeline_audio_stream` | Timeline audio asset probe/decode failed or has no audio stream; clip skipped. |

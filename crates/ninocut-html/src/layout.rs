@@ -636,9 +636,10 @@ pub struct TextOverflowPlan {
 /// fits between the fragment's left edge and the content right edge is kept;
 /// all later fragments keep zero bytes. The ellipsis uses the first truncated
 /// fragment's style and is placed at `fragment.x + prefix_width`. If even the
-/// ellipsis does not fit, no ellipsis is produced. Non-finite fragment
-/// positions or content edges leave every fragment unchanged. When nothing
-/// overflows, every byte is kept and no ellipsis is produced.
+/// ellipsis does not fit, no ellipsis is produced and the longest prefix that
+/// fits the remaining width is kept instead (clip-like fallback). Non-finite
+/// fragment positions or content edges leave every fragment unchanged. When
+/// nothing overflows, every byte is kept and no ellipsis is produced.
 #[must_use]
 pub fn plan_text_overflow(
     fragments: &[TextOverflowFragment<'_>],
@@ -672,26 +673,31 @@ pub fn plan_text_overflow(
             *kept = 0;
         }
         let remaining = content_right - fragment.x;
+        if !remaining.is_finite() || remaining < -TEXT_OVERFLOW_TOLERANCE {
+            return plan;
+        }
+        let remaining = remaining.max(0.0);
         let ellipsis_width = clamped_measured_width(
             measurer
                 .measure(TEXT_OVERFLOW_ELLIPSIS, fragment.style)
                 .width,
         );
-        if !remaining.is_finite()
-            || remaining < 0.0
-            || ellipsis_width > remaining + TEXT_OVERFLOW_TOLERANCE
-        {
-            return plan;
-        }
-        let prefix_budget = remaining - ellipsis_width;
+        let fits_ellipsis = ellipsis_width <= remaining + TEXT_OVERFLOW_TOLERANCE;
+        let prefix_budget = if fits_ellipsis {
+            (remaining - ellipsis_width).max(0.0)
+        } else {
+            remaining
+        };
         let (kept, prefix_width) =
             longest_fitting_prefix(fragment.text, prefix_budget, fragment.style, measurer);
         plan.kept_bytes[index] = kept;
-        plan.ellipsis = Some(TextOverflowEllipsis {
-            fragment_index: index,
-            x: fragment.x + prefix_width,
-            width: ellipsis_width,
-        });
+        if fits_ellipsis {
+            plan.ellipsis = Some(TextOverflowEllipsis {
+                fragment_index: index,
+                x: fragment.x + prefix_width,
+                width: ellipsis_width,
+            });
+        }
         return plan;
     }
     plan
