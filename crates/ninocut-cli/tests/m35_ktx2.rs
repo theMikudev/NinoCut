@@ -54,9 +54,11 @@ fn compressed_ktx2_dfd(vk_format: u32) -> Vec<u8> {
         141 => (16, 132, &[(0, 64, 0), (64, 64, 1)]),
         143 | 144 => (16, 133, &[(0, 128, 0)]),
         145 | 146 => (16, 134, &[(0, 128, 0)]),
+        147 | 148 => (8, 161, &[(0, 64, 2)]),
+        151 | 152 => (16, 161, &[(0, 64, 15), (64, 64, 2)]),
         _ => panic!("unsupported test vkFormat {vk_format}"),
     };
-    let srgb = matches!(vk_format, 132 | 134 | 138 | 146);
+    let srgb = matches!(vk_format, 132 | 134 | 138 | 146 | 148 | 152);
     let transfer = if srgb { 2u32 } else { 1u32 };
     let block = 24 + 16 * samples.len();
     let mut dfd = Vec::new();
@@ -98,7 +100,7 @@ fn compressed_ktx2_dfd(vk_format: u32) -> Vec<u8> {
 }
 
 fn build_compressed_ktx2(vk_format: u32, width: u32, height: u32, level0: &[u8]) -> Vec<u8> {
-    let block_bytes = if matches!(vk_format, 137 | 138 | 141 | 143 | 144 | 145 | 146) {
+    let block_bytes = if matches!(vk_format, 137 | 138 | 141 | 143 | 144 | 145 | 146 | 151 | 152) {
         16usize
     } else {
         8usize
@@ -266,6 +268,10 @@ fn assert_capability(session: &TestSession, name: &str, extensions: Value) {
     assert!(notes.contains("BC4_SNORM"), "{notes}");
     assert!(notes.contains("BC6H"), "{notes}");
     assert!(notes.contains("BC7"), "{notes}");
+    assert!(notes.contains("ETC2_R8G8B8_UNORM"), "{notes}");
+    assert!(notes.contains("ETC2_R8G8B8A8_UNORM"), "{notes}");
+    assert!(notes.contains("EAC"), "{notes}");
+    assert!(notes.contains("punchthrough"), "{notes}");
     assert!(notes.contains("BasisLZ"), "{notes}");
     assert!(notes.contains("Zstandard"), "{notes}");
     assert!(notes.contains("supercompression"), "{notes}");
@@ -786,4 +792,138 @@ fn codec_ktx2_probe_convert_frames_bc6h_bc7() {
         ninocut_codec::decode_png(&std::fs::read(&unorm_png).unwrap()).unwrap(),
         ninocut_codec::decode_png(&std::fs::read(&srgb_png).unwrap()).unwrap()
     );
+}
+
+#[test]
+fn codec_ktx2_probe_convert_frames_etc2() {
+    let session = TestSession::new("m35-ktx2-etc2");
+    let root = session.root.clone();
+
+    let rgb_block = from_hex("4eb39881ccccaaaa");
+    let rgb_expected = from_hex(
+        "56cdabff56cdabff56cdabff56cdabff80f7d5ff80f7d5ff80f7d5ff80f7d5ff\
+         ec3186ffec3186ffec3186ffec3186ffe62b80ffe62b80ffe62b80ffe62b80ff",
+    );
+    let mut rgba_block = from_hex("672d053977053977");
+    rgba_block.extend_from_slice(&from_hex("fbf000fb00000000"));
+    let rgba_expected = from_hex(
+        "ffff0065ffff0067ffff0065ffff0067ffff0063ffff0069ffff0063ffff0069\
+         ffff0061ffff006bffff0061ffff006bffff0053ffff0079ffff0053ffff0079",
+    );
+
+    let cases = [
+        (
+            "etc2_rgb.ktx2",
+            147u32,
+            "ETC2_R8G8B8_UNORM",
+            "etc2",
+            &rgb_block,
+            &rgb_expected,
+        ),
+        (
+            "etc2_rgb_srgb.ktx2",
+            148,
+            "ETC2_R8G8B8_SRGB",
+            "etc2",
+            &rgb_block,
+            &rgb_expected,
+        ),
+        (
+            "etc2_rgba.ktx2",
+            151,
+            "ETC2_R8G8B8A8_UNORM",
+            "etc2a",
+            &rgba_block,
+            &rgba_expected,
+        ),
+        (
+            "etc2_rgba_srgb.ktx2",
+            152,
+            "ETC2_R8G8B8A8_SRGB",
+            "etc2a",
+            &rgba_block,
+            &rgba_expected,
+        ),
+    ];
+    for (file_name, vk_format, label, compression, block, expected) in cases {
+        let path = root.join(file_name);
+        std::fs::write(&path, build_compressed_ktx2(vk_format, 4, 4, block)).unwrap();
+        let probed = ok(&session, &["codec", "probe", &path_str(&path)]);
+        assert_eq!(probed["format"], "ktx2");
+        assert_eq!(probed["info"]["width"], 4);
+        assert_eq!(probed["info"]["height"], 4);
+        assert_eq!(probed["info"]["video_codec"], "ktx2");
+        assert_eq!(probed["info"]["image_vk_format"], vk_format);
+        assert_eq!(probed["info"]["image_type_size"], 1);
+        assert_eq!(probed["info"]["image_mip_levels"], 1);
+        let expected_bits = if matches!(vk_format, 147 | 148) {
+            4u64
+        } else {
+            8u64
+        };
+        assert_eq!(
+            probed["info"]["video_bits_per_pixel"].as_u64(),
+            Some(expected_bits)
+        );
+        assert_eq!(probed["info"]["video_pixel_format"], label);
+        assert_eq!(probed["info"]["image_compression"], compression);
+
+        let png_path = root.join(format!("{file_name}.png"));
+        let converted = ok(
+            &session,
+            &["codec", "convert", &path_str(&path), &path_str(&png_path)],
+        );
+        assert_eq!(converted["input_format"], "ktx2");
+        assert_eq!(converted["output_format"], "png");
+        assert_eq!(converted["width"], 4);
+        assert_eq!(converted["height"], 4);
+        let decoded = ninocut_codec::decode_png(&std::fs::read(&png_path).unwrap()).unwrap();
+        assert_eq!(decoded.rgba(), expected.as_slice(), "{file_name}");
+
+        let frames_out = root.join(format!("{file_name}-frames"));
+        let extracted = ok(
+            &session,
+            &["codec", "frames", &path_str(&path), &path_str(&frames_out)],
+        );
+        assert_eq!(extracted["format"], "ktx2");
+        assert_eq!(extracted["frames"], 1);
+        let frame = ninocut_codec::decode_png(
+            &std::fs::read(frames_out.join("frame-000000.png")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(frame.rgba(), expected.as_slice(), "{file_name} frame");
+    }
+
+    // SRGB variants return the same stored bytes as their UNORM counterparts.
+    let unorm_png = root.join("etc2_rgb.ktx2.png");
+    let srgb_png = root.join("etc2_rgb_srgb.ktx2.png");
+    assert_eq!(
+        ninocut_codec::decode_png(&std::fs::read(&unorm_png).unwrap()).unwrap(),
+        ninocut_codec::decode_png(&std::fs::read(&srgb_png).unwrap()).unwrap()
+    );
+
+    // ETC2 punchthrough alpha vkFormat 149 returns a typed unsupported error.
+    let mut punchthrough = build_compressed_ktx2(147, 4, 4, &rgb_block);
+    punchthrough[12..16].copy_from_slice(&149u32.to_le_bytes());
+    let unsupported_path = root.join("etc2_punchthrough.ktx2");
+    std::fs::write(&unsupported_path, punchthrough).unwrap();
+    let unsupported_out = root.join("etc2_punchthrough.png");
+    let failure = err(
+        &session,
+        &[
+            "codec",
+            "convert",
+            &path_str(&unsupported_path),
+            &path_str(&unsupported_out),
+        ],
+        "not_implemented",
+    );
+    assert!(
+        failure["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("punchthrough"),
+        "{failure}"
+    );
+    assert!(!unsupported_out.exists());
 }

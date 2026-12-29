@@ -33,8 +33,9 @@
 //! (uncompressed bitmask RGBA/BGRA/RGB/L8/A8, R5G6B5, DXT1/DXT3/DXT5,
 //! ATI1/BC4U/BC4_UNORM, ATI2/BC5U, and DX10 formats including BC6H_UF16/SF16
 //! and BC7_UNORM/SRGB), KTX2 (uncompressed 2D 8-bit R8/R8G8/RGB/BGR/RGBA/BGRA
-//! UNORM/SRGB plus BC1_RGB/BC1_RGBA/BC3/BC4/BC5/BC6H/BC7 block-compressed 2D
-//! top-level mip with partial-block crop), ICO/CUR
+//! UNORM/SRGB plus BC1_RGB/BC1_RGBA/BC3/BC4/BC5/BC6H/BC7 and ETC2_R8G8B8/
+//! ETC2_R8G8B8A8 block-compressed 2D top-level mip with partial-block crop),
+//! ICO/CUR
 //! (embedded PNG or BMP DIB entries; CUR hotspots validated and ignored for
 //! selection), XBM (bit 1 opaque black / bit 0 transparent, deterministic
 //! alpha-threshold encode), XPM (XPM3 palette subset with #RGB/#RRGGBB/#RRGGBBAA,

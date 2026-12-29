@@ -1982,16 +1982,18 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   deterministic uncompressed A8R8G8B8 BGRA with straight alpha; KTX2 decodes
   2D 8-bit uncompressed R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB vkFormat values
   (9/16/23/29/30/36/37/43/44/50) and block-compressed BC1_RGB/BC1_RGBA/BC3/
-  BC4/BC5/BC6H/BC7 UNORM/SRGB
-  (131/132/133/134/137/138/139/141/143/144/145/146; BC1A/BC3/BC4/BC5/BC6H/BC7
-  DFD models, 4x4x1 blocks, block-aligned level 0, partial-block crop, SRGB
-  transfer/linear alpha validation where an alpha sample exists, straight
-  alpha for BC7, opaque alpha for BC6H, level 0 only) with strict
+  BC4/BC5/BC6H/BC7/ETC2 UNORM/SRGB
+  (131/132/133/134/137/138/139/141/143/144/145/146/147/148/151/152;
+  BC1A/BC3/BC4/BC5/BC6H/BC7/ETC2 DFD models, 4x4x1 blocks, block-aligned level 0,
+  partial-block crop, SRGB transfer/linear alpha validation where an alpha
+  sample exists, straight alpha for BC7/ETC2 RGBA, opaque alpha for BC6H/ETC2
+  RGB, ETC1/ETC2 T/H/planar color + EAC alpha, level 0 only) with strict
   identifier/header/index/DFD/KVD validation, and encodes deterministic
   uncompressed VK_FORMAT_R8G8B8A8_UNORM (37) preserving straight alpha
   (BasisLZ/Zstandard/ZLIB/other supercompression, VK_FORMAT_UNDEFINED, other
-  vkFormat including BC4_SNORM/BC5_SNORM/ETC/ASTC, premultiplied alpha,
-  1D/3D/array/cubemaps typed `unsupported`); TGA decodes uncompressed/RLE true-color
+  vkFormat including BC4_SNORM/BC5_SNORM/BC2/ETC2 punchthrough 149/150/EAC_R11
+  153/154/EAC_R11G11 155/156/ASTC, premultiplied alpha, 1D/3D/array/cubemaps
+  typed `unsupported`); TGA decodes uncompressed/RLE true-color
   24/32-bit, 8-bit grayscale and 8-bit color-mapped with all origins and encodes
   deterministic 24-bit (opaque) or 32-bit BGRA (alpha) TGA; ICO decodes type-1
   multi-entry PNG/BMP-DIB (deterministic largest area, highest depth, lowest
@@ -2557,7 +2559,7 @@ ninocut inspect --frame 30 --evidence .\evidence --backend cpu --session-id <ID>
   `image_color_type`, DDS `video_bits_per_pixel`/`video_pixel_format`/
   `image_compression`, KTX2 `image_vk_format`/`image_type_size`/
   `image_mip_levels`/`video_pixel_format`/`image_compression`
-  (raw/bc1/bc3/bc4/bc5/bc6h/bc7), QOI/Netpbm/PSD/XBM/XPM/PCX/PICT/DPX/Cineon/EMF/WMF/XWD/Sun Raster/SGI RGB
+  (raw/bc1/bc3/bc4/bc5/bc6h/bc7/etc2/etc2a), QOI/Netpbm/PSD/XBM/XPM/PCX/PICT/DPX/Cineon/EMF/WMF/XWD/Sun Raster/SGI RGB
   `image_channels` plus QOI `image_colorspace`, Netpbm/PSD `image_color_type`
   (XBM bits 1 + `blackandwhite_alpha`, XPM bits 8 + `rgba`, PICT bits
   pixelSize/component or 1 + rgb/rgba/indexed/grayscale + channels 1/3/4 +

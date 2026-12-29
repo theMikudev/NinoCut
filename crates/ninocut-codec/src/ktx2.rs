@@ -10,33 +10,42 @@
 //! (44/50). Block-compressed formats are `BC1_RGB_UNORM`/`SRGB` (131/132),
 //! `BC1_RGBA_UNORM`/`SRGB` (133/134), `BC3_UNORM`/`SRGB` (137/138),
 //! `BC4_UNORM` (139), `BC5_UNORM` (141), `BC6H_UFLOAT`/`SFLOAT` (143/144),
-//! and `BC7_UNORM`/`SRGB` (145/146); BC4/BC5 SNORM (140/142), ETC, ASTC, and
-//! other formats are unsupported. `typeSize` must be 1 (as required for
-//! unpacked 8-bit and `_BLOCK` formats), the DFD must be the Khronos basic
-//! block matching the format's color model (BC6H model 133, BC7 model 134),
-//! texel block dimensions, bytesPlane, and samples (straight alpha), and sRGB
-//! vkFormats require the SRGB transfer function (with LINEAR-qualified alpha
-//! samples for formats whose DFD carries an alpha sample; the single
-//! BC7 block sample is channel 0 with no qualifier, the BC6H_UFLOAT sample
-//! carries the FLOAT qualifier with range 0..=1.0, and the BC6H_SFLOAT sample
-//! carries FLOAT|SIGNED with range -1.0..=1.0). BC blocks reuse the DDS decoders: BC1_RGB's special value is
+//! `BC7_UNORM`/`SRGB` (145/146), `ETC2_R8G8B8_UNORM`/`SRGB` (147/148), and
+//! `ETC2_R8G8B8A8_UNORM`/`SRGB` (151/152). BC4/BC5 SNORM (140/142), ETC2
+//! punchthrough alpha (`ETC2_R8G8B8A1`, 149/150), EAC R11/R11G11 (153-156),
+//! ASTC, and other formats are unsupported. `typeSize` must be 1 (as
+//! required for unpacked 8-bit and `_BLOCK` formats), the DFD must be the
+//! Khronos basic block matching the format's color model (BC6H model 133,
+//! BC7 model 134, ETC2 model 161), texel block dimensions, bytesPlane, and
+//! samples (straight alpha), and sRGB vkFormats require the SRGB transfer
+//! function (with LINEAR-qualified alpha samples for formats whose DFD carries
+//! an alpha sample; the single BC7 block sample is channel 0 with no
+//! qualifier, the BC6H_UFLOAT sample carries the FLOAT qualifier with range
+//! 0..=1.0, and the BC6H_SFLOAT sample carries FLOAT|SIGNED with range
+//! -1.0..=1.0). BC blocks reuse the DDS decoders: BC1_RGB's special value is
 //! opaque black while BC1_RGBA's is transparent; BC3 decodes color and
 //! interpolated alpha; BC4 outputs `[r,0,0,255]`; BC5 outputs `[r,g,0,255]`;
 //! BC7 decodes all eight modes to straight-alpha RGBA8; BC6H decodes all
 //! fourteen modes to opaque RGBA8 through bounded half-float linear-to-sRGB
 //! conversion (values <= 0/NaN clip to 0, values >= 1/infinity clip to 255).
-//! Non-multiple-of-4 dimensions crop partial blocks. sRGB bytes are returned
-//! as-is in RGBA8 without linearization. Only level 0 (the base mip) is decoded into the
-//! output frame; trailing mip entries are still validated for expected level
-//! dimensions and sizes (exact texel bytes for uncompressed formats,
-//! block-multiple sizes for block-compressed formats using clamped
-//! `max(1, dimension >> level)` dimensions), alignment, file bounds, and
-//! non-overlap, then ignored.
+//! ETC2 is decoded in pure Rust: ETC1 individual and differential modes plus
+//! ETC2 T, H, and planar modes produce RGB; ETC2_R8G8B8 formats output opaque
+//! alpha 255 and use one 64-bit COLOR sample with 8-byte blocks; ETC2_R8G8B8A8
+//! formats use 16-byte blocks with an EAC alpha sample at bitOffset 0 followed
+//! by a COLOR sample at bitOffset 64 and decode 8-bit EAC alpha (straight
+//! alpha, clamped to 0..=255). Non-multiple-of-4 dimensions crop partial
+//! blocks. sRGB bytes are returned as-is in RGBA8 without linearization. Only
+//! level 0 (the base mip) is decoded into the output frame; trailing mip
+//! entries are still validated for expected level dimensions and sizes (exact
+//! texel bytes for uncompressed formats, block-multiple sizes for
+//! block-compressed formats using clamped `max(1, dimension >> level)`
+//! dimensions), alignment, file bounds, and non-overlap, then ignored.
 //!
 //! BasisLZ, Zstandard, ZLIB, vendor, and other supercompression schemes,
-//! `VK_FORMAT_UNDEFINED` (0), other `vkFormat` values, premultiplied-alpha
-//! DFD flags, 1D/3D/array/cubemap textures, and resource limit violations
-//! return `CodecError::Unsupported`. Malformed or truncated input returns
+//! `VK_FORMAT_UNDEFINED` (0), other `vkFormat` values, ETC2 punchthrough
+//! alpha (149/150), EAC R11/R11G11 (153-156), ASTC, premultiplied-alpha DFD
+//! flags, 1D/3D/array/cubemap textures, and resource limit violations return
+//! `CodecError::Unsupported`. Malformed or truncated input returns
 //! `CodecError::Decode`.
 //!
 //! Encoding writes a deterministic minimal uncompressed KTX2 with
@@ -44,7 +53,8 @@
 //! supercompression, no KVD/SGD, a 92-byte Khronos basic DFD (4 samples,
 //! RGBSDA, BT709 primaries, LINEAR transfer, straight alpha, bytesPlane0 4),
 //! and the top mip level only. RGBA pixels are stored straight in R,G,B,A byte
-//! order and alpha round-trips exactly.
+//! order and alpha round-trips exactly. Encoding remains uncompressed RGBA8
+//! only; ETC2 is decode-only.
 //!
 //! Decoding and encoding are bounded to 256 MiB input/output, 16,384 pixels
 //! per side, and 64 Mi pixels.
@@ -93,6 +103,16 @@ const VK_FORMAT_BC6H_UFLOAT_BLOCK: u32 = 143;
 const VK_FORMAT_BC6H_SFLOAT_BLOCK: u32 = 144;
 const VK_FORMAT_BC7_UNORM_BLOCK: u32 = 145;
 const VK_FORMAT_BC7_SRGB_BLOCK: u32 = 146;
+const VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK: u32 = 147;
+const VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK: u32 = 148;
+const VK_FORMAT_ETC2_R8G8B8A1_UNORM_BLOCK: u32 = 149;
+const VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK: u32 = 150;
+const VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK: u32 = 151;
+const VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK: u32 = 152;
+const VK_FORMAT_EAC_R11_UNORM_BLOCK: u32 = 153;
+const VK_FORMAT_EAC_R11_SNORM_BLOCK: u32 = 154;
+const VK_FORMAT_EAC_R11G11_UNORM_BLOCK: u32 = 155;
+const VK_FORMAT_EAC_R11G11_SNORM_BLOCK: u32 = 156;
 
 const KHR_DF_VENDOR_ID_KHRONOS: u32 = 0;
 const KHR_DF_TYPE_BASIC_FORMAT: u32 = 0;
@@ -104,6 +124,7 @@ const KHR_DF_MODEL_BC4: u8 = 131;
 const KHR_DF_MODEL_BC5: u8 = 132;
 const KHR_DF_MODEL_BC6H: u8 = 133;
 const KHR_DF_MODEL_BC7: u8 = 134;
+const KHR_DF_MODEL_ETC2: u8 = 161;
 const KHR_DF_TRANSFER_UNSPECIFIED: u8 = 0;
 const KHR_DF_TRANSFER_LINEAR: u8 = 1;
 const KHR_DF_TRANSFER_SRGB: u8 = 2;
@@ -114,6 +135,7 @@ const KHR_DF_SAMPLE_DATATYPE_FLOAT: u8 = 0x80;
 const KHR_DF_CHANNEL_RED: u8 = 0;
 const KHR_DF_CHANNEL_GREEN: u8 = 1;
 const KHR_DF_CHANNEL_BLUE: u8 = 2;
+const KHR_DF_CHANNEL_ETC2_COLOR: u8 = 2;
 const KHR_DF_CHANNEL_ALPHA: u8 = 15;
 
 const KTX2_ENCODE_SAMPLES: usize = 4;
@@ -178,9 +200,16 @@ impl Ktx2Layout {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Etc2Format {
+    Rgb,
+    Rgba,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ktx2Pixels {
     Uncompressed(Ktx2Layout),
     Blocks(DdsBlockCodec),
+    Etc2(Etc2Format),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,6 +310,32 @@ static KTX2_BC7_SAMPLES: [Ktx2ExpectedSample; 1] = [Ktx2ExpectedSample {
     sample_lower: 0,
     sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
 }];
+static KTX2_ETC2_RGB_SAMPLES: [Ktx2ExpectedSample; 1] = [Ktx2ExpectedSample {
+    bit_offset: 0,
+    bit_length: 64,
+    channel: KHR_DF_CHANNEL_ETC2_COLOR,
+    qualifiers: 0,
+    sample_lower: 0,
+    sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
+}];
+static KTX2_ETC2_RGBA_SAMPLES: [Ktx2ExpectedSample; 2] = [
+    Ktx2ExpectedSample {
+        bit_offset: 0,
+        bit_length: 64,
+        channel: KHR_DF_CHANNEL_ALPHA,
+        qualifiers: 0,
+        sample_lower: 0,
+        sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
+    },
+    Ktx2ExpectedSample {
+        bit_offset: 64,
+        bit_length: 64,
+        channel: KHR_DF_CHANNEL_ETC2_COLOR,
+        qualifiers: 0,
+        sample_lower: 0,
+        sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
+    },
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Ktx2Format {
@@ -299,14 +354,7 @@ impl Ktx2Format {
     const fn is_block_compressed(self) -> bool {
         match self.pixels {
             Ktx2Pixels::Uncompressed(_) => false,
-            Ktx2Pixels::Blocks(_) => true,
-        }
-    }
-
-    const fn block_codec(self) -> Option<DdsBlockCodec> {
-        match self.pixels {
-            Ktx2Pixels::Uncompressed(_) => None,
-            Ktx2Pixels::Blocks(codec) => Some(codec),
+            Ktx2Pixels::Blocks(_) | Ktx2Pixels::Etc2(_) => true,
         }
     }
 
@@ -314,6 +362,8 @@ impl Ktx2Format {
         match self.pixels {
             Ktx2Pixels::Uncompressed(_) => self.texel_size as u16 * 8,
             Ktx2Pixels::Blocks(codec) => codec.bits_per_pixel(),
+            Ktx2Pixels::Etc2(Etc2Format::Rgb) => 4,
+            Ktx2Pixels::Etc2(Etc2Format::Rgba) => 8,
         }
     }
 
@@ -321,6 +371,8 @@ impl Ktx2Format {
         match self.pixels {
             Ktx2Pixels::Uncompressed(_) => "raw",
             Ktx2Pixels::Blocks(codec) => codec.compression_label(),
+            Ktx2Pixels::Etc2(Etc2Format::Rgb) => "etc2",
+            Ktx2Pixels::Etc2(Etc2Format::Rgba) => "etc2a",
         }
     }
 
@@ -335,6 +387,10 @@ impl Ktx2Format {
             VK_FORMAT_BC5_UNORM_BLOCK => KHR_DF_MODEL_BC5,
             VK_FORMAT_BC6H_UFLOAT_BLOCK | VK_FORMAT_BC6H_SFLOAT_BLOCK => KHR_DF_MODEL_BC6H,
             VK_FORMAT_BC7_UNORM_BLOCK | VK_FORMAT_BC7_SRGB_BLOCK => KHR_DF_MODEL_BC7,
+            VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK
+            | VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK
+            | VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK
+            | VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK => KHR_DF_MODEL_ETC2,
             _ => KHR_DF_MODEL_RGBSDA,
         }
     }
@@ -361,6 +417,12 @@ impl Ktx2Format {
             VK_FORMAT_BC6H_UFLOAT_BLOCK => &KTX2_BC6H_UFLOAT_SAMPLES[..],
             VK_FORMAT_BC6H_SFLOAT_BLOCK => &KTX2_BC6H_SFLOAT_SAMPLES[..],
             VK_FORMAT_BC7_UNORM_BLOCK | VK_FORMAT_BC7_SRGB_BLOCK => &KTX2_BC7_SAMPLES[..],
+            VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK | VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK => {
+                &KTX2_ETC2_RGB_SAMPLES[..]
+            }
+            VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK | VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK => {
+                &KTX2_ETC2_RGBA_SAMPLES[..]
+            }
             _ => &[],
         }
     }
@@ -368,7 +430,7 @@ impl Ktx2Format {
     fn memory_channels(self) -> &'static [u8] {
         match self.pixels {
             Ktx2Pixels::Uncompressed(layout) => layout.memory_channels(),
-            Ktx2Pixels::Blocks(_) => &[],
+            Ktx2Pixels::Blocks(_) | Ktx2Pixels::Etc2(_) => &[],
         }
     }
 }
@@ -552,6 +614,50 @@ fn map_vk_format(vk_format: u32) -> Result<Ktx2Format, CodecError> {
             texel_size: 16,
             srgb: true,
         },
+        VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK => Ktx2Format {
+            vk_format,
+            name: "ETC2_R8G8B8_UNORM",
+            pixels: Ktx2Pixels::Etc2(Etc2Format::Rgb),
+            texel_size: 8,
+            srgb: false,
+        },
+        VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK => Ktx2Format {
+            vk_format,
+            name: "ETC2_R8G8B8_SRGB",
+            pixels: Ktx2Pixels::Etc2(Etc2Format::Rgb),
+            texel_size: 8,
+            srgb: true,
+        },
+        VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK => Ktx2Format {
+            vk_format,
+            name: "ETC2_R8G8B8A8_UNORM",
+            pixels: Ktx2Pixels::Etc2(Etc2Format::Rgba),
+            texel_size: 16,
+            srgb: false,
+        },
+        VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK => Ktx2Format {
+            vk_format,
+            name: "ETC2_R8G8B8A8_SRGB",
+            pixels: Ktx2Pixels::Etc2(Etc2Format::Rgba),
+            texel_size: 16,
+            srgb: true,
+        },
+        VK_FORMAT_ETC2_R8G8B8A1_UNORM_BLOCK | VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK => {
+            return Err(CodecError::Unsupported(
+                "KTX2 vkFormat 149/150 (ETC2_R8G8B8A1 UNORM/SRGB, ETC2 punchthrough alpha) is not supported"
+                    .to_string(),
+            ));
+        }
+        VK_FORMAT_EAC_R11_UNORM_BLOCK | VK_FORMAT_EAC_R11_SNORM_BLOCK => {
+            return Err(CodecError::Unsupported(
+                "KTX2 vkFormat 153/154 (EAC_R11 UNORM/SNORM) is not supported".to_string(),
+            ));
+        }
+        VK_FORMAT_EAC_R11G11_UNORM_BLOCK | VK_FORMAT_EAC_R11G11_SNORM_BLOCK => {
+            return Err(CodecError::Unsupported(
+                "KTX2 vkFormat 155/156 (EAC_R11G11 UNORM/SNORM) is not supported".to_string(),
+            ));
+        }
         0 => {
             return Err(CodecError::Unsupported(
                 "KTX2 vkFormat 0 (VK_FORMAT_UNDEFINED) is not supported without a supported supercompression scheme"
@@ -560,7 +666,7 @@ fn map_vk_format(vk_format: u32) -> Result<Ktx2Format, CodecError> {
         }
         other => {
             return Err(CodecError::Unsupported(format!(
-                "KTX2 vkFormat {other} is not supported; supported formats are R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50), BC1_RGB_UNORM/SRGB (131/132), BC1_RGBA_UNORM/SRGB (133/134), BC3_UNORM/SRGB (137/138), BC4_UNORM (139), BC5_UNORM (141), BC6H_UFLOAT/SFLOAT (143/144), and BC7_UNORM/SRGB (145/146)"
+                "KTX2 vkFormat {other} is not supported; supported formats are R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50), BC1_RGB_UNORM/SRGB (131/132), BC1_RGBA_UNORM/SRGB (133/134), BC3_UNORM/SRGB (137/138), BC4_UNORM (139), BC5_UNORM (141), BC6H_UFLOAT/SFLOAT (143/144), BC7_UNORM/SRGB (145/146), ETC2_R8G8B8_UNORM/SRGB (147/148), and ETC2_R8G8B8A8_UNORM/SRGB (151/152)"
             )));
         }
     };
@@ -657,12 +763,12 @@ fn expected_level_size(
     level: u32,
 ) -> Result<u64, CodecError> {
     let (level_width, level_height) = level_dimensions(width, height, level);
-    if let Some(codec) = format.block_codec() {
+    if format.is_block_compressed() {
         let blocks_x = (u64::from(level_width) + 3) / 4;
         let blocks_y = (u64::from(level_height) + 3) / 4;
         blocks_x
             .checked_mul(blocks_y)
-            .and_then(|blocks| blocks.checked_mul(codec.block_bytes() as u64))
+            .and_then(|blocks| blocks.checked_mul(u64::from(format.texel_size)))
             .ok_or_else(|| {
                 CodecError::Unsupported(format!("KTX2 level {level} size overflows"))
             })
@@ -1274,16 +1380,375 @@ fn parse_ktx2_with_len(bytes: &[u8], total_len: usize) -> Result<Ktx2Header, Cod
     })
 }
 
+const ETC1_MODIFIER_TABLES: [[i32; 4]; 8] = [
+    [2, 8, -2, -8],
+    [5, 17, -5, -17],
+    [9, 29, -9, -29],
+    [13, 42, -13, -42],
+    [18, 60, -18, -60],
+    [24, 80, -24, -80],
+    [33, 106, -33, -106],
+    [47, 183, -47, -183],
+];
+const ETC2_DISTANCE_TABLE: [i32; 8] = [3, 6, 11, 16, 23, 32, 41, 64];
+const ETC2_ALPHA_MODIFIER_TABLES: [[i32; 8]; 16] = [
+    [-3, -6, -9, -15, 2, 5, 8, 14],
+    [-3, -7, -10, -13, 2, 6, 9, 12],
+    [-2, -5, -8, -13, 1, 4, 7, 12],
+    [-2, -4, -6, -13, 1, 3, 5, 12],
+    [-3, -6, -8, -12, 2, 5, 7, 11],
+    [-3, -7, -9, -11, 2, 6, 8, 10],
+    [-4, -7, -8, -11, 3, 6, 7, 10],
+    [-3, -5, -8, -11, 2, 4, 7, 10],
+    [-2, -6, -8, -10, 1, 5, 7, 9],
+    [-2, -5, -8, -10, 1, 4, 7, 9],
+    [-2, -4, -8, -10, 1, 3, 7, 9],
+    [-2, -5, -7, -10, 1, 4, 6, 9],
+    [-3, -4, -7, -10, 2, 3, 6, 9],
+    [-1, -2, -3, -10, 0, 1, 2, 9],
+    [-4, -6, -8, -9, 3, 5, 7, 8],
+    [-3, -5, -7, -9, 2, 4, 6, 8],
+];
+
+fn clamp_etc2_channel(value: i32) -> u8 {
+    value.clamp(0, 255) as u8
+}
+
+fn extend_4_to_8(value: u32) -> i32 {
+    ((value << 4) | value) as i32
+}
+
+fn extend_5_to_8(value: u32) -> i32 {
+    ((value << 3) | (value >> 2)) as i32
+}
+
+fn extend_6_to_8(value: u32) -> i32 {
+    ((value << 2) | (value >> 4)) as i32
+}
+
+fn extend_7_to_8(value: u32) -> i32 {
+    ((value << 1) | (value >> 6)) as i32
+}
+
+fn sign_extend_3(value: u64) -> i32 {
+    let raw = (value & 0x7) as i32;
+    if raw & 0x4 != 0 {
+        raw - 8
+    } else {
+        raw
+    }
+}
+
+fn etc2_pixel_index(word: u64, pixel: usize) -> usize {
+    let lsb = ((word >> pixel) & 1) as usize;
+    let msb = ((word >> (pixel + 16)) & 1) as usize;
+    (msb << 1) | lsb
+}
+
+fn add_etc2_distance(base: [i32; 3], distance: i32) -> [u8; 3] {
+    [
+        clamp_etc2_channel(base[0] + distance),
+        clamp_etc2_channel(base[1] + distance),
+        clamp_etc2_channel(base[2] + distance),
+    ]
+}
+
+fn apply_etc1_modifier(base: [i32; 3], modifier: i32) -> [u8; 3] {
+    [
+        clamp_etc2_channel(base[0] + modifier),
+        clamp_etc2_channel(base[1] + modifier),
+        clamp_etc2_channel(base[2] + modifier),
+    ]
+}
+
+fn decode_etc1_subblocks(
+    word: u64,
+    base1: [i32; 3],
+    base2: [i32; 3],
+    out: &mut [[u8; 3]; 16],
+) {
+    let table1 = ((word >> 37) & 0x7) as usize;
+    let table2 = ((word >> 34) & 0x7) as usize;
+    let flip = ((word >> 32) & 1) != 0;
+    for pixel in 0..16 {
+        let x = pixel >> 2;
+        let y = pixel & 3;
+        let second = if flip { y >= 2 } else { x >= 2 };
+        let (base, table) = if second {
+            (base2, ETC1_MODIFIER_TABLES[table2])
+        } else {
+            (base1, ETC1_MODIFIER_TABLES[table1])
+        };
+        let modifier = table[etc2_pixel_index(word, pixel)];
+        out[pixel] = apply_etc1_modifier(base, modifier);
+    }
+}
+
+fn decode_etc2_t_block(word: u64, out: &mut [[u8; 3]; 16]) {
+    let base1 = [
+        extend_4_to_8(((((word >> 59) & 0x3) << 2) | ((word >> 56) & 0x3)) as u32),
+        extend_4_to_8(((word >> 52) & 0xF) as u32),
+        extend_4_to_8(((word >> 48) & 0xF) as u32),
+    ];
+    let base2 = [
+        extend_4_to_8(((word >> 44) & 0xF) as u32),
+        extend_4_to_8(((word >> 40) & 0xF) as u32),
+        extend_4_to_8(((word >> 36) & 0xF) as u32),
+    ];
+    let da = ((word >> 34) & 0x3) as usize;
+    let db = ((word >> 32) & 1) as usize;
+    let distance = ETC2_DISTANCE_TABLE[(da << 1) | db];
+    let paint_colors = [
+        add_etc2_distance(base1, 0),
+        add_etc2_distance(base2, distance),
+        add_etc2_distance(base2, 0),
+        add_etc2_distance(base2, -distance),
+    ];
+    for pixel in 0..16 {
+        out[pixel] = paint_colors[etc2_pixel_index(word, pixel)];
+    }
+}
+
+fn decode_etc2_h_block(word: u64, out: &mut [[u8; 3]; 16]) {
+    let base1 = [
+        extend_4_to_8(((word >> 59) & 0xF) as u32),
+        extend_4_to_8(((((word >> 56) & 0x7) << 1) | ((word >> 52) & 0x1)) as u32),
+        extend_4_to_8(((((word >> 51) & 0x1) << 3) | ((word >> 47) & 0x7)) as u32),
+    ];
+    let base2 = [
+        extend_4_to_8(((word >> 43) & 0xF) as u32),
+        extend_4_to_8(((((word >> 40) & 0x7) << 1) | ((word >> 39) & 0x1)) as u32),
+        extend_4_to_8(((word >> 35) & 0xF) as u32),
+    ];
+    let da = ((word >> 34) & 0x1) as usize;
+    let db = ((word >> 32) & 0x1) as usize;
+    let value1 = (base1[0] << 16) | (base1[1] << 8) | base1[2];
+    let value2 = (base2[0] << 16) | (base2[1] << 8) | base2[2];
+    let ordering = usize::from(value1 >= value2);
+    let distance = ETC2_DISTANCE_TABLE[(da << 2) | (db << 1) | ordering];
+    let paint_colors = [
+        add_etc2_distance(base1, distance),
+        add_etc2_distance(base1, -distance),
+        add_etc2_distance(base2, distance),
+        add_etc2_distance(base2, -distance),
+    ];
+    for pixel in 0..16 {
+        out[pixel] = paint_colors[etc2_pixel_index(word, pixel)];
+    }
+}
+
+fn decode_etc2_planar_channel(x: i32, y: i32, origin: i32, horizontal: i32, vertical: i32) -> u8 {
+    clamp_etc2_channel(
+        (x * (horizontal - origin) + y * (vertical - origin) + 4 * origin + 2) >> 2,
+    )
+}
+
+fn decode_etc2_planar_block(word: u64, out: &mut [[u8; 3]; 16]) {
+    let r = extend_6_to_8(((word >> 57) & 0x3F) as u32);
+    let g = extend_7_to_8(((((word >> 56) & 0x1) << 6) | ((word >> 49) & 0x3F)) as u32);
+    let b = extend_6_to_8(
+        ((((word >> 48) & 0x1) << 5)
+            | (((word >> 43) & 0x3) << 3)
+            | ((word >> 39) & 0x7)) as u32,
+    );
+    let rh = extend_6_to_8(((((word >> 34) & 0x1F) << 1) | ((word >> 32) & 0x1)) as u32);
+    let gh = extend_7_to_8(((word >> 25) & 0x7F) as u32);
+    let bh = extend_6_to_8(((word >> 19) & 0x3F) as u32);
+    let rv = extend_6_to_8(((word >> 13) & 0x3F) as u32);
+    let gv = extend_7_to_8(((word >> 6) & 0x7F) as u32);
+    let bv = extend_6_to_8((word & 0x3F) as u32);
+    for y in 0..4i32 {
+        for x in 0..4i32 {
+            out[(x * 4 + y) as usize] = [
+                decode_etc2_planar_channel(x, y, r, rh, rv),
+                decode_etc2_planar_channel(x, y, g, gh, gv),
+                decode_etc2_planar_channel(x, y, b, bh, bv),
+            ];
+        }
+    }
+}
+
+fn decode_etc2_rgb_block(word: u64, out: &mut [[u8; 3]; 16]) {
+    if (word >> 33) & 1 == 0 {
+        let base1 = [
+            extend_4_to_8(((word >> 60) & 0xF) as u32),
+            extend_4_to_8(((word >> 52) & 0xF) as u32),
+            extend_4_to_8(((word >> 44) & 0xF) as u32),
+        ];
+        let base2 = [
+            extend_4_to_8(((word >> 56) & 0xF) as u32),
+            extend_4_to_8(((word >> 48) & 0xF) as u32),
+            extend_4_to_8(((word >> 40) & 0xF) as u32),
+        ];
+        decode_etc1_subblocks(word, base1, base2, out);
+        return;
+    }
+    let r = ((word >> 59) & 0x1F) as i32;
+    let rd = sign_extend_3(word >> 56);
+    let g = ((word >> 51) & 0x1F) as i32;
+    let gd = sign_extend_3(word >> 48);
+    let b = ((word >> 43) & 0x1F) as i32;
+    let bd = sign_extend_3(word >> 40);
+    let r2 = r + rd;
+    let g2 = g + gd;
+    let b2 = b + bd;
+    if !(0..=31).contains(&r2) {
+        decode_etc2_t_block(word, out);
+    } else if !(0..=31).contains(&g2) {
+        decode_etc2_h_block(word, out);
+    } else if !(0..=31).contains(&b2) {
+        decode_etc2_planar_block(word, out);
+    } else {
+        let base1 = [
+            extend_5_to_8(r as u32),
+            extend_5_to_8(g as u32),
+            extend_5_to_8(b as u32),
+        ];
+        let base2 = [
+            extend_5_to_8(r2 as u32),
+            extend_5_to_8(g2 as u32),
+            extend_5_to_8(b2 as u32),
+        ];
+        decode_etc1_subblocks(word, base1, base2, out);
+    }
+}
+
+fn decode_eac_alpha_block(word: u64, out: &mut [u8; 16]) {
+    let base = ((word >> 56) & 0xFF) as i32;
+    let multiplier = ((word >> 52) & 0xF) as i32;
+    let table_index = ((word >> 48) & 0xF) as usize;
+    let table = &ETC2_ALPHA_MODIFIER_TABLES[table_index];
+    for (pixel, slot) in out.iter_mut().enumerate() {
+        let shift = 45 - 3 * pixel;
+        let index = ((word >> shift) & 0x7) as usize;
+        *slot = clamp_etc2_channel(base + table[index] * multiplier);
+    }
+}
+
+fn etc2_word(bytes: &[u8]) -> Result<u64, CodecError> {
+    let array: [u8; 8] = bytes
+        .try_into()
+        .map_err(|_| CodecError::Decode("KTX2 ETC2 block must be 8 bytes".to_string()))?;
+    Ok(u64::from_be_bytes(array))
+}
+
+fn write_etc2_block(
+    block_x: usize,
+    block_y: usize,
+    width: usize,
+    height: usize,
+    colors: &[[u8; 3]; 16],
+    alpha: Option<&[u8; 16]>,
+    rgba: &mut [u8],
+) -> Result<(), CodecError> {
+    let base_x = block_x * 4;
+    let base_y = block_y * 4;
+    for local_y in 0..4 {
+        let y = base_y + local_y;
+        if y >= height {
+            continue;
+        }
+        for local_x in 0..4 {
+            let x = base_x + local_x;
+            if x >= width {
+                continue;
+            }
+            let pixel = local_x * 4 + local_y;
+            let offset = (y * width + x) * 4;
+            let slot = rgba.get_mut(offset..offset + 4).ok_or_else(|| {
+                CodecError::Decode("KTX2 ETC2 output pixel range exceeds frame".to_string())
+            })?;
+            let color = colors[pixel];
+            slot[0] = color[0];
+            slot[1] = color[1];
+            slot[2] = color[2];
+            slot[3] = match alpha {
+                Some(values) => values[pixel],
+                None => 255,
+            };
+        }
+    }
+    Ok(())
+}
+
+fn decode_etc2_blocks(
+    format: Etc2Format,
+    data: &[u8],
+    width: usize,
+    height: usize,
+    rgba: &mut [u8],
+) -> Result<(), CodecError> {
+    let block_bytes = match format {
+        Etc2Format::Rgb => 8usize,
+        Etc2Format::Rgba => 16usize,
+    };
+    let blocks_x = (width + 3) / 4;
+    let blocks_y = (height + 3) / 4;
+    let expected_blocks = blocks_x
+        .checked_mul(blocks_y)
+        .ok_or_else(|| CodecError::Decode("KTX2 ETC2 block grid overflows".to_string()))?;
+    let expected_bytes = expected_blocks
+        .checked_mul(block_bytes)
+        .ok_or_else(|| CodecError::Decode("KTX2 ETC2 block data size overflows".to_string()))?;
+    if data.len() != expected_bytes {
+        return Err(CodecError::Decode(format!(
+            "KTX2 ETC2 level 0 data size {} does not match expected {expected_bytes} bytes",
+            data.len()
+        )));
+    }
+    let mut offset = 0usize;
+    for block_y in 0..blocks_y {
+        for block_x in 0..blocks_x {
+            let block = data
+                .get(offset..offset + block_bytes)
+                .ok_or_else(|| CodecError::Decode("truncated KTX2 ETC2 block data".to_string()))?;
+            offset += block_bytes;
+            let mut colors = [[0u8; 3]; 16];
+            match format {
+                Etc2Format::Rgb => {
+                    let word = etc2_word(block)?;
+                    decode_etc2_rgb_block(word, &mut colors);
+                    write_etc2_block(block_x, block_y, width, height, &colors, None, rgba)?;
+                }
+                Etc2Format::Rgba => {
+                    let alpha_block = block.get(..8).ok_or_else(|| {
+                        CodecError::Decode("truncated KTX2 ETC2 alpha block".to_string())
+                    })?;
+                    let color_block = block.get(8..16).ok_or_else(|| {
+                        CodecError::Decode("truncated KTX2 ETC2 color block".to_string())
+                    })?;
+                    let alpha_word = etc2_word(alpha_block)?;
+                    let color_word = etc2_word(color_block)?;
+                    decode_etc2_rgb_block(color_word, &mut colors);
+                    let mut alpha = [0u8; 16];
+                    decode_eac_alpha_block(alpha_word, &mut alpha);
+                    write_etc2_block(
+                        block_x,
+                        block_y,
+                        width,
+                        height,
+                        &colors,
+                        Some(&alpha),
+                        rgba,
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Decode a KTX2 stream into an RGBA8 frame (straight alpha).
 ///
 /// Only level 0 (the base mip) is decoded into the returned RGBA8 frame.
 /// Trailing mip levels are validated for their expected dimensions and byte
 /// sizes (exact size for uncompressed formats, block-multiple sizes for
 /// block-compressed formats), alignment, file bounds, and non-overlap, then
-/// ignored. Block-compressed BC1/BC3/BC4/BC5/BC6H/BC7 level 0 crops partial
-/// blocks for dimensions not divisible by four; sRGB variants return their
-/// stored encoded bytes unchanged, and BC6H converts half-float RGB to opaque
-/// sRGB RGBA8 with clipping.
+/// ignored. Block-compressed BC1/BC3/BC4/BC5/BC6H/BC7 and ETC2 RGB/RGBA
+/// level 0 crops partial blocks for dimensions not divisible by four; sRGB
+/// variants return their stored encoded bytes unchanged, BC6H converts
+/// half-float RGB to opaque sRGB RGBA8 with clipping, ETC2_R8G8B8 outputs
+/// opaque alpha 255, and ETC2_R8G8B8A8 decodes EAC 8-bit alpha.
 /// Supercompression schemes, unsupported formats, cubemaps, arrays, 3D/1D
 /// textures, premultiplied alpha, and resource limit violations return
 /// `CodecError::Unsupported`. Malformed or truncated input returns
@@ -1333,6 +1798,13 @@ pub fn decode_ktx2(bytes: &[u8]) -> Result<Frame, CodecError> {
             let height = usize::try_from(header.height)
                 .map_err(|_| CodecError::Decode("KTX2 height overflows".to_string()))?;
             decode_blocks(codec, data, width, height, &mut rgba)?;
+        }
+        Ktx2Pixels::Etc2(etc2_format) => {
+            let width = usize::try_from(header.width)
+                .map_err(|_| CodecError::Decode("KTX2 width overflows".to_string()))?;
+            let height = usize::try_from(header.height)
+                .map_err(|_| CodecError::Decode("KTX2 height overflows".to_string()))?;
+            decode_etc2_blocks(etc2_format, data, width, height, &mut rgba)?;
         }
     }
     Frame::new(header.width, header.height, rgba)

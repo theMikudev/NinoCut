@@ -1437,7 +1437,7 @@ fn ktx2_rejects_compressed_dfd_and_level_index_errors() {
 fn ktx2_rejects_unsupported_compressed_formats() {
     let bc1 = bc1_block(0x001F, 0xF800, &[0; 16]);
     let valid = build_ktx2(133, 4, 4, &bc1);
-    for vk_format in [135u32, 136, 140, 142, 147, 157] {
+    for vk_format in [135u32, 136, 140, 142, 157] {
         let mut bytes = valid.clone();
         put_u32(&mut bytes, OFF_VK_FORMAT, vk_format);
         expect_unsupported(

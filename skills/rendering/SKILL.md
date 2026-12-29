@@ -739,13 +739,16 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   uncompressed A8R8G8B8 BGRA preserving straight alpha; KTX2 decodes 2D 8-bit
   uncompressed R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB vkFormat values
   (9/16/23/29/30/36/37/43/44/50) and block-compressed BC1_RGB/BC1_RGBA/BC3/
-  BC4/BC5/BC6H/BC7 UNORM/SRGB (131/132/133/134/137/138/139/141/143/144/145/146)
-  with strict header/index/DFD/KVD validation, BC1A/BC3/BC4/BC5/BC6H/BC7 DFD
-  models, 4x4x1 blocks, block-aligned level 0, partial-block crop, straight
-  alpha (BC7) / opaque alpha (BC6H), and level 0 only, and encodes
+  BC4/BC5/BC6H/BC7/ETC2 UNORM/SRGB
+  (131/132/133/134/137/138/139/141/143/144/145/146/147/148/151/152)
+  with strict header/index/DFD/KVD validation, BC1A/BC3/BC4/BC5/BC6H/BC7/ETC2
+  DFD models, 4x4x1 blocks, block-aligned level 0, partial-block crop, ETC2
+  ETC1/ETC2 T/H/planar color + EAC alpha (straight alpha RGBA, opaque RGB),
+  straight alpha (BC7) / opaque alpha (BC6H), and level 0 only, and encodes
   deterministic uncompressed VK_FORMAT_R8G8B8A8_UNORM (37) preserving straight
   alpha (BasisLZ/Zstandard/ZLIB/other supercompression, VK_FORMAT_UNDEFINED,
-  other vkFormat including BC4_SNORM/BC5_SNORM/ETC/ASTC, premultiplied alpha,
+  other vkFormat including BC4_SNORM/BC5_SNORM/BC2/ETC2 punchthrough 149/150/
+  EAC_R11 153/154/EAC_R11G11 155/156/ASTC, premultiplied alpha,
   1D/3D/array/cubemaps typed `unsupported`);
   TGA decodes uncompressed/RLE
   true-color 24/32-bit, 8-bit grayscale, and 8-bit color-mapped with all four
@@ -803,7 +806,7 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   has_video/has_audio, PNG additive `image_bits_per_channel`/`image_color_type`,
   DDS additive `video_bits_per_pixel`/`video_pixel_format`/`image_compression`, KTX2 additive
   `image_vk_format`/`image_type_size`/`image_mip_levels`/`video_pixel_format`/`image_compression`
-  (raw/bc1/bc3/bc4/bc5/bc6h/bc7), QOI/Netpbm/PSD/XBM/XPM/PCX/PICT/DPX/Cineon/EMF/WMF/XWD/Sun Raster/SGI RGB
+  (raw/bc1/bc3/bc4/bc5/bc6h/bc7/etc2/etc2a), QOI/Netpbm/PSD/XBM/XPM/PCX/PICT/DPX/Cineon/EMF/WMF/XWD/Sun Raster/SGI RGB
   additive `image_channels`, XBM bits 1 + `blackandwhite_alpha`, XPM bits 8 +
   `rgba`, PCX bits 1/2/4/8 + `indexed`/`rgb`/`rgba` + `image_compression` raw/rle,
   PICT bits pixelSize/component or 1 + `rgb`/`rgba`/`indexed`/`grayscale` +
