@@ -2369,12 +2369,12 @@ fn emf_raster_record_errors_unsupported_and_validation() {
     );
     // SETDIBITSTODEVICE source DIB offset and size validation.
     for (field_offset, value, needle) in [
-        (52u32, 0u32, "source DIB header and bits sizes must be nonzero"),
+        (48u32, 72u32, "source DIB range overlaps the fixed record header"),
+        (56, 72, "source DIB range overlaps the fixed record header"),
+        (52, 0xFFFF_FFF0, "source DIB range exceeds the record bounds"),
+        (60, 0x8000_0000, "source DIB range exceeds the record bounds"),
+        (52, 0, "source DIB header and bits sizes must be nonzero"),
         (60, 0, "source DIB header and bits sizes must be nonzero"),
-        (48, 72, "range overlaps the fixed record header"),
-        (56, 72, "range overlaps the fixed record header"),
-        (52, 0xFFFF_FFF0, "range exceeds the record bounds"),
-        (60, 0x8000_0000, "range exceeds the record bounds"),
     ] {
         let mut record = base.clone();
         put_u32_at(&mut record, field_offset as usize, value);
