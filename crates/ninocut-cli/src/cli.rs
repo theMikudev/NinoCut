@@ -1047,10 +1047,10 @@ pub enum CodecCommand {
         /// Source media file (image: PNG/JPEG/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/PICT/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb/.bw/.rgba)/XWD (.xwd)/DPX (.dpx)/Cineon (.cin)/EMF (.emf)/WMF (.wmf)/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF/HEIC/HEIF/QOI/Netpbm (PBM/PGM/PPM/PAM/PNM)/PSD/WebP/GIF first frame; audio: WAV/RF64/AIFF/AIFC/CAF/MP3/FLAC/Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4/MPEG-TS/FLV/ProRes MOV audio track).
         input: PathBuf,
 
-        /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.pcx/.pict/.pct/.ras/.sun/.sgi/.rgb/.xwd/.dpx/.cin/.emf/.wmf/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd; audio: .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 where .m4a/.mp4 FLAC-in-MP4 require --codec flac, ALAC-in-MP4 requires --codec alac, and plain .m4a stays HE-AAC v1).
+        /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.pcx/.pict/.pct/.ras/.sun/.sgi/.rgb/.xwd/.dpx/.cin/.emf/.wmf/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd; audio: .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 where .m4a/.mp4 FLAC-in-MP4 require --codec flac, ALAC-in-MP4 requires --codec alac, Opus-in-MP4 requires --codec opus, and plain .m4a stays HE-AAC v1).
         output: PathBuf,
 
-        /// Quality 1..=100 for JPEG (default 85), AVIF (default 80), HEIF/HEIC (default 80), or Ogg (default 80) targets only.
+        /// Quality 1..=100 for JPEG (default 85), AVIF (default 80), HEIF/HEIC (default 80), Ogg (default 80), or Opus-in-MP4 (default 80) targets only.
         #[arg(long, value_name = "QUALITY")]
         quality: Option<u8>,
 
@@ -1058,7 +1058,7 @@ pub enum CodecCommand {
         #[arg(long, value_name = "KBPS")]
         bitrate: Option<u32>,
 
-        /// Codec for Ogg targets: opus (default), vorbis, or flac; or for MP4 audio targets: --codec flac (FLAC-in-MP4) or --codec alac (ALAC-in-MP4) with .m4a or .mp4 output (plain .m4a remains HE-AAC v1).
+        /// Codec for Ogg targets: opus (default), vorbis, or flac; or for MP4 audio targets: --codec flac (FLAC-in-MP4), --codec alac (ALAC-in-MP4), or --codec opus (Opus-in-MP4) with .m4a or .mp4 output (plain .m4a remains HE-AAC v1).
         #[arg(
             long,
             value_name = "CODEC",

@@ -23,7 +23,7 @@ pub(crate) const OPUS_PRE_SKIP: u32 = 120;
 pub(crate) const MAX_OPUS_PACKETS: usize = 1_000_000;
 const OPUS_MAX_FRAME_SAMPLES: usize = 5_760; // 120 ms at 48 kHz
 const OPUS_MAX_PACKET_BYTES: usize = 65_536;
-const MAX_OPUS_ENCODED_BYTES: u64 = 512 * 1024 * 1024;
+pub(crate) const MAX_OPUS_ENCODED_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_OPUS_DECODED_BYTES: u64 = 1024 * 1024 * 1024;
 const OPUS_ENCODER_BUFFER: usize = 4000;
 

@@ -408,7 +408,7 @@ fn codec_alac_m4a_convert_probe_decode_and_capabilities() {
             &path_str(&wav),
             &path_str(&root.join("bad-codec.mp4")),
             "--codec",
-            "opus",
+            "vorbis",
         ],
         "invalid_argument",
     );

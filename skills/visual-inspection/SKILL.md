@@ -192,10 +192,11 @@ ninocut audio analyze .\whoosh.wav --session-id <ID> --json
   solo, mute, fades, unsupported speed warnings), mix peak/RMS/integrated
   LUFS/clipping, and warnings. Pan is linear balance, fades are linear, mix
   clamps ±1, speed ≠ 1 is skipped with `timeline_audio_speed`. Audio assets may
-  be WAV/RF64, AIFF/AIFC, CAF lpcm, MP3/FLAC/Ogg Opus/Vorbis/FLAC.
+  be WAV/RF64, AIFF/AIFC, CAF lpcm, MP3/FLAC/Ogg Opus/Vorbis/FLAC, FLAC/ALAC/Opus-in-MP4/M4A.
 - `audio analyze <FILE>` accepts WAV/RF64 (PCM, IEEE float, extensible),
   AIFF/AIFC, CAF lpcm, MP3, FLAC (including extended 8/16/24/32-bit 1-8 ch),
-  Ogg Opus/Vorbis/FLAC, and HE-AAC ADTS/M4A/MP4 plus decoded audio
+  Ogg Opus/Vorbis/FLAC, HE-AAC ADTS/M4A/MP4, FLAC-in-MP4/M4A, ALAC-in-MP4/M4A,
+  and Opus-in-MP4/M4A plus decoded audio
   streams from MP4, AVI, WebM, and Matroska containers. It reports sample
   rate/channels/duration, peak/RMS dBFS, integrated LUFS (BS.1770-style gated;
   null if <400 ms or silent), clipped sample count, and clipping flag.
@@ -242,7 +243,9 @@ audio sample rate/channels/sample frames/duration (Ogg FLAC reports container
 sample frames/duration; FLAC-in-MP4/M4A reports container `mp4`,
 `audio_codec: "flac"`, STREAMINFO rate/channels, additive `audio_bits_per_sample`
 and sample frames/durations; ALAC-in-MP4/M4A reports `audio_codec: "alac"`,
-`audio_bits_per_sample` (16/24) and sample frames/durations; ProRes MOV with optional PCM16 audio reports
+`audio_bits_per_sample` (16/24) and sample frames/durations; Opus-in-MP4/M4A
+reports `audio_codec: "opus"`, rate 48000, no `audio_bits_per_sample` and
+pre-skip-trimmed sample frames/duration; ProRes MOV with optional PCM16 audio reports
 `audio_codec: "pcm"`, sample rate/channels, `audio_bits_per_sample: 16`,
 audio sample frames/duration and `duration_ms` = max(video, audio)),
 audio_profile
@@ -253,7 +256,7 @@ non-null info with video_codec hevc, dimensions, fps, frame count, and codec
 fields. `codec capabilities`
 (global, no session) reports supported formats including VP8/AV1/HEVC/ProRes/
 Theora/HE-AAC/WebP lossy+animated/JPEG CMYK+L16/Ogg Opus+Vorbis+FLAC encode+decode/
-FLAC-in-MP4/M4A (`flac-mp4`) encode+decode/ALAC-in-MP4/M4A (`alac-mp4`) encode+decode/MP3 CBR+VBR/extended FLAC/ALAC 16/24-bit, encode/decode availability, limits,
+FLAC-in-MP4/M4A (`flac-mp4`) encode+decode/ALAC-in-MP4/M4A (`alac-mp4`) encode+decode/Opus-in-MP4/M4A (`opus-mp4`) encode+decode/MP3 CBR+VBR/extended FLAC/ALAC 16/24-bit, encode/decode availability, limits,
 `render_outputs`, and `hardware_acceleration`; `codec hardware --json`
 reports `available:false`, `supported:false`, reason, and `software_codecs`.
 `codec frames` decodes all new video containers (IVF VP8/AV1, HEVC Annex-B,
@@ -263,10 +266,10 @@ frames) plus JPEG/PNG to PNG sequences for inspection (JPEG -> one frame;
 audio-only Ogg typed error; `--audio WAV` only containers with audio,
 including ProRes MOV PCM16 audio extraction).
 Asset extensions include png, gif, webp, jpg, jpeg, avif, heic, heif, glb, gltf, mp4, webm,
-avi, mov, ogv, ivf, h264, hevc, ts, aiff, aif, aifc, caf, wav, mp3, flac, ogg, opus; multi-frame GIF/WebP store all frames/timing
-and animate on image nodes/timeline clips; CAF lpcm, WAV (including float/extensible/RF64), AIFF/AIFC, MP3/FLAC/Ogg Opus/Vorbis/FLAC as
+avi, mov, ogv, ivf, h264, hevc, ts, aiff, aif, aifc, caf, wav, mp3, flac, ogg, opus, m4a; multi-frame GIF/WebP store all frames/timing
+and animate on image nodes/timeline clips; CAF lpcm, WAV (including float/extensible/RF64), AIFF/AIFC, MP3/FLAC/Ogg Opus/Vorbis/FLAC, FLAC/ALAC/Opus-in-MP4/M4A as
 timeline/analysis audio; `audio analyze` also accepts extended FLAC,
-HE-AAC ADTS/M4A/MP4, and ProRes MOV PCM16 audio. Render outputs can be `.mp4` (H.264/AAC-LC/HE-AAC v1/PCM,
+HE-AAC ADTS/M4A/MP4, FLAC/ALAC/Opus-in-MP4/M4A, and ProRes MOV PCM16 audio. Render outputs can be `.mp4` (H.264/AAC-LC/HE-AAC v1/PCM,
 HEVC with `--video-codec hevc`, or AV1 with `--video-codec av1` plus AAC-LC/HE-AAC), `.mkv` (Matroska H.264/HEVC/AV1/VP9 + optional AAC-LC/HE-AAC v1/Opus/FLAC), `.mov` (ProRes
 422 HQ with optional PCM16 audio via `--audio WAV --audio-codec auto|pcm`; silent without audio), `.png` (one
 frame), `.jpg`/`.jpeg` (one JPEG still frame), `.webm` (VP9/Opus default or

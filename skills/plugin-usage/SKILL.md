@@ -445,7 +445,7 @@ ninocut audio effect input.wav output.wav --plugin com.example.audiogain `
 
 Decodes supported audio/media input (WAV/RF64 incl. float/extensible, AIFF/AIFC,
 CAF lpcm, MP3/FLAC incl. 32-bit/Ogg Opus+Vorbis+FLAC/HE-AAC ADTS/M4A/MP4 +
-AVI/WebM/Matroska audio streams) to interleaved f32 at source
+FLAC/ALAC/Opus-in-MP4/M4A + AVI/WebM/Matroska audio streams) to interleaved f32 at source
 rate/channels (1-8 ch, 8000-192000 Hz, <=16,000,000 samples), loads the enabled
 v3 audio plugin (`effect.media="audio"`), compiles params/preset at frame 0,
 runs `process_audio`, converts f32 to PCM16 with
@@ -483,12 +483,12 @@ falls back to byte-identical software), `codec vp8|av1|hevc|prores|theora`,
 `--codec flac` writes deterministic `.ogg`/`.oga` mapping version 1.0 and
 preserves PCM bit depth on decode; WAV decode `--stream INDEX` or `--serial U32`
 for multiplexed Ogg, mutually exclusive, payload `stream_count`), `codec mp3` (CBR/VBR+gapless), `codec flac` (extended
-8/16/24/32-bit), `codec alac` (16/24-bit mono/stereo 8-192k; `.m4a`/`.mp4` ALAC-in-MP4/M4A), `codec webp` (lossy/animated), `codec convert`, `codec probe`
+8/16/24/32-bit), `codec alac` (16/24-bit mono/stereo 8-192k; `.m4a`/`.mp4` ALAC-in-MP4/M4A), Opus-in-MP4/M4A via `codec convert --codec opus` (48 kHz 1-8ch `Opus`/`dOps`, labels `opus-m4a`/`opus-mp4`), `codec webp` (lossy/animated), `codec convert`, `codec probe`
 (format + `info` labels + Ogg `stream_count`), and `codec frames` (all new
 containers + animated GIF/WebP frames). Codec formats, limits, and asset
 support (`png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`, `glb`, `gltf`,
 `mp4`, `webm`, `avi`, `mov`, `ogv`, `ivf`, `h264`, `hevc`, `h265`, `ts`, `flv`, `wav`,
-`aiff`, `aif`, `aifc`, `caf`, `mp3`, `flac`, `ogg`, `oga`, `opus`; multi-frame GIF/WebP animate deterministically in image nodes/clips)
+`aiff`, `aif`, `aifc`, `caf`, `mp3`, `flac`, `ogg`, `oga`, `opus`, `m4a`; multi-frame GIF/WebP animate deterministically in image nodes/clips; `.m4a` audio assets decode HE-AAC/FLAC/ALAC/Opus-in-MP4/M4A)
 are documented in `docs/codecs.md`. Global non-mutating commands include
 `font list`, `text measure`, `codec capabilities`, `codec hardware`, and
 `audio instruments`; `font import`/`font remove` are global mutating.

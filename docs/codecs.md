@@ -50,6 +50,7 @@ or succeeding with empty output.
 | MP3 (MPEG Layer III) | CBR PCM16 mono/stereo (32-320 kbps requested) and VBR (LAME quality 0..=9) with LAME/Info or Xing tag frame | MP3 including ID3v2-prefixed streams to PCM16; gapless delay/padding trimming when a valid LAME/Info/Xing tag is present | `codec mp3`, `codec convert`, `codec probe`, `audio analyze`, `audio master` | - | `mp3` (audio) |
 | FLAC | Legacy PCM16 mono/stereo 8-96 kHz; extended 8/16/24/32-bit, 1-8 channels, 8-192 kHz | Legacy PCM16 mono/stereo 8-96 kHz; extended 8/16/24/32-bit, 1-8 channels, 8-192 kHz | `codec flac`, `codec convert`, `codec probe`, `audio analyze`, `audio master`, `audio effect` | - | `flac` (audio) |
 | Ogg Opus | Deterministic pure-Rust Ogg page muxer + Opus encode at 48 kHz, 1-8 channels (mapping family 0 mono/stereo, family 1 multichannel), library quality 0..=100 (CLI 1..=100 default 80) | Pure-Rust Ogg Opus decode (pre-skip, mapping family 0/1 1-8 channels, nonstandard family-1 layouts via multistream decoder, bounded samples) | `codec ogg`, `codec convert`, `codec probe`, `audio analyze`, `audio master` | - | `ogg`, `opus` (audio) |
+| Opus in MP4/M4A | Deterministic pure-Rust Opus-in-ISO-BMFF v1: audio-only `.m4a` (`M4A `/`isom`/`mp42` `ftyp`) or `.mp4` (`isom`/`isom`/`mp41`), `Opus` sample entry + exactly one version-0 `dOps` OpusSpecificBox (big-endian pre-skip 120/input rate/channels/output gain 0/mapping family 0/1), one 20 ms Opus packet per MP4 sample, `stts` durations 960 with trimmed final sample, 48000 media timescale, `mdhd` duration = pre-skip + exact input frames, no edit list; 48 kHz PCM16 1-8 channels, library quality 0..=100 (CLI 1..=100 default 80) | Bounded decode via reconstructed `OpusHead` and existing Opus decoder with pre-skip/trailing trim, mapping family 0/1 1-8 channels incl. nonstandard family-1 layouts; strict sample-entry/dOps/timescale/stts/duration/chunk validation; rejects encryption and fragmented MP4 | `codec convert --codec opus` (`.m4a`/`.mp4`), `codec probe` (container `mp4`, `audio_codec: opus`), `codec convert`/decode, `audio analyze`, `audio master`, `audio effect`, timeline audio/asset import (`audio_m4a`) | - (audio-only mux; no video+Opus MP4) | `m4a`, `mp4` (audio; labels `opus-m4a`/`opus-mp4`) |
 | Ogg Vorbis | Pure-Rust Vorbis encode (mono/stereo, 8-192 kHz, quality 0..=100, CLI 1..=100 default 80) | Pure-Rust Symphonia decode to PCM16, 1-8 channels at source rate, gapless trim, bounded | `codec ogg` (`--codec vorbis` encode or Ogg -> WAV decode), `codec convert`, `codec probe`, `audio analyze`, `audio master` | - | `ogg` (audio) |
 | Ogg FLAC | Deterministic Ogg FLAC mapping version 1.0: 51-byte identification header (`0x7F "FLAC"` major 1 minor 0, header-packet count 1, `"fLaC"`, STREAMINFO) alone on the 79-byte BOS page, `VORBIS_COMMENT` metadata packet (vendor `NinoCut`), one native FLAC frame per packet, cumulative sample granules, EOS; legacy PCM16 mono/stereo 8-96 kHz plus extended 8/16/24/32-bit, 1-8 channels, 8-192 kHz via `encode_ogg_flac_extended` | Validates mapping version, first-page shape, metadata block types/lengths (first metadata packet must be `VORBIS_COMMENT`; known/unknown blocks skipped bounded), STREAMINFO consistency/totals, one complete frame per packet with CRC-8/CRC-16, frame sequence, granule/EOS and STREAMINFO totals, page sequence/CRC/BOS/EOS, Ogg/FLAC limits; reconstructs native FLAC for the existing FLAC decoder; legacy PCM16 mono/stereo 8-96 kHz wrapper plus extended 8/16/24/32-bit, 1-8 channels, 8-192 kHz | `codec ogg --codec flac` (`.ogg`/`.oga`), `codec ogg` auto-detect decode, `codec convert` (`ogg-flac`), `codec probe` (container `ogg`, `audio_codec: flac`), `audio analyze`, `audio master`, timeline audio/asset import | - | `ogg`, `oga` (audio) |
 | FLAC in MP4/M4A | Deterministic pure-Rust FLAC-in-ISO-BMFF 0.0.4: audio-only `.m4a` (`M4A `/`isom`/`mp42` `ftyp`) or `.mp4` (`isom`/`isom`/`mp41`), `soun` track, `fLaC` sample entry with `channelcount`/`samplesize`/16.16 `samplerate` normalized per spec, one version-0 `dfLa` FullBox carrying a last-flagged STREAMINFO block, one FLAC frame per MP4 sample in `mdat`, `stsc`/`stco`/`stsz` sample tables, per-frame `stts` block-size durations, no `stss`; legacy PCM16 mono/stereo 8-96 kHz wrappers plus extended 8/16/24/32-bit, 1-8 channels, 8-192 kHz via `encode_flac_m4a_extended`/`encode_flac_mp4_extended` | Validates `fLaC` sample entry fields against STREAMINFO, exactly one version-0 `dfLa` (first metadata block STREAMINFO 34 bytes, last-flag terminator, additional metadata blocks bounds-validated/preserved, optional leading `fLaC` marker tolerated), one complete FLAC frame per MP4 sample with sync/CRC-8/CRC-16/frame sequence, STREAMINFO totals, and existing bounded FLAC decoder; rejects malformed/truncated input (`decode`), unsupported dfLa versions/profiles/encrypted or other sample entries/caps (`unsupported`); legacy PCM16 wrapper plus extended 8/16/24/32-bit, 1-8 channels, 8-192 kHz | `codec convert --codec flac` (`.m4a`/`.mp4` output, `flac-m4a`/`flac-mp4`), `codec flac` WAV <-> `.m4a`/`.mp4`, `codec probe` (container `mp4`, `audio_codec: flac`, additive `audio_bits_per_sample`), `audio analyze`, `audio master`, `audio effect`, timeline audio/asset import (`audio_m4a`) | - (audio-only mux; decoder reads `fLaC` tracks in MP4/M4A) | `m4a`, `mp4` (audio) |
@@ -384,8 +385,13 @@ Unknown Ogg codecs return typed `unsupported`.
   cover-art semantics beyond metadata validation; ALAC supports 16/24-bit PCM
   mono/stereo at 8-192 kHz (legacy wrapper PCM16 mono/stereo 8-96 kHz) with
   one ALAC frame per MP4 sample, audio-only muxing (no video+FLAC/ALAC mux),
-  and no gapless edit lists or cover-art semantics; Ogg Opus encode requires
-  48 kHz and 1-8 channels.
+  and no gapless edit lists or cover-art semantics; Opus in MP4/M4A uses the
+  same 48 kHz PCM16 1-8-channel Opus profile (mapping family 0 mono/stereo,
+  family 1 multichannel), writes an audio-only `Opus`/`dOps` mux with one
+  20 ms packet per sample, pre-skip 120 and a trimmed final `stts` sample so
+  `mdhd` duration equals pre-skip plus input frames (no edit list), and decodes
+  with exact pre-skip/trailing trim; Ogg Opus encode requires 48 kHz and 1-8
+  channels.
 - **Multi-logical-stream Ogg CLI:** `codec ogg` decodes WAV output with
   `--stream INDEX` (0-based BOS order) or `--serial U32` (mutually exclusive,
   default first stream); probe/info includes additive `stream_count`. Library
@@ -587,6 +593,39 @@ bounded pages/bytes):
 - **Ogg Opus decode** applies pre-skip and EOS granule trimming, supports
   mapping family 0/1 (1-8 channels) including nonstandard family-1 layouts via
   the multistream decoder, and is bounded in samples and bytes.
+- **Opus in MP4/M4A** (`encode_opus_m4a`, `encode_opus_mp4`, `decode_opus_m4a`,
+  `decode_opus_mp4`, `decode_m4a`/`decode_audio_track` `Opus` routing):
+  deterministic pure-Rust Opus-in-ISO-BMFF v1 for audio-only `.m4a` (`M4A `
+  major, `isom`/`mp42` compatible) and `.mp4` (`isom` major, `isom`/`mp41`
+  compatible). Encode reuses the existing Opus encoder (48 kHz PCM16, 1-8
+  channels, mapping family 0 mono/stereo and family 1 standard multichannel
+  layout, 20 ms CELT-only packets, quality 0..=100, CLI 1..=100 default 80)
+  and writes one `trak` (`soun`, `SoundHandler`, `smhd`, `dinf`, `stbl`), an
+  `Opus` sample entry (16-bit samples, 48000 Hz, `channelcount` matching the
+  mapping) with exactly one version-0 `dOps` OpusSpecificBox (big-endian
+  `PreSkip` 120, `InputSampleRate` 48000, `OutputGain` 0, mapping family 0/1
+  and channel mapping), one Opus packet per MP4 sample in `mdat`, one sample
+  per chunk (`stsc`/`stco`/`stsz`), 48000 Hz media timescale, run-length
+  `stts` durations of 960 samples with a trimmed final sample so the `mdhd`
+  duration equals pre-skip plus the exact input frame count, `mvhd`/`tkhd`
+  durations rounded down to milliseconds, and no edit list. Decode strictly
+  validates the `Opus` sample entry (`samplesize=16`, entry rate 48000,
+  `channelcount` equal to `dOps` channels, 1-8 channels), exactly one `dOps`
+  (version 0, output gain 0, valid mapping family/layout reconstructed as an
+  `OpusHead` and checked by `parse_opus_head_ogg`), rejection of encrypted
+  entries (`encv`/`enca`/`sinf`/`schm`/`tenc`) and fragmented `mvex`, media
+  timescale 48000, `mdhd` duration equal to the `stts` sum, sample/chunk
+  tables, nonempty samples, coded bytes within 256 MiB, and feeds the packets
+  to the bounded Opus decoder with final granule equal to the `stts` sum and
+  pre-skip trim (decoded PCM sample cap 64,000,000). `codec probe` reports
+  container `mp4`, `audio_codec: opus`, `audio_sample_rate: 48000`, channels,
+  no `audio_bits_per_sample` (or null), and `audio_sample_frames`/duration
+  after subtracting pre-skip (stored `mdhd` duration shorter than pre-skip is
+  an error). Library decode wrappers return `AudioBuffer`; `codec convert`
+  writes/reads `.m4a`/`.mp4` via `--codec opus` (labels `opus-m4a`/`opus-mp4`),
+  and `audio analyze`/`audio master`/`audio effect` and timeline/asset audio
+  decode use the native path. Audio-only muxing: no video track, no multi-track,
+  no edit list or cover art, in-memory bounded API only.
 - **Ogg Vorbis encode** uses the pure-Rust libvorbis-port encoder
   (`zvidlib-vorbis-encoder`) in VBR mode. It accepts mono/stereo PCM16 at
   8000..=192000 Hz, maps `quality 0..=100` to the Vorbis quality knob
@@ -1389,7 +1428,8 @@ optional AAC-LC/HE-AAC v1 audio metadata.
   dimensions (one decoded frame per sample). Encrypted/unsupported entries
   (`encv`/`enca`, `sinf`), 10/12-bit, other profiles/chroma layouts,
   monochrome, HDR/full-range `colr`, fragmented MP4 (`mvex`), subtitles,
-  multi-track AV1, and Opus-in-MP4 are unsupported; AV1 video edit lists are
+  multi-track AV1 are unsupported; audio-only Opus-in-MP4 uses the separate
+  `opus-mp4` path and is not muxed with AV1 video; AV1 video edit lists are
   not written or applied. Supported subset is exactly 8-bit 4:2:0 Main
   profile 0; bounds are <=100,000 frames, dimensions <=16,384 px and <=64 Mi
   pixels/frame, <=512 MiB encoded AV1, <=1 GiB MP4 bitstream, decoded RGBA
@@ -1500,7 +1540,7 @@ optional AAC-LC/HE-AAC v1 audio metadata.
 | PSD | Input/output <=256 MiB; side <=16,384 px (PSD format allows 30,000); pixels <=64 Mi; RGBA8 output <=256 MiB | PSD v1 composite decode: 8BPS signature, version 1 only (PSB v2 typed `unsupported`), zero reserved bytes, 1..=56 channels, 8/16-bit depth, RGB/Grayscale/CMYK modes (bitmap/indexed/duotone/Lab/multichannel typed `unsupported`), bounds-skipped color mode/resources/layer sections (flattened composite only, no layer decode/edit), Raw and PackBits RLE planar data with strict row-table/overflow/trailing checks (ZIP/other typed `unsupported`), high-byte 16-bit normalization, straight-alpha channel convention (RGB 4/grayscale 2/CMYK 5; extra channels ignored opaque), naive CMYK->RGB; deterministic minimal PSD v1 RGB8/RGBA8 Raw encode (3 opaque/4 straight alpha) lossless roundtrip; malformed/truncated/trailing/overflow `decode`, unsupported/limits `unsupported`; probe container/format/codec `psd`, `image_bits_per_channel`/`image_channels`/`image_color_type`/`image_color_mode`/`image_compression` |
 | VP8 IVF | <=100,000 frames; side <=16,384; <=64 Mi pixels/frame; encoded <=512 MiB; decoded RGBA <=8 GiB (`MAX_NATIVE_DECODED_BYTES`) | BT.709 limited 8-bit 4:2:0; alpha ignored; even/16-padded with visible crop; quality 1..=100 bpp mapping; every frame one packet; exact rational fps; deterministic |
 | AV1 IVF | Same IVF bounds as VP8 | `rav1e` single-threaded low-latency CQ (quantizer = 255 - quality*251/100); `rav1d` 8-bit 4:2:0 decode via isolated FFI adapter; alpha ignored; even/16-padded with visible crop; deterministic |
-| AV1 in MP4 | <=100,000 frames; side <=16,384; <=64 Mi pixels/frame; encoded <=512 MiB; bitstream <=1 GiB; decoded RGBA <=8 GiB; MP4 samples/chunks/entries <=1,000,000; audio shares PCM16/AAC-LC 16..=192 kbps/HE-AAC v1 8..=192 kbps limits | `isom`/`mp42` `ftyp`, `av01` + required `av1C` derived from the sequence header (empty configOBUs on encode), BT.709 limited `colr` nclx, one raw OBU sample per frame, `stts/stss/stsz/stsc/stco`; decode validates `stco`/`co64`, `av1C`/configOBUs/`colr` SDR limited rules, framed OBUs per sample, configOBU prepending to first sample when needed; 8-bit 4:2:0 Main profile 0 non-monochrome only; encrypted `encv`/`sinf`, HDR/full-range, 10/12-bit, fragments (`mvex`), subtitles, multi-track, Opus-in-MP4 unsupported; deterministic; no AV1 video edit list |
+| AV1 in MP4 | <=100,000 frames; side <=16,384; <=64 Mi pixels/frame; encoded <=512 MiB; bitstream <=1 GiB; decoded RGBA <=8 GiB; MP4 samples/chunks/entries <=1,000,000; audio shares PCM16/AAC-LC 16..=192 kbps/HE-AAC v1 8..=192 kbps limits | `isom`/`mp42` `ftyp`, `av01` + required `av1C` derived from the sequence header (empty configOBUs on encode), BT.709 limited `colr` nclx, one raw OBU sample per frame, `stts/stss/stsz/stsc/stco`; decode validates `stco`/`co64`, `av1C`/configOBUs/`colr` SDR limited rules, framed OBUs per sample, configOBU prepending to first sample when needed; 8-bit 4:2:0 Main profile 0 non-monochrome only; encrypted `encv`/`sinf`, HDR/full-range, 10/12-bit, fragments (`mvex`), subtitles, multi-track; audio-only Opus-in-MP4 is handled by the separate `opus-mp4` codec and is not muxed with AV1 video; deterministic; no AV1 video edit list |
 | H.264 Annex-B | <=100,000 frames; side <=16,384; <=2,000,000 NALs; <=1 GiB bitstream; decoded RGBA <=8 GiB (`MAX_NATIVE_DECODED_BYTES`) | Constrained Baseline 8-bit 4:2:0 BT.709; alpha ignored; quality 1..=100; gop_size 250/min_keyint 25; SPS/PPS prepended; VUI timing fps; odd sizes encoded even with SEI `NINOCUT-H264DIM1` original dimensions; deterministic |
 | HEVC Annex-B / MP4 | <=100,000 frames; side <=16,384; <=2,000,000 NALs; <=1 GiB bitstream; decoded RGBA <=8 GiB (`MAX_NATIVE_DECODED_BYTES`) | Main-profile 8-bit 4:2:0 BT.709; alpha ignored; quality 1..=100; keyint 60; odd sizes encoded even with SEI `NINOCUT-HEVCDIM1` original dimensions; deterministic. MP4 uses `hvc1`/`hvcC` (single VPS/SPS/PPS per list), 4-byte lengths, `stts/stss/stsz/stsc/stco`; `hev1` decode/probe accepted from sample entry; no `hvc2`/multilayer; audio variants share existing AAC-LC/HE-AAC/PCM limits and have no gapless edit list |
 | MPEG-TS | Input <=256 MiB; packets <=6,000,000; PES <=64 MiB; elementary stream <=256 MiB; <=1,000,000 ADTS frames; output <=1 GiB; H.264/HEVC video limits above; AAC-LC 16..=192 kbps; HE-AAC v1 8..=192 kbps mono/stereo | 188-byte packets; PAT/PMT CRC32, PCR in video adaptation fields, PES PTS 90 kHz, one access unit and one ADTS frame per PES; strict sync/adaptation/continuity/PES validation; typed `decode` for malformed/truncated, `unsupported` for scrambling/limits/no supported streams; deterministic |
@@ -1515,13 +1555,14 @@ optional AAC-LC/HE-AAC v1 audio metadata.
 | FLAC in MP4/M4A | FLAC coded/stream bytes <=256 MiB; PCM <=32,000,000 samples; MP4 samples <=1,000,000; dfLa metadata blocks <=4096; 8/16/24/32-bit; 1-8 channels; 8-192 kHz (legacy wrapper PCM16 mono/stereo 8-96 kHz) | ISO BMFF fLaC sample entry + version-0 dfLa STREAMINFO metadata blocks; one FLAC frame per MP4 sample; stsc/stco/stsz/stts, no stss; audio-only mux (no video track); deterministic; decode validates sample-entry/STREAMINFO consistency, dfLa blocks/bounds, frame sync/CRC-8/CRC-16/sequence, STREAMINFO totals, and existing FLAC decoder; malformed/truncated `decode`; unsupported version/profile/encrypted/other entries/limits `unsupported`; no gapless edit list or cover-art semantics |
 | ALAC | Coded <=256 MiB; PCM <=32,000,000 samples; frame length 1..=65536; 16/24-bit; mono/stereo; 8-192 kHz (legacy wrapper PCM16 mono/stereo 8-96 kHz) | Exact lossless deterministic single-threaded; canonical 24-byte/36-byte ALACSpecificConfig validation (compatibleVersion=0, pb/mb/kb, maxRun, maxFrameBytes, avgBitRate); decoder handles SCE/CPE elements, adaptive LPC orders 0..=31 and prediction_type 15, Rice history/escape, zero runs, stereo decorrelation, 16/24-bit extra bits, END tag 7, trailing <=7 padding bits; empty `invalid_frame`; compressed frame with kb=0 or unsupported bits/channels/rates/caps `unsupported`; malformed/truncated `decode` |
 | ALAC in MP4/M4A | ALAC coded/stream bytes <=256 MiB; PCM <=32,000,000 samples; MP4 samples <=1,000,000; 16/24-bit; mono/stereo; 8-192 kHz (legacy wrapper PCM16 mono/stereo 8-96 kHz) | ISO BMFF alac sample entry + one version-0 flags-0 alac magic-cookie FullBox (28-byte body wrapping 24-byte ALACSpecificConfig); one ALAC frame per MP4 sample; stsc/stco/stsz/stts, no stss; audio-only mux (no video track); deterministic; decode validates sample-entry/cookie consistency (channelcount/samplesize and <=65535 Hz 16.16 samplerate), cookie fields, chunk offsets/mdat bounds, nonempty samples <= maxFrameBytes, total coded <=256 MiB, and bounded ALAC frame decode; malformed/truncated `decode`; unsupported cookie versions/profiles/encrypted (`enca`/`sinf`/`schm`/`tenc`) or other entries/fragmented `mvex`/limits `unsupported`; no gapless edit list, cover-art, multi-track, or fragmented MP4 semantics |
+| Opus in MP4/M4A | MP4 input/output <=256 MiB; coded <=256 MiB; PCM <=64,000,000 samples; MP4 samples <=1,000,000; 48 kHz; 1-8 channels; quality 0..=100 (CLI 1..=100 default 80) | ISO BMFF `Opus` sample entry with exactly one version-0 `dOps` (big-endian pre-skip/input rate/output gain, output gain 0, mapping family 0/1), `soun` track, `stts` 960-sample durations with trimmed final sample, 48000 media timescale, `mdhd` duration = `stts` sum = pre-skip + input frames, `stsc`/`stco`/`stsz`, no `stss`/edit list; audio-only mux (no video track); deterministic; decode validates sample entry (`samplesize=16`, entry rate/channels), single `dOps`, mapping family/OpusHead consistency, channel count 1-8, duration/timescale/tables, nonempty samples and codec limits, rejects encryption (`sinf`/`schm`/`tenc`) and fragmented `mvex`; bounded Opus multistream decode with pre-skip/trailing trim; probe subtracts pre-skip from stored duration; malformed/truncated `decode`, unsupported profile/encrypted/fragmented/limits `unsupported`; no multi-track/cover-art semantics |
 | Other native codecs | AVI/VP9/AV1 WebM/Matroska decoded video RGBA <=8 GiB (`MAX_NATIVE_DECODED_BYTES`, shared with H.264/HEVC/VP8/AV1/ProRes/Theora); H.264/VP9/AV1 WebM/Matroska <=100,000 frames; VP9/AV1/Opus/WebM streams <=512 MiB; WebM <=512 MiB, dimensions <=16,384, elements <=4,000,000; Matroska <=512 MiB input/output/packet data, <=4,000,000 elements, <=16,384 px, <=64 Mi pixels, <=65,536 CodecPrivate, <=1,000,000 audio packets, <=64,000,000 decoded audio samples; CLI codec helper inputs <=256 MiB where the codec input cap applies; CLI media files <=2 GiB | All demuxers/muxers validate bounds, table/sample counts, typed errors; AAC-LC bitrate 16..=192 kbps; WebM/Matroska Opus 48 kHz mono/stereo CELT-only with pre-skip/DiscardPadding; Matroska lacing/subtitles/encryption/unknown codecs typed unsupported |
 
 ## Codec capabilities and hardware report
 
 `codec capabilities --json` (global, no session, non-mutating) is the
 authoritative machine-readable description: supported formats (including
-PNG 16-bit APIs/limits, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster, SGI RGB, XWD, PICT, DPX, Cineon, EMF, WMF, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIF/HEIC, QOI, Netpbm, PSD, Ogg Opus, Ogg Vorbis, Ogg FLAC encode/decode, FLAC-in-MP4/M4A encode/decode, ALAC-in-MP4/M4A encode/decode, VP8/AV1 IVF, AV1-in-MP4 (`av1-mp4`), raw
+PNG 16-bit APIs/limits, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster, SGI RGB, XWD, PICT, DPX, Cineon, EMF, WMF, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIF/HEIC, QOI, Netpbm, PSD, Ogg Opus, Ogg Vorbis, Ogg FLAC encode/decode, FLAC-in-MP4/M4A encode/decode, ALAC-in-MP4/M4A encode/decode, Opus-in-MP4/M4A encode/decode (`opus-mp4`), VP8/AV1 IVF, AV1-in-MP4 (`av1-mp4`), raw
 
 H.264 Annex-B, HEVC, ProRes, Ogg Theora, HE-AAC ADTS, WebP lossy/animated,
 MP3 CBR/VBR, extended FLAC 8/16/24/32-bit), encode/decode availability,
@@ -1660,16 +1701,16 @@ png  gif  webp  jpg  jpeg  bmp  dds  ktx2  tga  ico  cur  xbm  xpm  pcx  pict  p
   HEVC, and AV1 (`av01`/`av1C`) video tracks through `decode_native_mp4`. CLI input extensions, probing
   (`prores`, `ogg-theora`, `ivf-vp8`, `ivf-av1`, `h264`, `hevc`, `mpegts`, `flv`),
   and decoding cover these formats deterministically.
-- `wav`, `mp3`, `flac`, `aiff`, `aif`, `aifc`, `caf`, `ogg`, `oga`, `opus`: audio assets
+- `wav`, `mp3`, `flac`, `aiff`, `aif`, `aifc`, `caf`, `ogg`, `oga`, `opus`, `m4a`: audio assets
   for timeline audio mixing, `timeline audio`, and `audio analyze`. Ogg assets
   may contain Opus, Vorbis, or FLAC; AIFF/AIFC provide PCM audio (8/16/24/32-bit); CAF
   provides lpcm integer/float audio; WAV decode also accepts IEEE float,
   WAVE_FORMAT_EXTENSIBLE, and RF64/ds64; and
   `audio analyze`/`audio effect` accept decoded audio streams from MP4, AVI,
   WebM, Matroska, and ProRes MOV containers (and HE-AAC ADTS/M4A/MP4, FLAC-in-MP4/M4A,
-  or ALAC-in-MP4/M4A as audio files). `.m4a` assets report kind `audio_m4a` and decode as FLAC,
-  ALAC, or HE-AAC M4A; `.mp4` keeps kind `video_mp4` (audio-only FLAC/ALAC-in-MP4 also
-  decodes as timeline audio via `decode_flac_m4a_extended`/`decode_alac_m4a_extended`). FLV audio tracks
+  ALAC-in-MP4/M4A, or Opus-in-MP4/M4A as audio files). `.m4a` assets report kind `audio_m4a` and decode as FLAC,
+  ALAC, Opus, or HE-AAC M4A; `.mp4` keeps kind `video_mp4` (audio-only FLAC/ALAC/Opus-in-MP4 also
+  decodes as timeline audio via `decode_flac_m4a_extended`/`decode_alac_m4a_extended`/`decode_opus_m4a`). FLV audio tracks
   decode through `decode_flv_audio` for `codec convert`/`codec frames --audio`
   and timeline audio extraction.
 
@@ -1776,6 +1817,10 @@ ninocut codec convert .\sound-flac.m4a .\roundtrip.wav --session-id <ID> --json
 ninocut codec convert .\sound.wav .\sound-alac.m4a --codec alac --session-id <ID> --json
 ninocut codec convert .\sound.wav .\sound-alac.mp4 --codec alac --session-id <ID> --json
 ninocut codec convert .\sound-alac.m4a .\roundtrip.wav --session-id <ID> --json
+# Opus-in-MP4/M4A: 48 kHz PCM16 1-8 channels (quality 1..=100 default 80)
+ninocut codec convert .\sound.wav .\sound-opus.m4a --codec opus --session-id <ID> --json
+ninocut codec convert .\sound.wav .\sound-opus.mp4 --codec opus --quality 80 --session-id <ID> --json
+ninocut codec convert .\sound-opus.m4a .\roundtrip.wav --session-id <ID> --json
 ninocut codec convert .\sound.wav .\sound.aac --bitrate 96 --session-id <ID> --json
 ninocut codec convert .\sound.mp3 .\sound.flac --session-id <ID> --json
 ninocut codec convert .\sound.wav .\sound.mp3 --bitrate 192 --session-id <ID> --json
@@ -1797,7 +1842,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
 - `codec probe` keeps `format` and adds an additive `info` object from
   `MediaInfo`: `container`, optional `width`/`height`, frame rate/frame count,
   `duration_ms`, `has_video`, `has_audio`, audio `sample_rate`/`channels`/
-  `bits_per_sample` (additive `audio_bits_per_sample` for FLAC-in-MP4/M4A and ALAC-in-MP4/M4A)/
+  `bits_per_sample` (additive `audio_bits_per_sample` for FLAC-in-MP4/M4A and ALAC-in-MP4/M4A; `Opus` tracks report no bits per sample and subtract dOps pre-skip from stored media duration for `audio_sample_frames`/`audio_duration_ms`)/
   `sample_frames`/`duration_ms`, additive `stream_count` for Ogg, additive PNG
   `image_bits_per_channel`/`image_color_type` (IHDR bit depth and color type), additive DDS
   `video_bits_per_pixel`/`video_pixel_format`/`image_compression` (`raw`, `bc1`..`bc5`, `bc6h`, or `bc7`), additive KTX2
@@ -2100,20 +2145,21 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   types 0/1/2/3, depths 1/8/24/32, equal-RGB colormaps, typed unsupported for
   TIFF/IFF/experimental types, raw colormaps, truecolor colormaps, and limits)/SGI RGB (targets `.sgi`/`.rgb`, deterministic verbatim storage 0 bpc=1 dimension 3 zsize=3 RGB planar bottom-to-top dropping alpha; decode `.sgi`/`.rgb`/`.bw`/`.rgba` verbatim or strict per-row RLE with dimension 1/2/3 and 1..=4 channels to straight RGBA8, shared/non-monotonic RLE tables accepted, typed unsupported for bpc=2/zsize>4/colormap IDs 1..=3/limits)/XWD (`.xwd`, deterministic big-endian XWD v7 header with `byte_order` 0 (LSBFirst pixel words) ZPixmap TrueColor 32 bpp depth 24 dropping alpha; decode ZPixmap 1/8/16/24/32 TrueColor masks/indexed/grayscale, XYBitmap, and XYPixmap with Xlib XY packing, opaque RGBA8 alpha 255; DirectColor/unsupported formats/bpp/visuals typed unsupported)/PICT (`.pict`/`.pct`, deterministic 512-byte-padded PICT v2 DirectBitsRect 32-bit packType 4 planar PackBits RGB dropping alpha; decode v1/v2, Bits/PackBits/DirectBits Rect+Rgn, 1-bit BitMap, 1/2/4/8-bit indexed, 16/24/32-bit direct, regions, clipping/crop/scaling, white opaque canvas; unsupported opcodes/layouts/limits typed). Audio inputs
   are WAV/RF64 (PCM, WAVE_FORMAT_EXTENSIBLE, IEEE float)/MP3/FLAC (including extended 8/16/24/32-bit FLAC)/AIFF/AIFC/CAF/Ogg
-  Opus/Ogg Vorbis/Ogg FLAC/HE-AAC ADTS/M4A/MP4 (including FLAC-in-MP4/M4A and ALAC-in-MP4/M4A)/MPEG-TS/FLV audio and targets are WAV/MP3/FLAC/AIFF/
+  Opus/Ogg Vorbis/Ogg FLAC/HE-AAC ADTS/M4A/MP4 (including FLAC-in-MP4/M4A, ALAC-in-MP4/M4A, and Opus-in-MP4/M4A)/MPEG-TS/FLV audio and targets are WAV/MP3/FLAC/AIFF/
   AIFC/CAF/Ogg (`--codec opus|vorbis|flac` selects the Ogg codec, default `opus`; `.ogg`/`.oga` for FLAC, `.ogg` for Vorbis)/
   HE-AAC `.aac`/`.m4a` (plain `.m4a` without `--codec` remains HE-AAC v1) and
-  FLAC-in-MP4 `.m4a`/`.mp4` (`--codec flac`) and ALAC-in-MP4 `.m4a`/`.mp4`
-  (`--codec alac`; `.mp4` requires `--codec flac` or `--codec alac`; `.m4a`
-  with `--codec flac`/`alac` writes the `M4A ` brand and `.mp4` writes the
+  FLAC-in-MP4 `.m4a`/`.mp4` (`--codec flac`), ALAC-in-MP4 `.m4a`/`.mp4`
+  (`--codec alac`), and Opus-in-MP4 `.m4a`/`.mp4` (`--codec opus`; `.mp4`
+  requires `--codec flac`, `--codec alac`, or `--codec opus`; `.m4a` with
+  `--codec flac`/`alac`/`opus` writes the `M4A ` brand and `.mp4` writes the
   `isom` brand). `.wav` targets remain canonical PCM16; `.caf` targets
   write little-endian integer lpcm preserving decoded bit depth (float sources
   decode to 32-bit PCM). Defaults: JPEG quality
-  85, AVIF quality 80, HEIF/HEIC quality 80, Ogg quality 80, MP3 bitrate 192 (range 32..=320), HE-AAC bitrate 96
-  (range 8..=192). `--quality` applies only to JPEG, AVIF, HEIF/HEIC, and Ogg targets;
+  85, AVIF quality 80, HEIF/HEIC quality 80, Ogg quality 80, Opus-in-MP4 quality 80, MP3 bitrate 192 (range 32..=320), HE-AAC bitrate 96
+  (range 8..=192). `--quality` applies only to JPEG, AVIF, HEIF/HEIC, Ogg, and Opus-in-MP4 targets;
   `--bitrate` applies only to MP3 and HE-AAC `.aac`/`.m4a` targets; `--codec` applies
-  only to Ogg (`opus`/`vorbis`/`flac`) and FLAC/ALAC-in-MP4 (`.m4a`/`.mp4` with
-  `flac` or `alac`) targets. `--hotspot` applies only to `.cur` targets (decimal
+  only to Ogg (`opus`/`vorbis`/`flac`) and FLAC/ALAC/Opus-in-MP4 (`.m4a`/`.mp4` with
+  `flac`, `alac`, or `opus`) targets. `--hotspot` applies only to `.cur` targets (decimal
   `x,y` inside the frame). `--bit-depth` applies only to `.png` targets and accepts
   `8` (default RGBA8) or `16`: with `--bit-depth 16` a 16-bit PNG input is
   decoded with `decode_png16` and re-encoded exactly as deterministic 16-bit
@@ -2127,7 +2173,8 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   `png`/`jpeg`/`gif`/`webp`/`bmp`/`dds`/`ktx2`/`tga`/`ico`/`cur`/`xbm`/`xpm`/`pcx`/`pict`/`sunraster`/`sgi`/`xwd`/`dpx`/`cineon`/`emf`/`wmf`/`tiff`/`exr`/`hdr`/`icns`/`avif`/`heif`/`qoi`/`netpbm`/`psd`; `.cur` payloads add `hotspot` as `[x,y]`; `wav`, `mp3`, `flac`,
   `aiff`, `aifc`, `caf`,
   `ogg-opus`, `ogg-vorbis`, `ogg-flac`, `aac-he`, `mpegts`, `flv`; FLAC-in-MP4
-  `flac-m4a`/`flac-mp4` and ALAC-in-MP4 `alac-m4a`/`alac-mp4` input and output labels), format details, quality/bitrate/codec
+  `flac-m4a`/`flac-mp4`, ALAC-in-MP4 `alac-m4a`/`alac-mp4`, and Opus-in-MP4
+  `opus-m4a`/`opus-mp4` input and output labels), format details, quality/bitrate/codec
   when used, and output bytes.
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
   H.264 Annex-B (`.h264`), HEVC Annex-B (`.hevc`/`.h265`), MPEG-TS (`.ts`),
@@ -2136,9 +2183,9 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   AVI/MP4/MPEG-TS/FLV/WebM/Matroska (H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC) to a numbered PNG sequence. MP4
   covers MJPEG, H.264 (`avc1`), HEVC (`hvc1`/`hev1`), and AV1
   (`av01`/`av1C`) with PCM16/AAC-LC/HE-AAC v1 audio, and `fLaC`/`alac` audio
-  tracks in the PCM16 wrapper profile
-  (audio-only FLAC/ALAC-in-MP4/M4A has no video frames; use `codec convert`,
-  `codec flac`, or `codec alac` for its audio). `--audio WAV` extracts audio from
+  tracks in the PCM16 wrapper profile plus `Opus` audio tracks
+  (audio-only FLAC/ALAC/Opus-in-MP4/M4A has no video frames; use `codec convert`,
+  `codec flac`, `codec alac`, or `codec convert --codec opus` for audio-only MP4/M4A). `--audio WAV` extracts audio from
   containers with audio (MP4/MPEG-TS/FLV/AVI/WebM/Matroska/ProRes MOV; ADTS AAC-LC/HE-AAC v1
   from MPEG-TS and raw AAC-LC/HE-AAC v1 from FLV; PCM16 from ProRes MOV); audio-only Ogg and silent video/image inputs reject `--audio`
   with a typed `not_found`/`invalid_argument` error.
@@ -2188,7 +2235,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
 - `audio synth` and `audio analyze` are documented in
   [docs/editor-cli.md](editor-cli.md); `audio analyze` now also accepts
   HE-AAC ADTS/M4A/MP4, FLAC-in-MP4/M4A (`format: flac-mp4`), ALAC-in-MP4/M4A
-  (`format: alac-mp4`), AIFF/AIFC PCM,
+  (`format: alac-mp4`), Opus-in-MP4/M4A (`format: opus-mp4`), AIFF/AIFC PCM,
   CAF lpcm, BMP/WAV/RF64/MP3/FLAC/Ogg Opus/Vorbis/FLAC inputs, and extended FLAC.
 - `audio compose --score FILE --output WAV [--session-id <ID>] --json`:
   session-required mutating command rendering a `ninocut.music/v1` score JSON
@@ -2205,7 +2252,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
 - `audio master <input> <output> [--config FILE] [--target-lufs LUFS] [--ceiling-dbfs DB] [--no-multiband] [--output-gain-db DB] --session-id <ID> --json`:
   session-required mutating command decoding a supported audio input (WAV/RF64,
   AIFF/AIFC, CAF, MP3, FLAC including extended, Ogg Opus/Vorbis/FLAC, HE-AAC
-  ADTS/M4A/MP4, FLAC-in-MP4/M4A, ALAC-in-MP4/M4A, and supported container audio streams), applying `MasteringConfig` (true-peak look-ahead
+  ADTS/M4A/MP4, FLAC-in-MP4/M4A, ALAC-in-MP4/M4A, Opus-in-MP4/M4A, and supported container audio streams), applying `MasteringConfig` (true-peak look-ahead
   limiter + 3-band multiband compressor + optional target LUFS), encoding PCM16
   WAV atomically. `--config FILE` reads a session-contained JSON
   `MasteringConfig`; CLI flags override fields (`--no-multiband` disables the

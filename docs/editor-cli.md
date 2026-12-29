@@ -2489,7 +2489,7 @@ linear `{r,g,b,a}`):
 Supported asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`,
 `ico`, `cur`, `xbm`, `xpm`, `pcx`, `pict`, `pct`, `dpx`, `cin`, `emf`, `wmf`, `xwd`, `ras`, `sun`, `sgi`, `rgb`, `bw`, `rgba`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`, `qoi`, `pnm`, `ppm`, `pgm`, `pbm`, `pam`, `psd`, `glb`, `gltf`, `mp4`, `mkv`, `webm`,
 `avi`, `mov`, `ogv`, `ivf`, `h264`, `hevc`, `h265`, `wav`, `aiff`, `aif`, `aifc`,
-`caf`, `mp3`, `flac`, `ogg`, `oga`, `opus`.
+`caf`, `mp3`, `flac`, `ogg`, `oga`, `opus`, `m4a`.
 PNG/JPEG/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/PICT (.pict/.pct)/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb/.bw/.rgba)/XWD (.xwd)/DPX (.dpx)/Cineon (.cin)/EMF (.emf)/WMF (.wmf)/TIFF/OpenEXR/Radiance HDR (hdr/pic)/ICNS/AVIF/HEIC/HEIF/QOI/Netpbm (pnm/ppm/pgm/pbm/pam)/PSD (flattened composite) and single-frame
 GIF/WebP are still images (HDR uses the documented clamp + sRGB OETF conversion;
 ICNS selects one entry deterministically; DDS stills report asset kind `image_dds`
@@ -2511,8 +2511,10 @@ of the asset content hash, so cache entries invalidate when any frame or
 timing changes. Limits: <=4096 frames, <=16,777,216 pixels/frame, identical
 frame dimensions, <=256 MiB RGBA frames/file. WAV (including IEEE float,
 WAVE_FORMAT_EXTENSIBLE, and RF64/ds64 decode), AIFF/AIFC, CAF lpcm, MP3, FLAC
-(including extended 8/16/24/32-bit), and Ogg Opus/Vorbis/FLAC (`.ogg`/`.opus`/`.oga`) are
-audio assets for timeline mixing, `timeline audio`, and `audio analyze`. Matroska `.mkv` video assets report kind `video_mkv` and decode H.264/HEVC/AV1/VP9 frames plus AAC-LC/HE-AAC v1/Opus/FLAC audio per playhead/timeline. Other extensions fail
+(including extended 8/16/24/32-bit), Ogg Opus/Vorbis/FLAC (`.ogg`/`.opus`/`.oga`), and
+Opus-in-M4A (`.m4a`) or Opus-in-MP4 audio are audio assets for timeline
+mixing, `timeline audio`, and `audio analyze`; Opus-in-MP4/M4A decodes through
+the native bounded `Opus`/`dOps` path. Matroska `.mkv` video assets report kind `video_mkv` and decode H.264/HEVC/AV1/VP9 frames plus AAC-LC/HE-AAC v1/Opus/FLAC audio per playhead/timeline. Other extensions fail
 `invalid_argument` on import/relink and report `unsupported_asset_extension`
 in `project validate`.
 
@@ -2906,7 +2908,8 @@ deterministic 48 kHz stereo mixer (unless `--audio WAV` overrides it):
 - `timeline audio` exposes these reports without writing media. `audio
   analyze <FILE>` accepts WAV/RF64 (PCM, IEEE float, WAVE_FORMAT_EXTENSIBLE),
   AIFF/AIFC, CAF lpcm, MP3, FLAC (including extended 8/16/24/32-bit 1-8
-  channels), Ogg Opus/Vorbis/FLAC, and HE-AAC ADTS/M4A/MP4 files plus decoded
+  channels), Ogg Opus/Vorbis/FLAC, HE-AAC ADTS/M4A/MP4, FLAC-in-MP4/M4A,
+  ALAC-in-MP4/M4A, and Opus-in-MP4/M4A files plus decoded
   audio streams from MP4, AVI, WebM, and Matroska containers. It reports sample
   rate/channels/duration, peak/RMS dBFS with -120 floor, integrated LUFS,
   clipped samples with abs >= 1.0, and a clipping flag.
@@ -3053,7 +3056,7 @@ The score schema is `ninocut.music/v1`:
 [--ceiling-dbfs DB] [--no-multiband] [--output-gain-db DB] --session-id <ID>
 --json` is session-required and mutating. It decodes a supported audio input
 (WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC including extended, Ogg Opus/Vorbis/FLAC,
-HE-AAC ADTS/M4A/MP4, and supported container audio streams), applies `MasteringConfig`, and writes PCM16 WAV
+HE-AAC ADTS/M4A/MP4, FLAC/ALAC/Opus-in-MP4/M4A, and supported container audio streams), applies `MasteringConfig`, and writes PCM16 WAV
 atomically. `--config FILE` is a session-contained JSON
 `MasteringConfig`:
 
@@ -3101,7 +3104,7 @@ atomically. `--config FILE` is a session-contained JSON
 `audio effect <input> <output> --plugin ID [--effect-params JSON]
 [--effect-preset NAME] [--effect-fuel-limit U64] --session-id <ID> --json` is session-required and
 mutating. It decodes any supported audio/media input (WAV/RF64, AIFF/AIFC,
-CAF, MP3, FLAC including extended 32-bit, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS/M4A/MP4
+CAF, MP3, FLAC including extended 32-bit, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS/M4A/MP4, FLAC/ALAC/Opus-in-MP4/M4A
 and MP4/AVI/WebM/Matroska audio streams) to interleaved f32 at the source sample rate/channels (1-8 channels,
 8000..=192000 Hz, at most `max_audio_samples` = 16,000,000 samples), loads an
 installed enabled v3 audio plugin (`effect.media = "audio"`, ABI
@@ -3498,7 +3501,7 @@ and `codec hardware --json` are global (no session, non-mutating). `codec
 capabilities` returns the authoritative machine-readable formats (including
 VP8/AV1 IVF, VP9/AV1 WebM (`vp9-webm`, `vp9-opus-webm`, `av1-webm`,
 `av1-opus-webm`), Matroska (`matroska`: H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC),
-AV1-in-MP4 (`av1-mp4`), HEVC Annex-B, ProRes MOV, Ogg Theora, HE-AAC v1 ADTS/M4A/MP4, Ogg
+AV1-in-MP4 (`av1-mp4`), Opus-in-MP4/M4A (`opus-mp4`), HEVC Annex-B, ProRes MOV, Ogg Theora, HE-AAC v1 ADTS/M4A/MP4, Ogg
 Opus/Vorbis encode/decode, WebP lossy/animated, JPEG CMYK/L16, MP3 CBR/VBR,
 extended FLAC including 32-bit), encode/decode availability, limits,
 `render_outputs` (`png`, `mp4`, `webm`, `mkv`, `gif`, `webp`, `jpg`, `jpeg`, `mov`,
@@ -3638,7 +3641,11 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   and `audio_sample_frames`/durations. ALAC-in-MP4/M4A (`alac` sample entry
   + `alac` magic cookie) probes report container `mp4`, `audio_codec: alac`,
   cookie sample rate/channels, `audio_bits_per_sample`, and
-  `audio_sample_frames`/durations. AV1 WebM (`V_AV1` + `av1C`
+  `audio_sample_frames`/durations. Opus-in-MP4/M4A (`Opus` sample entry
+  + version-0 `dOps`) probes report container `mp4`, `audio_codec: opus`,
+  `audio_sample_rate: 48000`, `audio_channels`, no `audio_bits_per_sample`,
+  and `audio_sample_frames`/durations after subtracting dOps pre-skip from
+  the stored media duration. AV1 WebM (`V_AV1` + `av1C`
   CodecPrivate) reports format `webm` with `video_codec: av1`, dimensions,
   fps, frame count, duration, and optional `audio_codec: opus`; VP9 WebM
   reports `video_codec: vp9`. Matroska (`.mkv`) reports format `matroska`,
@@ -3760,15 +3767,15 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   output extension. Images: inputs PNG/JPEG/WebP/GIF (first frame)/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/PICT (.pict/.pct)/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb/.bw/.rgba)/XWD (.xwd)/DPX (.dpx)/Cineon (.cin)/EMF (.emf)/WMF (.wmf)/TIFF/
   OpenEXR/Radiance HDR (.hdr/.pic)/ICNS/AVIF/HEIC/HEIF/QOI/Netpbm (P1-P7 magic)/PSD (flattened composite), targets PNG/JPEG/WebP/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/PICT (`.pict`/`.pct`, deterministic 512-byte-padded PICT v2 DirectBitsRect 32-bit packType 4 planar PackBits RGB dropping alpha; decode 512-padded/`PICT`-prefixed/trimmed v1/v2, Bits/PackBits/DirectBits Rect+Rgn, 1-bit BitMap, 1/2/4/8-bit indexed, 16/24/32-bit direct, regions, clipping/crop/scaling; unsupported opcodes/layouts typed)/Sun Raster (.ras/.sun)/SGI RGB (`.sgi`/`.rgb` targets only, deterministic verbatim storage 0 bpc=1 dimension 3 zsize=3 8-bit RGB planar bottom-to-top dropping alpha; decode accepts 1..=4 channels/RLE; `.bw`/`.rgba` targets rejected)/XWD (`.xwd`, deterministic big-endian XWD v7 header with `byte_order` 0 (LSBFirst pixel words) ZPixmap TrueColor 32 bpp depth 24 with standard masks, window name NinoCut, dropping alpha; decode ZPixmap 1/8/16/24/32 masks/indexed/grayscale, XYBitmap, and XYPixmap with Xlib XY packing; DirectColor/unsupported variants typed)/DPX (`.dpx`, deterministic big-endian SDPX V2.0 10-bit RGB filled Method A raw at offset 2048 dropping alpha; decode big/little-endian single-element Luma/RGB/RGBA/ABGR 8/10/16-bit raw packed/filled Method A/B; multi-element/RLE/YCbCr/unsupported descriptors/packing/limits typed)/Cineon (`.cin`, deterministic big-endian V4.5 10-bit RGB packing 5 raw at offset 2048 dropping alpha; decode strict 1024-byte headers, 3-channel 10-bit RGB words with validated padding, typed unsupported for other bit sizes/channels/packing/interleave/sign/sense/limits; not a render output)/EMF (`.emf`, deterministic 108-byte Extension2 header + `EMR_STRETCHDIBITS` + `EMR_EOF` with 40-byte BITMAPINFOHEADER bottom-up 32-bit BGRA dropping alpha; decode strict headers/records/EOF and raster subset `BITBLT`/`STRETCHBLT`/`SETDIBITSTODEVICE`/`STRETCHDIBITS`/`ALPHABLEND` onto opaque white RGBA8, typed unsupported for other records/ROPs/usage/blends/transforms/compressed DIBs/no-raster/limits; not a render output)/WMF (`.wmf`, deterministic 22-byte placeable + 18-byte standard header + `META_STRETCHDIB` 0x0F43 + `META_EOF` with 40-byte BITMAPINFOHEADER bottom-up 32-bit BGRA dropping alpha; decode strict placeable/standard headers, word records, `META_EOF` and raster subset `DIBBITBLT`/`DIBSTRETCHBLT`/`SETDIBTODEV`/`STRETCHDIB` onto opaque white RGBA8, typed unsupported for without-bitmap blits/other functions/ROPs/usage/compressed DIBs/no-raster/version 0x0100/limits; not a render output)/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`)/Radiance HDR (`.hdr`/`.pic`)/ICNS (`.icns`)/AVIF (`.avif`, quality 1..=100 default 80)/HEIF/HEIC (`.heic`/`.heif`, quality 1..=100 default 80, opaque frames only)/QOI (`.qoi`, deterministic lossless)/Netpbm (`.ppm`/`.pnm`, deterministic binary PPM P6 RGB8 dropping alpha)/PSD (`.psd`, deterministic minimal PSD v1 RGB8/RGBA8 preserving alpha)/CUR (`.cur`, deterministic PNG-compressed RGBA8 entry sides 1..=256; `--hotspot x,y` decimal coordinates validated inside the frame, default 0,0, reported as `hotspot: [x,y]`)/XBM (`.xbm`, deterministic alpha-threshold bitmap: bit 1 alpha>=128, bit 0 otherwise, RGB discarded)/XPM (`.xpm`, deterministic lossless `#rrggbb`/`#rrggbbaa` XPM3, <=65,536 colors)/PCX (`.pcx`, deterministic PCX v5 24-bit RGB RLE dropping alpha; decode versions 0/2/3/4/5 raw/per-plane-row RLE, 16/256-color indexed, 8-bit RGB, 8-bit straight RGBA; bpp>8/planes>4/unsupported layouts typed unsupported; probe pcx)/PICT (`.pict`/`.pct`, deterministic 512-byte-padded PICT v2 DirectBitsRect 32-bit packType 4 planar PackBits RGB dropping alpha; decode 512-padded/`PICT`-prefixed/trimmed v1/v2, Bits/PackBits/DirectBits Rect+Rgn, 1-bit BitMap, 1/2/4/8-bit indexed, 16/24/32-bit direct, regions, clipping/crop/scaling, white canvas; unsupported opcodes/layouts typed; probe pict)/Sun Raster (`.ras`/`.sun`, deterministic RT_STANDARD type 1 24-bit BGR raw dropping alpha; decode types 0/1/2/3, depths 1/8/24/32, equal-RGB colormaps, 16-bit padded rows, strict continuous byte-run RLE; TIFF/IFF/experimental/unknown types, raw colormaps, truecolor colormaps, and other depths typed unsupported; probe sunraster)/SGI RGB (`.sgi`/`.rgb` targets, deterministic verbatim storage 0 bpc=1 dimension 3 zsize=3 8-bit RGB planar bottom-to-top dropping alpha; decode `.sgi`/`.rgb`/`.bw`/`.rgba` verbatim or strict per-row RLE with dimension 1/2/3 and 1..=4 channels to straight RGBA8, shared/non-monotonic RLE tables accepted per spec; typed unsupported for bpc=2/zsize>4/colormap IDs 1..=3/limits; probe sgi)/XWD (`.xwd`, deterministic big-endian XWD v7 header with `byte_order` 0 (LSBFirst pixel words) ZPixmap TrueColor 32 bpp depth 24 standard masks dropping alpha; decode always-big-endian header/color table, byte_order 0/1 pixel data order, header_size/window name, ZPixmap 1/8/16/24/32 TrueColor masks/indexed/grayscale, XYBitmap, and Xlib-packed XYPixmap with xoffset/bitmap_unit/bitmap_pad/bit_order stride validation, optional TrueColor tables accepted/ignored; DirectColor/unsupported formats/bpp/visuals typed unsupported; probe xwd).
   Audio: inputs WAV/RF64 (PCM, WAVE_FORMAT_EXTENSIBLE, IEEE float)/MP3/FLAC (including extended
-  8/16/24/32-bit)/AIFF/AIFC/CAF/Ogg Opus/Ogg Vorbis/Ogg FLAC/HE-AAC ADTS/M4A/MP4 (including FLAC-in-MP4/M4A and ALAC-in-MP4/M4A)/MPEG-TS/FLV/Matroska audio,
+  8/16/24/32-bit)/AIFF/AIFC/CAF/Ogg Opus/Ogg Vorbis/Ogg FLAC/HE-AAC ADTS/M4A/MP4 (including FLAC-in-MP4/M4A, ALAC-in-MP4/M4A, and Opus-in-MP4/M4A)/MPEG-TS/FLV/Matroska audio,
   targets WAV/MP3/FLAC/AIFF (`.aiff`/`.aif`)/AIFC (`.aifc`)/CAF (`.caf`)/Ogg (Opus, Vorbis,
-  or FLAC via `--codec`; default opus; `.ogg`/`.oga` for FLAC, `.ogg` for Vorbis)/HE-AAC `.aac`/`.m4a` (plain `.m4a` remains HE-AAC v1) and
-  audio-only FLAC-in-MP4 `.m4a`/`.mp4` (`--codec flac`) and ALAC-in-MP4 `.m4a`/`.mp4` (`--codec alac`; `.mp4` requires `--codec flac` or `--codec alac`, `.m4a` uses the `M4A ` brand, `.mp4` the `isom` brand). `.wav` targets remain canonical PCM16; `.caf` targets
+  or FLAC via `--codec`; default opus; `.ogg`/`.oga` for FLAC, `.ogg` for Vorbis)/HE-AAC `.aac`/`.m4a` (plain `.m4a` remains HE-AAC v1),
+  audio-only FLAC-in-MP4 `.m4a`/`.mp4` (`--codec flac`), ALAC-in-MP4 `.m4a`/`.mp4` (`--codec alac`), and Opus-in-MP4 `.m4a`/`.mp4` (`--codec opus`; `.mp4` requires `--codec flac`, `--codec alac`, or `--codec opus`, `.m4a` uses the `M4A ` brand, `.mp4` the `isom` brand). `.wav` targets remain canonical PCM16; `.caf` targets
   write little-endian integer lpcm preserving decoded bit depth (float sources
   become 32-bit PCM). Defaults:
-  JPEG quality 85, AVIF quality 80, HEIF/HEIC quality 80, Ogg quality 80, MP3 bitrate 192 (32..=320), HE-AAC bitrate
-  96 (8..=192). `--quality` applies only to JPEG, AVIF, HEIF/HEIC, and Ogg targets; `--bitrate`
-  applies only to MP3 and HE-AAC `.aac`/`.m4a` targets; `--codec` applies only to Ogg (`opus`/`vorbis`/`flac`) and FLAC/ALAC-in-MP4 (`.m4a`/`.mp4` with `flac` or `alac`) targets; `--hotspot` applies only to `.cur` targets (decimal `x,y` validated inside the frame);
+  JPEG quality 85, AVIF quality 80, HEIF/HEIC quality 80, Ogg quality 80, Opus-in-MP4 quality 80, MP3 bitrate 192 (32..=320), HE-AAC bitrate
+  96 (8..=192). `--quality` applies only to JPEG, AVIF, HEIF/HEIC, Ogg, and Opus-in-MP4 targets; `--bitrate`
+  applies only to MP3 and HE-AAC `.aac`/`.m4a` targets; `--codec` applies only to Ogg (`opus`/`vorbis`/`flac`) and FLAC/ALAC/Opus-in-MP4 (`.m4a`/`.mp4` with `flac`, `alac`, or `opus`) targets; `--hotspot` applies only to `.cur` targets (decimal `x,y` validated inside the frame);
   `--bit-depth` applies only to `.png` targets (`8` default or `16`): 16-bit PNG
   output preserves 16-bit PNG inputs (`decode_png16`/`encode_png16`, exact sRGB
   RGBA16 samples), upsamples 8-bit sRGB image inputs by `v * 257`, and converts
@@ -3779,7 +3786,7 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   `invalid_argument` with no partial output. Payload reports `kind`,
   `input_format`/`output_format` labels (`png`, `jpeg`, `gif`, `webp`, `wav`,
   `mp3`, `flac`, `aiff`, `aifc`, `caf`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `cur`, `xbm`, `xpm`, `pcx`, `pict`, `dpx`, `cineon`, `emf`, `wmf`, `xwd`, `sunraster`, `sgi`, `tiff`, `exr`, `hdr`,
-  `icns`, `avif`, `heif`, `qoi`, `netpbm`, `psd`, `ogg-opus`, `ogg-vorbis`, `ogg-flac`, `aac-he`, `mpegts`, `flv`; FLAC-in-MP4 input/output labels `flac-m4a`/`flac-mp4`; ALAC-in-MP4 input/output labels `alac-m4a`/`alac-mp4`), format details, quality/bitrate/codec/hotspot when used,
+  `icns`, `avif`, `heif`, `qoi`, `netpbm`, `psd`, `ogg-opus`, `ogg-vorbis`, `ogg-flac`, `aac-he`, `mpegts`, `flv`; FLAC-in-MP4 input/output labels `flac-m4a`/`flac-mp4`; ALAC-in-MP4 input/output labels `alac-m4a`/`alac-mp4`; Opus-in-MP4 input/output labels `opus-m4a`/`opus-mp4`), format details, quality/bitrate/codec/hotspot when used,
   and output bytes. AIFF/AIFC supports PCM 8/16/24/32-bit 1-8ch 8-192 kHz
   (`NONE`/`sowt`); CAF supports lpcm integer 8/16/24/32-bit and IEEE float
   32/64 decode (big/little endian, 1-8ch, 256 MiB/64M-sample bounds) and
@@ -4072,8 +4079,8 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
 - `codec frames <input> <output-dir> [--audio WAV]` decodes IVF VP8/AV1,
   H.264 Annex-B (`.h264`), HEVC Annex-B (`.hevc`/`.h265`), or
   AV1/HEVC/H.264/MJPEG MP4 (including `av01` `av1C` AV1, `hvc1` `hvcC` HEVC
-  plus PCM16/AAC-LC/HE-AAC v1 audio, and `fLaC`/`alac` audio tracks in the
-  PCM16 wrapper profile; audio-only FLAC/ALAC-in-MP4/M4A has no video frames),
+  plus PCM16/AAC-LC/HE-AAC v1 audio, and `fLaC`/`alac`/`Opus` audio tracks in the
+  PCM16 wrapper profile; audio-only FLAC/ALAC/Opus-in-MP4/M4A has no video frames; Opus uses `decode_opus_m4a`/`decode_opus_mp4` or `codec convert --codec opus`),
   MPEG-TS (`.ts`), FLV (`.flv`), Matroska (`.mkv`: H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC),
   ProRes MOV, Ogg Theora (`.ogv`), animated GIF/WebP (all frames),
   JPEG/PNG/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/PICT (.pict/.pct)/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb/.bw/.rgba)/XWD (.xwd)/DPX (.dpx)/Cineon (.cin)/EMF (.emf)/WMF (.wmf)/TIFF/OpenEXR/HDR/ICNS/AVIF/HEIC/HEIF/QOI/Netpbm/PSD (one frame), AVI/MP4/MPEG-TS/FLV/WebM/Matroska to a numbered PNG
@@ -4128,7 +4135,7 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   audio commands/formats also accept Ogg/FLAC/HE-AAC where documented;
   `audio analyze` accepts WAV/RF64/MP3/FLAC (including extended)/AIFF/AIFC/CAF/
   Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4, FLAC-in-MP4/M4A (`format: flac-mp4`),
-  ALAC-in-MP4/M4A (`format: alac-mp4`), and ProRes MOV PCM16 audio (`format: prores`) plus container audio streams.
+  ALAC-in-MP4/M4A (`format: alac-mp4`), Opus-in-MP4/M4A (`format: opus-mp4`), and ProRes MOV PCM16 audio (`format: prores`) plus container audio streams.
 - Codec errors map to the standard envelope: codec `unsupported` -> exit 10
   `not_implemented`, codec `io` -> exit 40 `io`, other codec errors -> exit 2
   `invalid_argument`. Render codec failures map `unsupported` to
@@ -4136,7 +4143,9 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
 - Asset support: `asset import`/`asset relink`/`project validate` accept
   `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `cur`, `xbm`, `xpm`, `pcx`, `pict`, `pct`, `dpx`, `cin`, `ras`, `sun`, `sgi`, `rgb`, `bw`, `rgba`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`, `qoi`, `pnm`, `ppm`, `pgm`, `pbm`, `pam`, `psd`, `glb`, `gltf`, `mp4`, `mkv`,
   `webm`, `avi`, `mov`, `ogv`, `ivf`, `h264`, `hevc`, `h265`, `ts`, `flv`, `wav`, `mp3`, `flac`,
-  `aiff`, `aif`, `aifc`, `caf`, `ogg`, `oga`, `opus`, `m4a`. Matroska `.mkv` is a scene/timeline
+  `aiff`, `aif`, `aifc`, `caf`, `ogg`, `oga`, `opus`, `m4a`. `.m4a` audio assets
+  decode HE-AAC, FLAC-in-M4A, ALAC-in-M4A, or Opus-in-M4A through the native
+  codec paths. Matroska `.mkv` is a scene/timeline
   video asset (`asset kind video_mkv`; H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC);
   MPEG-TS `.ts` is a scene/timeline video asset (`asset kind video_mpegts`);
   FLV `.flv` is a scene/timeline video asset (`asset kind video_flv`); multi-frame GIF/WebP image assets store
@@ -4145,9 +4154,10 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   and AV1/HEVC/H.264/MJPEG MP4 / H.264/HEVC MPEG-TS / H.264 FLV / H.264/HEVC/AV1/VP9 Matroska decode in scene Video nodes and timeline video
   clips; CAF lpcm and WAV (including float/extensible/RF64), MP3/FLAC/AIFF/AIFC/Ogg Opus/Vorbis/FLAC audio is supported by timeline
   mixing, `timeline audio`, `audio analyze`, and `audio effect`; `.m4a` assets
-  report kind `audio_m4a` and FLAC-in-MP4/M4A or ALAC-in-MP4/M4A audio decodes
-  through `decode_flac_m4a_extended`/`decode_alac_m4a_extended` (`.mp4` keeps
-  kind `video_mp4` and audio-only FLAC/ALAC-in-MP4 also decodes as timeline audio).
+  report kind `audio_m4a` and HE-AAC, FLAC-in-M4A, ALAC-in-M4A, or
+  Opus-in-M4A audio decodes through the native paths (`decode_flac_m4a_extended`,
+  `decode_alac_m4a_extended`, `decode_opus_m4a`; `.mp4` keeps kind `video_mp4`
+  and audio-only FLAC/ALAC/Opus-in-MP4 also decodes as timeline audio).
 - `codec.capabilities`, `codec.hardware`, and `audio.instruments` are global
   non-mutating; `codec.probe` is session-scoped non-mutating; all other codec
   commands, `audio.compose`, `audio.master`, `audio.effect`, and
@@ -4383,7 +4393,7 @@ containment":
   `codec jpeg` (PNG <-> JPEG, CMYK/YCCK/L12/L16 decode), `codec webp`
   (lossless/lossy still, animated WebP with `--fps`/`--lossy`/`--once`,
   still/first-frame decode), `codec gif`, `codec convert` (image + audio to
-  WAV/MP3/FLAC/AIFF/AIFC/CAF/Ogg Opus/Vorbis/FLAC/HE-AAC `.aac`/`.m4a`/FLAC-in-MP4/ALAC-in-MP4; strict flag rules),
+  WAV/MP3/FLAC/AIFF/AIFC/CAF/Ogg Opus/Vorbis/FLAC/HE-AAC `.aac`/`.m4a`/FLAC-in-MP4/ALAC-in-MP4/Opus-in-MP4; strict flag rules),
   `codec probe` (all new container labels + `MediaInfo` labels + Ogg `stream_count`), `codec
   frames` (all new video containers + all animated GIF/WebP frames; optional
   `--audio WAV` only for containers with audio), `codec h264` (MP4 or raw

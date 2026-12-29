@@ -95,6 +95,8 @@ ninocut codec flac .\sound.wav .\sound-flac.m4a --session-id <ID> --json
 ninocut codec convert .\sound.wav .\sound-flac.mp4 --codec flac --session-id <ID> --json
 ninocut codec alac .\sound.wav .\sound-alac.m4a --session-id <ID> --json
 ninocut codec convert .\sound.wav .\sound-alac.mp4 --codec alac --session-id <ID> --json
+ninocut codec convert .\sound.wav .\sound-opus.m4a --codec opus --session-id <ID> --json
+ninocut codec convert .\sound.wav .\sound-opus.mp4 --codec opus --quality 80 --session-id <ID> --json
 ninocut codec heaac .\sound.wav .\sound.aac --bitrate 96 --session-id <ID> --json
 ninocut codec webp .\frame.png .\frame-lossy.webp --lossy --quality 80 --session-id <ID> --json
 ninocut codec webp .\frames .\anim.webp --fps 30 --lossy --session-id <ID> --json
@@ -117,10 +119,10 @@ ninocut codec frames .\out.mov .\frames-out --session-id <ID> --json
 ```
 
 `codec convert` handles one file at a time: images PNG/JPEG/WebP/GIF (first frame)/Netpbm/QOI/PSD/CUR/XBM/XPM/PCX/PICT/DPX/Cineon/EMF/WMF/XWD/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb/.bw/.rgba, verbatim/RLE)/ICO -> PNG/JPEG/WebP/AVIF/HEIC (`.heic`/`.heif`, opaque frames only)/QOI (`.qoi`, lossless)/Netpbm (`.ppm`/`.pnm`, P6 RGB8 dropping alpha)/PSD (`.psd`, minimal PSD v1 RGB8/RGBA8 Raw preserving alpha; composite only; `.cur` RGBA8 cursor with `--hotspot x,y` default 0,0 validated inside image; `.xbm` 1-bit alpha>=128 encode; `.xpm` lossless #rrggbb/#rrggbbaa XPM3 <=65,536 colors; `.pcx` deterministic PCX v5 24-bit RGB RLE dropping alpha (decode versions 0/2/3/4/5 raw/per-plane-row RLE, 16/256-color indexed, 8-bit RGB, 8-bit straight RGBA); `.ras`/`.sun` deterministic RT_STANDARD type 1 24-bit BGR raw dropping alpha (decode types 0/1/2/3, depths 1/8/24/32, equal-RGB colormaps, strict byte-run RLE; unsupported variants typed); `.sgi`/`.rgb` deterministic verbatim storage 0 bpc=1 dimension 3 zsize=3 RGB planar bottom-to-top dropping alpha (decode `.sgi`/`.rgb`/`.bw`/`.rgba` verbatim/strict per-row RLE dimension 1/2/3 1..=4 channels to straight RGBA8, shared/non-monotonic tables accepted; bpc=2/zsize>4/colormap 1..=3/limits typed unsupported); `.xwd` deterministic big-endian XWD v7 header with `byte_order` 0 (LSBFirst pixel words) ZPixmap TrueColor 32 bpp depth 24 standard masks dropping alpha (decode always-big-endian header/color tables, ZPixmap 1/8/16/24/32 masks/indexed/grayscale, optional TrueColor tables accepted, XYBitmap, and Xlib-packed XYPixmap depth 1..=32 with xoffset/bitmap_unit/bitmap_pad/bit_order/stride validation to opaque RGBA8 alpha 255, DirectColor/unsupported variants typed); `.dpx` deterministic big-endian SDPX V2.0 10-bit RGB filled Method A raw at offset 2048 dropping alpha (decode big/little-endian single-element Luma/RGB/RGBA/ABGR 8/10/16-bit raw packed/filled A/B, strict header/offset/padding/bounds, multi-element/RLE/YCbCr/unsupported variants typed); `.emf` deterministic 108-byte Extension2 header + `EMR_STRETCHDIBITS` + `EMR_EOF` dropping alpha (decode strict little-endian EMR header/records/EOF and raster subset `BITBLT`/`STRETCHBLT`/`SETDIBITSTODEVICE`/`STRETCHDIBITS`/`ALPHABLEND` onto opaque white RGBA8; unsupported records/ROPs/blends/transforms/compressed DIBs/no-raster/limits typed unsupported); `.wmf` deterministic 22-byte placeable + 18-byte standard header + `META_STRETCHDIB` 0x0F43 + `META_EOF` dropping alpha (decode strict placeable/standard headers, word records, `META_EOF` and raster subset `DIBBITBLT`/`DIBSTRETCHBLT`/`SETDIBTODEV`/`STRETCHDIB` onto opaque white RGBA8; without-bitmap blits/other functions/ROPs/compressed DIBs/no-raster/version 0x0100/limits typed unsupported); PNG output accepts `--bit-depth 8|16`; 16-bit PNG input preserved with `--bit-depth 16`, 8-bit sRGB output normalizes via high byte, EXR/HDR linear -> 16-bit clamps + sRGB OETF); audio WAV/MP3/FLAC (including extended 8/16/24/32-bit)/
-Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/Ogg (Opus, Vorbis, or
-FLAC via `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a`. Defaults JPEG 85, Ogg 80, AVIF/HEIF 80, MP3 192, HE-AAC 96;
-`--quality` only JPEG/AVIF/HEIF/Ogg targets, `--bitrate` only MP3/HE-AAC targets,
-`--codec` only Ogg targets, `--bit-depth` only `.png` targets; inapplicable flags/pairs fail typed with no
+Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4 (including FLAC/ALAC/Opus-in-MP4/M4A) -> WAV/MP3/FLAC/Ogg (Opus, Vorbis, or
+FLAC via `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a` (plain `.m4a` stays HE-AAC)/audio-only FLAC-in-MP4 `.m4a`/`.mp4` (`--codec flac`)/audio-only ALAC-in-MP4 `.m4a`/`.mp4` (`--codec alac`)/audio-only Opus-in-MP4 `.m4a`/`.mp4` (`--codec opus`; `.mp4` requires `--codec flac`, `--codec alac`, or `--codec opus`). Defaults JPEG 85, Ogg 80, Opus-in-MP4 80, AVIF/HEIF 80, MP3 192, HE-AAC 96;
+`--quality` only JPEG/AVIF/HEIF/Ogg/Opus-in-MP4 targets, `--bitrate` only MP3/HE-AAC targets,
+`--codec` only Ogg/FLAC/ALAC/Opus-in-MP4 targets, `--bit-depth` only `.png` targets; inapplicable flags/pairs fail typed with no
 partial output. Hardware codec framework probe reports `available:false` in CI
 (deterministic, no system deps, no fake support; optional H.264/HEVC dispatch
 falls back byte-identically to software); Ogg Opus/Vorbis/FLAC encode supported
@@ -247,7 +249,7 @@ ninocut timeline info --session-id <ID> --json
 - Mastering (M26): `audio master <input> <output> [--config FILE]
   [--target-lufs LUFS] [--ceiling-dbfs DB] [--no-multiband]
   [--output-gain-db DB] --session-id <ID> --json` decodes supported audio
-  (WAV/MP3/FLAC/Ogg/HE-AAC ADTS/M4A/MP4/containers), applies `MasteringConfig`
+  (WAV/MP3/FLAC/Ogg/HE-AAC ADTS/M4A/MP4/FLAC/ALAC/Opus-in-MP4/M4A/containers), applies `MasteringConfig`
   (3-band multiband compressor -> output gain -> optional target LUFS gain ->
   4x true-peak look-ahead limiter -> safety clamp; default ceiling -1 dBFS,
   lookahead 5 ms, release 80 ms, crossovers 200/2000 Hz, target LUFS optional,
@@ -279,7 +281,7 @@ ninocut timeline info --session-id <ID> --json
   clamped ±1; speed ≠ 1 is skipped with `timeline_audio_speed` warning.
 - `timeline audio` reports asset availability, track/clip warnings, mix
   peak/RMS/integrated LUFS/clipping. `audio analyze <FILE>` accepts WAV, MP3,
-  FLAC, Ogg Opus/Vorbis/FLAC, and decoded audio streams from MP4/AVI/WebM/Matroska
+  FLAC, FLAC-in-MP4/M4A, ALAC-in-MP4/M4A, Opus-in-MP4/M4A, Ogg Opus/Vorbis/FLAC, and decoded audio streams from MP4/AVI/WebM/Matroska
   containers and reports sample rate/channels/duration/peak/RMS/LUFS/clipping.
   Ogg Opus/Vorbis/FLAC audio assets (`.ogg`/`.opus`) can be imported and mixed like
   WAV.

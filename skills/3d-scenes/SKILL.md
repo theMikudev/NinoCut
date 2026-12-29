@@ -123,7 +123,7 @@ let scene = ninocut_3d::import("model.glb")?;
   (CBR/VBR+gapless), `codec flac` (extended 8/16/24/32-bit), `codec alac`
   (16/24-bit mono/stereo 8-192k; `.m4a`/`.mp4` ALAC-in-MP4/M4A), `codec webp`
   (lossy/animated), `codec convert` (audio targets WAV/MP3/FLAC/AIFF/AIFC/CAF/Ogg Opus/Vorbis/FLAC
-  via `--codec`/HE-AAC `.aac`/FLAC-in-MP4/ALAC-in-MP4 via `--codec`), `codec gif`, `codec probe` (format + `info` labels),
+  via `--codec`/HE-AAC `.aac`/FLAC-in-MP4/ALAC-in-MP4/Opus-in-MP4 via `--codec`; Opus `.m4a`/`.mp4 --codec opus` is 48 kHz 1-8ch `Opus`/`dOps`, labels `opus-m4a`/`opus-mp4`), `codec gif`, `codec probe` (format + `info` labels),
   `codec frames` (all new containers + all animated GIF/WebP frames; audio
   only for containers with audio). `font list`, `text measure`, and `audio
   instruments` are global non-mutating helpers; `font import`/`font remove`
