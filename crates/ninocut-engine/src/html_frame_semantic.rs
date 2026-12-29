@@ -15,7 +15,7 @@ use ninocut_html::style::{
     FontStyle as HtmlFontStyle,
     GradientStop as HtmlGradientStop, LinearGradient, OutlineStyle, OverflowWrap, RadialGradient,
     RadialShape as HtmlRadialShape, TextAlign as HtmlTextAlign, TextDecoration,
-    TextDecorationLine, TextStyle as HtmlTextStyle, VerticalAlign, Visibility, WordBreak,
+    TextDecorationLine, TextStyle as HtmlTextStyle, VerticalAlign, Visibility, WordBreak, ZIndex,
 };
 use ninocut_html::Compilation;
 use ninocut_render::display::Affine;
@@ -199,6 +199,9 @@ fn emit_element(
     css.push("transform", &matrix_at(world, border.x, border.y));
     css.push("opacity", &number(opacity));
     css.push("visibility", visibility_css(style.visibility));
+    if let ZIndex::Integer(value) = style.z_index {
+        css.push("z-index", &value.to_string());
+    }
     css.push("white-space", style.white_space.as_str());
     if style.overflow_wrap != OverflowWrap::Normal {
         css.push("overflow-wrap", style.overflow_wrap.as_str());

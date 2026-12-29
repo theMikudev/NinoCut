@@ -518,10 +518,21 @@ fn materialize_box(
         }
     }
 
-    for child in &layout_box.children {
+    // Deterministic native node order: negative integer z-index participants
+    // first (ascending), then flow content in document order, then zero and
+    // positive integer participants (ascending), matching static paint order
+    // among direct siblings. Ties keep document order.
+    let mut children: Vec<(usize, BoxId)> = layout_box
+        .children
+        .iter()
+        .copied()
+        .enumerate()
+        .collect();
+    children.sort_by_key(|(index, child)| materialize_z_order_key(compilation, *child, *index));
+    for (_, child) in children {
         materialize_box(
             compilation,
-            *child,
+            child,
             scene,
             &group_id,
             text,
@@ -536,6 +547,17 @@ fn materialize_box(
         }
     }
     Ok(())
+}
+
+fn materialize_z_order_key(compilation: &Compilation, box_id: BoxId, index: usize) -> (u8, i32, usize) {
+    let Some(layout_box) = compilation.layout.get(box_id) else {
+        return (1, 0, index);
+    };
+    match effective_z_index(compilation, layout_box) {
+        Some(z) if z < 0 => (0, z, index),
+        Some(z) => (2, z, index),
+        None => (1, 0, index),
+    }
 }
 
 fn materialize_outline(
@@ -792,7 +814,7 @@ pub(crate) fn append_html(
         clip,
         node,
         text_renderer,
-        display,
+        &mut display.layers,
         warnings,
     );
     if opacity < 1.0 && display.layers.len() > start {
@@ -852,43 +874,16 @@ pub(crate) fn css_transform_affine(
     to_center.compose(matrix).compose(from_center)
 }
 #[allow(clippy::too_many_arguments)]
-fn paint_box(
-    compilation: &Compilation,
-    box_id: BoxId,
+fn paint_box_background(
+    style: &ComputedStyle,
+    layout_box: &LayoutBox,
     origin: Vec2,
     world: Affine,
     clip: Rect,
     html_node: &NodeId,
-    text_renderer: &Mutex<TextRenderer>,
-    display: &mut DisplayList,
+    display: &mut Vec<Layer>,
     warnings: &mut Vec<RenderWarning>,
 ) {
-    let Some(layout_box) = compilation.layout.get(box_id) else {
-        return;
-    };
-    let style = compilation.style(layout_box.dom);
-    let visibility = text_parent_style(compilation, layout_box)
-        .map_or(Visibility::Visible, |style| style.visibility);
-    let paints_own = matches!(visibility, Visibility::Visible);
-    let box_opacity = style.map_or(1.0, |style| {
-        if style.opacity.is_finite() {
-            style.opacity.clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
-    });
-    if box_opacity <= 0.0 {
-        return;
-    }
-    // CSS opacity applies once to the element's flattened paint result (box
-    // decorations, text, and descendants), not per painted layer. Boxes with
-    // opacity 1 paint directly and keep the existing layer structure.
-    let isolate = box_opacity < 1.0;
-    let start = display.layers.len();
-    let world = world.compose(css_transform_affine(style, layout_box, origin));
-
-    if let Some(style) = style {
-        if paints_own {
             paint_box_shadows(
                 style,
                 layout_box,
@@ -960,18 +955,21 @@ fn paint_box(
                 display,
                 warnings,
             );
-        }
-        if style.overflow != Overflow::Visible {
-            push_warning(
-                warnings,
-                html_node,
-                "html_overflow",
-                "CSS overflow clipping is approximated by the HTML node box",
-            );
-        }
-    }
-    if paints_own {
-        if let Some(text) = &layout_box.text {
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_box_text(
+    compilation: &Compilation,
+    layout_box: &LayoutBox,
+    origin: Vec2,
+    world: Affine,
+    clip: Rect,
+    html_node: &NodeId,
+    text_renderer: &Mutex<TextRenderer>,
+    display: &mut Vec<Layer>,
+    warnings: &mut Vec<RenderWarning>,
+) {
+    if let Some(text) = &layout_box.text {
             let word_spacing = finite_or_zero(text.style.word_spacing);
             for (line_index, line) in text.lines.iter().enumerate() {
                 if line.text.trim().is_empty() {
@@ -1152,11 +1150,170 @@ fn paint_box(
                     ),
                 }
             }
+    }
+}
+
+#[derive(Default)]
+struct ZBucket {
+    negative: Vec<ZEntry>,
+    non_negative: Vec<ZEntry>,
+    next_order: usize,
+}
+
+struct ZEntry {
+    z: i32,
+    order: usize,
+    layers: Vec<Layer>,
+}
+
+impl ZBucket {
+    fn push(&mut self, z: i32, layers: Vec<Layer>) {
+        let order = self.next_order;
+        self.next_order += 1;
+        let entry = ZEntry { z, order, layers };
+        if z < 0 {
+            self.negative.push(entry);
+        } else {
+            self.non_negative.push(entry);
         }
     }
 
+    fn emit_negative(&mut self, out: &mut Vec<Layer>) {
+        self.negative.sort_by_key(|entry| (entry.z, entry.order));
+        for entry in self.negative.drain(..) {
+            out.extend(entry.layers);
+        }
+    }
+
+    fn emit_non_negative(&mut self, out: &mut Vec<Layer>) {
+        self.non_negative.sort_by_key(|entry| (entry.z, entry.order));
+        for entry in self.non_negative.drain(..) {
+            out.extend(entry.layers);
+        }
+    }
+}
+
+/// Effective CSS `z-index` stacking level for a layout box.
+///
+/// Per CSS, `z-index` only applies to positioned elements (`relative`,
+/// `absolute`, `fixed`) and flex/grid items; unpositioned boxes keep legacy
+/// paint order even when an integer is authored.
+pub(crate) fn effective_z_index(compilation: &Compilation, layout_box: &LayoutBox) -> Option<i32> {
+    if layout_box.kind != BoxKind::Element {
+        return None;
+    }
+    let style = compilation.style(layout_box.dom)?;
+    let value = style.z_index.integer()?;
+    if style.position.is_positioned() {
+        return Some(value);
+    }
+    let is_item = compilation
+        .dom
+        .parent(layout_box.dom)
+        .and_then(|parent| compilation.style(parent))
+        .is_some_and(|parent| matches!(parent.display, Display::Flex | Display::Grid));
+    is_item.then_some(value)
+}
+
+/// Paint the root HTML box as its own stacking context.
+#[allow(clippy::too_many_arguments)]
+fn paint_box(
+    compilation: &Compilation,
+    box_id: BoxId,
+    origin: Vec2,
+    world: Affine,
+    clip: Rect,
+    html_node: &NodeId,
+    text_renderer: &Mutex<TextRenderer>,
+    layers: &mut Vec<Layer>,
+    warnings: &mut Vec<RenderWarning>,
+) {
+    let Some(layout_box) = compilation.layout.get(box_id) else {
+        return;
+    };
+    let painted = paint_context_box(
+        compilation,
+        layout_box,
+        origin,
+        world,
+        clip,
+        html_node,
+        text_renderer,
+        warnings,
+    );
+    layers.extend(painted);
+}
+
+/// Paint one box as a stacking context root (the HTML root, an integer
+/// `z-index` participant, or an opacity paint group boundary).
+#[allow(clippy::too_many_arguments)]
+fn paint_context_box(
+    compilation: &Compilation,
+    layout_box: &LayoutBox,
+    origin: Vec2,
+    world: Affine,
+    clip: Rect,
+    html_node: &NodeId,
+    text_renderer: &Mutex<TextRenderer>,
+    warnings: &mut Vec<RenderWarning>,
+) -> Vec<Layer> {
+    let style = compilation.style(layout_box.dom);
+    let visibility = text_parent_style(compilation, layout_box)
+        .map_or(Visibility::Visible, |style| style.visibility);
+    let paints_own = matches!(visibility, Visibility::Visible);
+    let box_opacity = style.map_or(1.0, |style| {
+        if style.opacity.is_finite() {
+            style.opacity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    });
+    if box_opacity <= 0.0 {
+        return Vec::new();
+    }
+    let world = world.compose(css_transform_affine(style, layout_box, origin));
+
+    let mut base = Vec::new();
+    if let Some(style) = style {
+        if paints_own {
+            paint_box_background(
+                style,
+                layout_box,
+                origin,
+                world,
+                clip,
+                html_node,
+                &mut base,
+                warnings,
+            );
+        }
+        if style.overflow != Overflow::Visible {
+            push_warning(
+                warnings,
+                html_node,
+                "html_overflow",
+                "CSS overflow clipping is approximated by the HTML node box",
+            );
+        }
+    }
+
+    let mut flow = Vec::new();
+    if paints_own {
+        paint_box_text(
+            compilation,
+            layout_box,
+            origin,
+            world,
+            clip,
+            html_node,
+            text_renderer,
+            &mut flow,
+            warnings,
+        );
+    }
+    let mut bucket = ZBucket::default();
     for child in &layout_box.children {
-        paint_box(
+        paint_box_member(
             compilation,
             *child,
             origin,
@@ -1164,11 +1321,12 @@ fn paint_box(
             clip,
             html_node,
             text_renderer,
-            display,
+            &mut flow,
             warnings,
+            &mut bucket,
         );
     }
-
+    let mut outline = Vec::new();
     if paints_own {
         if let Some(style) = style {
             paint_outline(
@@ -1179,18 +1337,159 @@ fn paint_box(
                 1.0,
                 clip,
                 html_node,
-                display,
+                &mut outline,
                 warnings,
             );
         }
     }
 
-    if isolate && display.layers.len() > start {
-        let inner = display.layers.split_off(start);
-        display.push(
-            Layer::group(layer_id(layout_box, html_node, "opacity"), inner)
+    let mut out = base;
+    bucket.emit_negative(&mut out);
+    out.extend(flow);
+    bucket.emit_non_negative(&mut out);
+    out.extend(outline);
+
+    if box_opacity < 1.0 && !out.is_empty() {
+        out = vec![
+            Layer::group(layer_id(layout_box, html_node, "opacity"), out)
                 .with_opacity(box_opacity),
+        ];
+    }
+    out
+}
+
+/// Paint a child member of the current stacking context. Integer
+/// `z-index` participants are captured into the context's ordering buckets;
+/// other boxes paint in flow order while forwarding their participating
+/// descendants to the same context.
+#[allow(clippy::too_many_arguments)]
+fn paint_box_member(
+    compilation: &Compilation,
+    box_id: BoxId,
+    origin: Vec2,
+    world: Affine,
+    clip: Rect,
+    html_node: &NodeId,
+    text_renderer: &Mutex<TextRenderer>,
+    flow: &mut Vec<Layer>,
+    warnings: &mut Vec<RenderWarning>,
+    bucket: &mut ZBucket,
+) {
+    let Some(layout_box) = compilation.layout.get(box_id) else {
+        return;
+    };
+    if layout_box.kind == BoxKind::Element {
+        if let Some(z) = effective_z_index(compilation, layout_box) {
+            let layers = paint_context_box(
+                compilation,
+                layout_box,
+                origin,
+                world,
+                clip,
+                html_node,
+                text_renderer,
+                warnings,
+            );
+            if !layers.is_empty() {
+                bucket.push(z, layers);
+            }
+            return;
+        }
+    }
+    let style = compilation.style(layout_box.dom);
+    let visibility = text_parent_style(compilation, layout_box)
+        .map_or(Visibility::Visible, |style| style.visibility);
+    let paints_own = matches!(visibility, Visibility::Visible);
+    let box_opacity = style.map_or(1.0, |style| {
+        if style.opacity.is_finite() {
+            style.opacity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    });
+    if box_opacity <= 0.0 {
+        return;
+    }
+    // Existing opacity groups isolate their descendants; keep z-index
+    // ordering inside the group so the group's flattened opacity is preserved.
+    if box_opacity < 1.0 {
+        let local = paint_context_box(
+            compilation,
+            layout_box,
+            origin,
+            world,
+            clip,
+            html_node,
+            text_renderer,
+            warnings,
         );
+        flow.extend(local);
+        return;
+    }
+    let world = world.compose(css_transform_affine(style, layout_box, origin));
+    if let Some(style) = style {
+        if paints_own {
+            paint_box_background(
+                style,
+                layout_box,
+                origin,
+                world,
+                clip,
+                html_node,
+                flow,
+                warnings,
+            );
+        }
+        if style.overflow != Overflow::Visible {
+            push_warning(
+                warnings,
+                html_node,
+                "html_overflow",
+                "CSS overflow clipping is approximated by the HTML node box",
+            );
+        }
+    }
+    if paints_own {
+        paint_box_text(
+            compilation,
+            layout_box,
+            origin,
+            world,
+            clip,
+            html_node,
+            text_renderer,
+            flow,
+            warnings,
+        );
+    }
+    for child in &layout_box.children {
+        paint_box_member(
+            compilation,
+            *child,
+            origin,
+            world,
+            clip,
+            html_node,
+            text_renderer,
+            flow,
+            warnings,
+            bucket,
+        );
+    }
+    if paints_own {
+        if let Some(style) = style {
+            paint_outline(
+                style,
+                layout_box,
+                origin,
+                world,
+                1.0,
+                clip,
+                html_node,
+                flow,
+                warnings,
+            );
+        }
     }
 }
 
@@ -1518,7 +1817,7 @@ fn paint_outline(
     opacity: f32,
     clip: Rect,
     html_node: &NodeId,
-    display: &mut DisplayList,
+    display: &mut Vec<Layer>,
     warnings: &mut Vec<RenderWarning>,
 ) {
     let border = layout_box.border_box();
@@ -1624,7 +1923,7 @@ fn paint_border(
     opacity: f32,
     clip: Rect,
     html_node: &NodeId,
-    display: &mut DisplayList,
+    display: &mut Vec<Layer>,
     warnings: &mut Vec<RenderWarning>,
 ) {
     let border = layout_box.border_box();
@@ -1751,7 +2050,7 @@ fn paint_box_shadows(
     opacity: f32,
     clip: Rect,
     html_node: &NodeId,
-    display: &mut DisplayList,
+    display: &mut Vec<Layer>,
     warnings: &mut Vec<RenderWarning>,
 ) {
     if style.box_shadows.is_empty() {
@@ -1816,7 +2115,7 @@ fn paint_inset_box_shadows(
     opacity: f32,
     clip: Rect,
     html_node: &NodeId,
-    display: &mut DisplayList,
+    display: &mut Vec<Layer>,
     warnings: &mut Vec<RenderWarning>,
 ) {
     if !style.box_shadows.iter().any(|shadow| shadow.inset) {
@@ -2334,7 +2633,7 @@ fn paint_background_gradient(
     opacity: f32,
     clip: Rect,
     html_node: &NodeId,
-    display: &mut DisplayList,
+    display: &mut Vec<Layer>,
     warnings: &mut Vec<RenderWarning>,
 ) {
     if matches!(style.background_image, BackgroundImage::None) {

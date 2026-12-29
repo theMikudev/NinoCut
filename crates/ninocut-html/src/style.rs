@@ -318,6 +318,39 @@ pub enum Visibility {
     Hidden,
 }
 
+/// CSS `z-index` value.
+///
+/// `auto` leaves paint order unchanged and creates no stacking context.
+/// An integer applies to positioned boxes and flex/grid items, creates a
+/// stacking context, and orders the box among participating siblings at its
+/// nearest stacking context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZIndex {
+    /// Do not create a stacking context; keep legacy paint order.
+    #[default]
+    Auto,
+    /// Signed integer stacking level.
+    Integer(i32),
+}
+
+impl ZIndex {
+    /// Whether this value is `auto`.
+    #[must_use]
+    pub const fn is_auto(self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    /// The integer stacking level, if any.
+    #[must_use]
+    pub const fn integer(self) -> Option<i32> {
+        match self {
+            Self::Auto => None,
+            Self::Integer(value) => Some(value),
+        }
+    }
+}
+
 /// Positioning scheme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1556,6 +1589,10 @@ pub struct ComputedStyle {
     /// space and skip their own paint while descendants may override).
     #[serde(default)]
     pub visibility: Visibility,
+    /// Stacking level (not inherited; initial `auto`; applies to positioned
+    /// boxes and flex/grid items).
+    #[serde(default)]
+    pub z_index: ZIndex,
     /// Positioning scheme.
     pub position: Position,
     /// Box sizing model.
@@ -1741,6 +1778,7 @@ impl ComputedStyle {
         Self {
             display: Display::Inline,
             visibility: Visibility::Visible,
+            z_index: ZIndex::Auto,
             position: Position::Static,
             box_sizing: BoxSizing::ContentBox,
             width: Dimension::Auto,

@@ -39,6 +39,27 @@
 //!   `unsupported_value`; malformed or multiple-token values report
 //!   `invalid_value`, falling back to the previous declaration or
 //!   inherited/initial value.
+//! * Stacking: non-inherited `z-index` (initial `auto`) accepts `auto`
+//!   (case-insensitive) or a signed decimal integer within the `i32` range.
+//!   Floats, exponents, percentages, units, malformed or multiple-token
+//!   values, and out-of-range integers report `invalid_value`; CSS-wide
+//!   keywords (`inherit`/`initial`/`unset`/`revert`/`revert-layer`) and
+//!   functions report `unsupported_value`. Unsupported values fall back to
+//!   the previous declaration or initial `auto`, and supported values never
+//!   report `unsupported_property`. The property is not inherited, is
+//!   exposed as `ComputedStyle::z_index`, participates in the existing
+//!   cascade, `!important`, `var()`, and forced states, and does not change
+//!   layout geometry. `auto` creates no stacking context and keeps legacy
+//!   paint order; an integer applies to positioned boxes (`relative`,
+//!   `absolute`, `fixed`) and direct flex/grid items, creates a stacking
+//!   context whose subtree paints atomically, and orders participating boxes
+//!   at the nearest stacking context (negative ascending below flow, zero and
+//!   positive ascending above flow, stable paint-order ties). Unpositioned
+//!   non-flex/grid boxes keep legacy paint order even with an integer value.
+//!   Limits: table cells/columns, extra stacking contexts from
+//!   opacity/transform/isolation/will-change/other properties beyond the
+//!   engine's existing opacity paint-group boundary, and nested participant
+//!   hoisting in HTML materialization (direct siblings only) are outside v1.
 //! * Flexbox: row/column and reverse directions, wrap, justify-content,
 //!   align-items/self, align-content, gap, grow/shrink, flex-basis. Item
 //!   intrinsic heights are estimated for auto sizing.
@@ -554,5 +575,5 @@ pub use style::{
     Overflow, OverflowWrap, Position, RadialGradient, RadialShape, Radius, Size, TextAlign,
     TextDecoration, TextDecorationLine, TextDecorationStyle, TextDecorationThickness, TextShadow,
     TextTransform, TextStyle, TextUnderlineOffset, TrackSize, TransformOp, TransitionSpec,
-    VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    VerticalAlign, Visibility, WhiteSpace, WordBreak, ZIndex,
 };

@@ -15,12 +15,12 @@ use crate::style::{
     JustifyContent, LineHeight, LinearGradient, OutlineStyle, Overflow, OverflowWrap, Position,
     RadialGradient, RadialShape, Radius, TextAlign, TextDecorationLine, TextDecorationStyle,
     TextDecorationThickness, TextTransform, TextShadow, TextUnderlineOffset, TrackSize,
-    TransformOp, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    TransformOp, VerticalAlign, Visibility, WhiteSpace, WordBreak, ZIndex,
 };
 
 use super::calc::{self, CalcValue};
 use super::syntax::{
-    integer, is_ident, number, split_commas, split_whitespace, trim, Component,
+    integer, is_ident, number, split_commas, split_whitespace, strict_integer, trim, Component,
 };
 
 /// Maximum computed CSS font size in pixels accepted by the compiler.
@@ -36,6 +36,7 @@ pub const MAX_FONT_SIZE: f32 = 4_096.0;
 pub enum PropertyId {
     Display,
     Visibility,
+    ZIndex,
     Position,
     BoxSizing,
     Width,
@@ -146,6 +147,7 @@ impl PropertyId {
         match self {
             Self::Display => "display",
             Self::Visibility => "visibility",
+            Self::ZIndex => "z-index",
             Self::Position => "position",
             Self::BoxSizing => "box-sizing",
             Self::Width => "width",
@@ -256,6 +258,7 @@ impl PropertyId {
         let property = match name {
             "display" => Self::Display,
             "visibility" => Self::Visibility,
+            "z-index" => Self::ZIndex,
             "position" => Self::Position,
             "box-sizing" => Self::BoxSizing,
             "width" => Self::Width,
@@ -434,6 +437,7 @@ pub fn is_supported_property(name: &str) -> bool {
 pub enum PropertyValue {
     Display(Display),
     Visibility(Visibility),
+    ZIndex(ZIndex),
     Position(Position),
     BoxSizing(BoxSizing),
     Dimension(Dimension),
@@ -582,7 +586,7 @@ enum LengthToken {
 
 fn length_token(component: &Component) -> Option<LengthToken> {
     match component {
-        Component::Number(value) if *value == 0.0 => Some(LengthToken::Px(0.0)),
+        Component::Number(value, _) if *value == 0.0 => Some(LengthToken::Px(0.0)),
         Component::Dimension(value, unit) => {
             let unit = unit.to_ascii_lowercase();
             match unit.as_str() {
@@ -752,6 +756,53 @@ fn parse_visibility(components: &[Component], property: &str) -> Result<Property
         }
     };
     Ok(PropertyValue::Visibility(visibility))
+}
+
+fn parse_z_index(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let component = match single(components) {
+        Some(component) => component,
+        None => return Err(ValueError::invalid(property, "expected a z-index value")),
+    };
+    match component {
+        Component::Ident(value) => {
+            let keyword = value.to_ascii_lowercase();
+            if keyword == "auto" {
+                return Ok(PropertyValue::ZIndex(ZIndex::Auto));
+            }
+            if matches!(
+                keyword.as_str(),
+                "inherit" | "initial" | "unset" | "revert" | "revert-layer"
+            ) {
+                return Err(ValueError::unsupported(
+                    property,
+                    format!("z-index: {value} CSS-wide keyword is outside the supported subset"),
+                ));
+            }
+            Err(ValueError::invalid(
+                property,
+                "expected auto or a signed integer for z-index",
+            ))
+        }
+        Component::Function(name, _) => Err(ValueError::unsupported(
+            property,
+            format!("z-index: {name}() is outside the supported subset"),
+        )),
+        Component::Number(_, _) => match strict_integer(component) {
+            Some(value) => Ok(PropertyValue::ZIndex(ZIndex::Integer(value))),
+            None => Err(ValueError::invalid(
+                property,
+                "z-index requires a signed integer within the i32 range",
+            )),
+        },
+        Component::Percentage(_) | Component::Dimension(_, _) => Err(ValueError::invalid(
+            property,
+            "z-index does not accept percentages or units",
+        )),
+        _ => Err(ValueError::invalid(
+            property,
+            "expected auto or a signed integer for z-index",
+        )),
+    }
 }
 
 fn parse_position(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
@@ -1083,7 +1134,7 @@ fn parse_glyph_spacing(
                     format!("{property} does not accept percentages; use px, em, rem, or calc()"),
                 ));
             }
-            Component::Number(value) if *value != 0.0 => {
+            Component::Number(value, _) if *value != 0.0 => {
                 return Err(ValueError::invalid(
                     property,
                     format!("{property} requires a length (only unitless 0 is allowed)"),
@@ -1519,7 +1570,7 @@ fn parse_hex_color(value: &str) -> Option<Color> {
 
 fn channel_token(component: &Component) -> Option<(f32, bool)> {
     match component {
-        Component::Number(value) => Some((*value, false)),
+        Component::Number(value, _) => Some((*value, false)),
         Component::Percentage(fraction) => Some((*fraction, true)),
         _ => None,
     }
@@ -1581,7 +1632,7 @@ fn parse_hsl_function(inner: &[Component]) -> Option<Color> {
         match trim(&group) {
             [component] => values.push((
                 match component {
-                    Component::Number(value) => Some(*value),
+                    Component::Number(value, _) => Some(*value),
                     Component::Dimension(value, unit) if unit.eq_ignore_ascii_case("deg") => {
                         Some(*value)
                     }
@@ -1647,7 +1698,7 @@ fn named_color(name: &str) -> Option<Color> {
 
 fn parse_angle(component: &Component) -> Option<f32> {
     match component {
-        Component::Number(value) => Some(*value),
+        Component::Number(value, _) => Some(*value),
         Component::Dimension(value, unit) => match unit.to_ascii_lowercase().as_str() {
             "deg" => Some(*value),
             "grad" => Some(*value * 0.9),
@@ -1701,7 +1752,7 @@ fn parse_easing(components: &[Component], property: &str) -> Result<Easing, Valu
 
 fn parse_time(component: &Component, property: &str) -> Result<f64, ValueError> {
     match component {
-        Component::Number(value) if *value == 0.0 => Ok(0.0),
+        Component::Number(value, _) if *value == 0.0 => Ok(0.0),
         Component::Dimension(value, unit) => match unit.to_ascii_lowercase().as_str() {
             "s" => Ok(f64::from(*value) * 1000.0),
             "ms" => Ok(f64::from(*value)),
@@ -2804,7 +2855,7 @@ fn parse_track(group: &[Component], context: ResolveContext, property: &str) -> 
                 Ok(TrackSize::Fraction(*value))
             }
         }
-        Component::Dimension(_, _) | Component::Percentage(_) | Component::Number(_) => {
+        Component::Dimension(_, _) | Component::Percentage(_) | Component::Number(_, _) => {
             let token = length_token(component)
                 .ok_or_else(|| ValueError::unsupported(property, "unsupported track size"))?;
             Ok(TrackSize::Fixed(resolve_length(token, context)))
@@ -2923,7 +2974,7 @@ fn parse_non_negative_number(components: &[Component], property: &str) -> Result
 
 fn parse_opacity(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
     let value = match single(components) {
-        Some(Component::Number(value)) => *value,
+        Some(Component::Number(value, _)) => *value,
         Some(Component::Percentage(fraction)) => *fraction,
         _ => return Err(ValueError::invalid(property, "expected a number or percentage")),
     };
@@ -3034,7 +3085,7 @@ fn parse_vertical_align(
                     "only calc(), min(), max(), and clamp() are supported as functions in vertical-align",
                 ));
             }
-            Component::Number(value) if *value != 0.0 => {
+            Component::Number(value, _) if *value != 0.0 => {
                 return Err(ValueError::invalid(
                     property,
                     "vertical-align requires a length (only unitless 0 is allowed)",
@@ -3193,7 +3244,7 @@ fn parse_font_weight(components: &[Component], property: &str) -> Result<Propert
         Some(Component::Ident(value)) if value.eq_ignore_ascii_case("lighter") => {
             Ok(PropertyValue::FontWeight(300))
         }
-        Some(Component::Number(value)) if (100.0..=900.0).contains(value) && value % 100.0 == 0.0 => {
+        Some(Component::Number(value, _)) if (100.0..=900.0).contains(value) && value % 100.0 == 0.0 => {
             Ok(PropertyValue::FontWeight(*value as u16))
         }
         _ => Err(ValueError::invalid(property, "expected a font weight")),
@@ -3562,6 +3613,7 @@ pub(crate) fn parse_property(
     match property {
         PropertyId::Display => parse_display(components, name),
         PropertyId::Visibility => parse_visibility(components, name),
+        PropertyId::ZIndex => parse_z_index(components, name),
         PropertyId::Position => parse_position(components, name),
         PropertyId::BoxSizing => parse_box_sizing(components, name),
         PropertyId::Width | PropertyId::Height => parse_dimension(components, context, name, false),
@@ -4612,7 +4664,7 @@ fn parse_flex_shorthand(
 
 fn is_time_component(component: &Component) -> bool {
     match component {
-        Component::Number(value) => *value == 0.0,
+        Component::Number(value, _) => *value == 0.0,
         Component::Dimension(_, unit) => {
             unit.eq_ignore_ascii_case("s") || unit.eq_ignore_ascii_case("ms")
         }

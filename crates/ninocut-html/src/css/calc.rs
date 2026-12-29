@@ -736,7 +736,7 @@ impl<'a> Parser<'a> {
             return Err(invalid(self.property, "unexpected end of expression"));
         };
         match component {
-            Component::Number(value) => {
+            Component::Number(value, _) => {
                 let value = f64::from(*value);
                 if !value.is_finite() {
                     return Err(invalid(self.property, "non-finite number"));
