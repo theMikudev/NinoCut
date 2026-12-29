@@ -367,8 +367,8 @@ fn pict_direct_bits_pack_types_and_alpha() {
     let op = DirectOp::new(4, r(0, 0, 1, 2), 1, 16, 3, 5, &data).build();
     let pic = v2_picture(r(0, 0, 1, 2), &op);
     let frame = decode_pict(&pic).unwrap();
-    assert_eq!(pixel(&frame, 0, 0), [248, 0, 0, 255]);
-    assert_eq!(pixel(&frame, 1, 0), [0, 248, 0, 255]);
+    assert_eq!(pixel(&frame, 0, 0), [255, 0, 0, 255]);
+    assert_eq!(pixel(&frame, 1, 0), [0, 255, 0, 255]);
     let info = probe_media(&pic).unwrap();
     assert_eq!(info.image_bits_per_channel, Some(5));
     assert_eq!(info.image_channels, Some(3));
@@ -412,9 +412,9 @@ fn pict_direct_bits_pack_types_and_alpha() {
     let op = DirectOp::new(8, r(0, 0, 1, 4), 3, 16, 3, 5, &data).build();
     let pic = v2_picture(r(0, 0, 1, 4), &op);
     let frame = decode_pict(&pic).unwrap();
-    assert_eq!(pixel(&frame, 0, 0), [248, 0, 0, 255]);
-    assert_eq!(pixel(&frame, 1, 0), [0, 248, 0, 255]);
-    assert_eq!(pixel(&frame, 2, 0), [0, 0, 248, 255]);
+    assert_eq!(pixel(&frame, 0, 0), [255, 0, 0, 255]);
+    assert_eq!(pixel(&frame, 1, 0), [0, 255, 0, 255]);
+    assert_eq!(pixel(&frame, 2, 0), [0, 0, 255, 255]);
     assert_eq!(pixel(&frame, 3, 0), [255, 255, 255, 255]);
     assert_eq!(
         probe_media(&pic).unwrap().image_compression.as_deref(),
@@ -424,7 +424,7 @@ fn pict_direct_bits_pack_types_and_alpha() {
     let op = DirectOp::new(8, r(0, 0, 1, 4), 3, 16, 3, 5, &run).build();
     let frame = decode_pict(&v2_picture(r(0, 0, 1, 4), &op)).unwrap();
     for x in 0..4 {
-        assert_eq!(pixel(&frame, x, 0), [248, 0, 0, 255]);
+        assert_eq!(pixel(&frame, x, 0), [255, 0, 0, 255]);
     }
 
     // packType 4, planar PackBits RGB (three planes).
@@ -561,7 +561,7 @@ fn pict_bitmap_packbits_regions_crop_scaling_and_clip() {
         2,
         r(0, 0, 1, 4),
         r(0, 1, 1, 3),
-        r(0, 21, 1, 23),
+        r(10, 21, 11, 23),
         None,
         &[vec![0x50, 0x00]],
     );
