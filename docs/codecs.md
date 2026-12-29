@@ -20,7 +20,7 @@ or succeeding with empty output.
 | JPEG | Baseline still JPEG encode (quality 1..=100, CLI default 85), alpha dropped | Still JPEG to RGBA8: grayscale L8, RGB24, CMYK/YCCK (Adobe APP14), 12/16-bit lossless grayscale (L12/L16 scaled to 8-bit) | `codec jpeg`, `codec convert`, `codec frames` (one PNG frame), `codec probe` | `.jpg` / `.jpeg` (single frame) | `jpg`, `jpeg` (still image) |
 | BMP | Deterministic uncompressed 32-bit BGRA `BITMAPV4HEADER` with RGBA masks preserving alpha | Uncompressed 8-bit palette, 16-bit 555/565, 24-bit BGR, 32-bit BGRA/BGRX; bottom-up/top-down; BI_RGB/BI_BITFIELDS/V4/V5 alpha masks | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `bmp` (still image) |
 | DDS | Deterministic uncompressed A8R8G8B8 (R `0x00FF0000`, G `0x0000FF00`, B `0x000000FF`, A `0xFF000000`), 32-bit BGRA pixels, `DDSD_PITCH = width*4`, mip count 1, `DDSCAPS_TEXTURE`; straight alpha preserved | Legacy uncompressed `DDPF_RGB` 8/16/24/32-bit contiguous masks (A8R8G8B8, X8R8G8B8, A8B8G8R8, X8B8G8R8, R8G8B8, B8G8R8, R5G6B5, A1R5G5B5, X1R5G5B5, A4R4G4B4, X4R4G4B4, generic masks), L8 opaque gray, A8 `[0,0,0,a]`; DXT1/BC1 (4 bpp incl. 1-bit transparent mode), DXT3/BC2 (explicit 4-bit alpha), DXT5/BC3 (interpolated alpha), ATI1/BC4U (BC4 UNORM single channel R, G/B=0, A=255), ATI2/BC5U (R/G, B=0, A=255); DX10 R8G8B8A8/B8G8R8A8/B8G8R8X8 UNORM/SRGB, BC1/BC2/BC3 UNORM/SRGB, BC4_UNORM (80), BC5_UNORM (83), BC6H_UF16 (95), BC6H_SF16 (96), BC7_UNORM (98), BC7_UNORM_SRGB (99); BC7 all 8 BPTC modes to straight-alpha RGBA8 (reserved all-zero mode transparent black; DX10 OPAQUE forces alpha 255), BC6H all 14 endpoint modes to opaque RGBA8 via bounded half-float linear-to-sRGB conversion (clamp <=0/NaN to 0, >=1/infinity to 255; reserved modes opaque black); top-level mip only; strict block bounds + odd-size crop; signed BC4S/BC4_SNORM/BC5_SNORM, cubemaps/volume/arrays/DX10 1D/3D/premultiplied/other formats unsupported | `codec convert`, `codec frames` (one frame), `codec probe` (`video_pixel_format`/`video_bits_per_pixel`/`image_compression`), engine image asset | - (not a render output) | `dds` (still image) |
-| KTX2 | Deterministic uncompressed `VK_FORMAT_R8G8B8A8_UNORM` (37), `typeSize` 1, levelCount 1, no supercompression/KVD/SGD, 92-byte Khronos basic DFD (RGBSDA, BT709 primaries, LINEAR transfer, straight alpha, 4 samples), RGBA8 straight pixels, top mip only | Uncompressed (`supercompressionScheme` 0) 2D single-face non-array non-3D textures (`pixelDepth` 0, `layerCount` 0, `faceCount` 1), `typeSize` 1, `vkFormat`: R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50), BC1_RGB_UNORM/SRGB (131/132), BC1_RGBA_UNORM/SRGB (133/134), BC3_UNORM/SRGB (137/138), BC4_UNORM (139), BC5_UNORM (141), BC6H_UFLOAT/SFLOAT (143/144), BC7_UNORM/SRGB (145/146); validated 12-byte identifier/80-byte header/level index/KVD/DFD (BC1A/BC3/BC4/BC5/BC6H/BC7 models, 4x4x1 blocks, 64-bit samples for BC1A/BC3/BC4/BC5, BC6H channel-0 sample FLOAT qualifier 0x80 with range 0..=0x3F800000 for UFLOAT or FLOAT|SIGNED 0xC0 with range 0xBF800000..=0x3F800000 for SFLOAT, BC7 channel-0 sample with no qualifier and range 0..=UINT32_MAX, block-aligned level size, SRGB transfer + LINEAR alpha qualifiers on alpha-carrying formats); straight alpha (BC7) / opaque alpha (BC6H); level 0 only; partial-block crop for non-multiple-of-4 sizes; BasisLZ/Zstandard/ZLIB/vendor supercompression, vkFormat 0/other (BC4_SNORM/BC5_SNORM/ETC/ASTC), premultiplied alpha, 1D/3D/array/cubemaps unsupported | `codec convert`, `codec frames` (one frame), `codec probe` (adds `image_vk_format`/`image_type_size`/`image_mip_levels`/`video_pixel_format`/`image_compression`), engine image asset | - (not a render output) | `ktx2` (still image) |
+| KTX2 | Deterministic uncompressed `VK_FORMAT_R8G8B8A8_UNORM` (37), `typeSize` 1, levelCount 1, no supercompression/KVD/SGD, 92-byte Khronos basic DFD (RGBSDA, BT709 primaries, LINEAR transfer, straight alpha, 4 samples), RGBA8 straight pixels, top mip only | Uncompressed (`supercompressionScheme` 0) 2D single-face non-array non-3D textures (`pixelDepth` 0, `layerCount` 0, `faceCount` 1), `typeSize` 1, `vkFormat`: R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50), BC1_RGB_UNORM/SRGB (131/132), BC1_RGBA_UNORM/SRGB (133/134), BC3_UNORM/SRGB (137/138), BC4_UNORM (139), BC5_UNORM (141), BC6H_UFLOAT/SFLOAT (143/144), BC7_UNORM/SRGB (145/146), ETC2_R8G8B8_UNORM/SRGB (147/148), ETC2_R8G8B8A8_UNORM/SRGB (151/152); validated 12-byte identifier/80-byte header/level index/KVD/DFD (BC1A/BC3/BC4/BC5/BC6H/BC7/ETC2 models, 4x4x1 blocks, 64-bit samples for BC1A/BC3/BC4/BC5 and ETC2 RGB/EAC alpha+color, BC6H channel-0 sample FLOAT qualifier 0x80 with range 0..=0x3F800000 for UFLOAT or FLOAT|SIGNED 0xC0 with range 0xBF800000..=0x3F800000 for SFLOAT, BC7 channel-0 sample with no qualifier and range 0..=UINT32_MAX, block-aligned level size, SRGB transfer + LINEAR alpha qualifiers on alpha-carrying formats); ETC2 decodes ETC1 individual/differential plus ETC2 T/H/planar blocks with opaque alpha (RGB) or straight EAC alpha (RGBA); straight alpha (BC7/ETC2 RGBA) / opaque alpha (BC6H/ETC2 RGB); level 0 only; partial-block crop for non-multiple-of-4 sizes; BasisLZ/Zstandard/ZLIB/vendor supercompression, vkFormat 0/other (BC4_SNORM/BC5_SNORM/BC2/ETC2 punchthrough 149/150/EAC_R11 153/154/EAC_R11G11 155/156/ASTC), premultiplied alpha, 1D/3D/array/cubemaps unsupported | `codec convert`, `codec frames` (one frame), `codec probe` (adds `image_vk_format`/`image_type_size`/`image_mip_levels`/`video_pixel_format`/`image_compression`), engine image asset | - (not a render output) | `ktx2` (still image) |
 | TGA | Deterministic uncompressed top-left 24-bit BGR (opaque frames) or 32-bit BGRA with 8 alpha bits (non-opaque frames, alpha preserved); `encode_tga_rle` writes deterministic RLE true-color with the same rule | Uncompressed/RLE true-color (24-bit BGR, 32-bit BGRA), 8-bit grayscale, 8-bit color-mapped (24/32-bit palette entries, color map origin); left/right and top/bottom origins normalized | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `tga` (still image) |
 | ICO | Deterministic single-entry PNG-compressed 32-bit RGBA8 ICO (sides 1..=256, alpha preserved) | ICO (type 1) multi-entry: embedded PNG or uncompressed BITMAPINFOHEADER DIB (1/4/8-bit palette, 24-bit BGR, 32-bit BGRA with AND mask); deterministic selection: largest area, highest depth (PNG = 32), lowest index; unknown container types typed unsupported | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `ico` (still image) |
 | CUR | Deterministic single-entry PNG-compressed 32-bit RGBA8 CUR (sides 1..=256, alpha preserved, hotspot x,y validated inside the image; CLI `--hotspot x,y` default 0,0) | CUR (type 2) multi-entry sharing the ICO parser: embedded PNG or uncompressed BITMAPINFOHEADER DIB (1/4/8/24/32-bit, optional AND mask); entry hotspot x/y parsed and validated inside each entry image, then ignored for selection/rendering (not exposed in probe); deterministic selection: largest area, highest depth (PNG = 32), lowest index | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset (`.cur`, `image_cur`) | - (not a render output) | `cur` (still image) |
@@ -269,20 +269,26 @@ Unknown Ogg codecs return typed `unsupported`.
   R8G8B8A8_UNORM (37), R8G8B8A8_SRGB (43), B8G8R8A8_UNORM (44),
   B8G8R8A8_SRGB (50), BC1_RGB_UNORM/SRGB (131/132), BC1_RGBA_UNORM/SRGB
   (133/134), BC3_UNORM/SRGB (137/138), BC4_UNORM (139), BC5_UNORM (141),
-  BC6H_UFLOAT/SFLOAT (143/144), and BC7_UNORM/SRGB (145/146) with `typeSize`
-  1; other `vkFormat` values (including BC4_SNORM/BC5_SNORM 140/142, BC2,
-  ETC, ASTC) and `VK_FORMAT_UNDEFINED` (0) return typed `unsupported`. Only level 0 (the base mip) is decoded into the output frame;
+  BC6H_UFLOAT/SFLOAT (143/144), BC7_UNORM/SRGB (145/146),
+  ETC2_R8G8B8_UNORM/SRGB (147/148), and ETC2_R8G8B8A8_UNORM/SRGB (151/152)
+  with `typeSize` 1; other `vkFormat` values (including BC4_SNORM/BC5_SNORM
+  140/142, BC2, ETC2_R8G8B8A1 punchthrough 149/150, EAC_R11 153/154,
+  EAC_R11G11 155/156, ASTC) and `VK_FORMAT_UNDEFINED` (0) return typed
+  `unsupported`. Only level 0 (the base mip) is decoded into the output frame;
   every trailing mip entry is still validated for expected level dimensions
   `max(1, base >> level)`, exact uncompressed byte size
   `level_width*level_height*texel_bytes` or block-compressed size
   `ceil(level_width/4)*ceil(level_height/4)*block_bytes` (with
   `byteLength == uncompressedByteLength` and block-multiple lengths), plus
   level-index alignment, file bounds, and non-overlap, then ignored.
-  Block-compressed textures require BC1A/BC3/BC4/BC5/BC6H/BC7 DFD color models,
-  4x4x1 texel blocks, 8/16-byte bytesPlane, 64-bit samples for
-  BC1A/BC3/BC4/BC5, a single 128-bit channel-0 sample for BC6H/BC7, and
-  `levelCount >= 1`, block-aligned offsets/lengths, and crop partial blocks
-  for non-multiple-of-4 dimensions. The BC6H sample must use channel `RED` (0)
+  Block-compressed textures require BC1A/BC3/BC4/BC5/BC6H/BC7/ETC2 DFD color
+  models, 4x4x1 texel blocks, 8/16-byte bytesPlane, 64-bit samples for
+  BC1A/BC3/BC4/BC5 and ETC2, a single 128-bit channel-0 sample for BC6H/BC7,
+  and `levelCount >= 1`, block-aligned offsets/lengths, and crop partial
+  blocks for non-multiple-of-4 dimensions. ETC2_R8G8B8 carries one 64-bit
+  COLOR (channel 2) sample and ETC2_R8G8B8A8 carries a 64-bit ALPHA (channel
+  15, LINEAR-qualified on SRGB) sample at bit offset 0 followed by a 64-bit
+  COLOR (channel 2) sample at bit offset 64, both range 0..=UINT32_MAX. The BC6H sample must use channel `RED` (0)
   with qualifiers `FLOAT` (0x80) and range 0..=0x3F800000 for BC6H_UFLOAT, or
   `FLOAT|SIGNED` (0xC0) and range 0xBF800000..=0x3F800000 for BC6H_SFLOAT;
   BC7 uses channel `RED` (0) with no qualifiers and range 0..=UINT32_MAX.
@@ -295,8 +301,11 @@ Unknown Ogg codecs return typed `unsupported`.
   all eight mode patterns (reserved all-zero mode transparent black),
   BC6H_UFLOAT/SFLOAT decode all fourteen endpoint modes through the same
   bounded opaque linear-to-sRGB RGBA8 conversion (clamped values, reserved
-  modes opaque black); SRGB formats preserve their sRGB-encoded bytes in RGBA8
-  without linearization. Encode is
+  modes opaque black); ETC2_R8G8B8 decodes ETC1 individual/differential plus
+  ETC2 T/H/planar blocks to opaque RGBA8, and ETC2_R8G8B8A8 decodes an EAC
+  alpha block followed by the same ETC2 color block to straight-alpha RGBA8;
+  SRGB formats preserve their sRGB-encoded bytes in RGBA8 without
+  linearization. Encode is
   always uncompressed VK_FORMAT_R8G8B8A8_UNORM (no block compression, no mips,
   no KVD); total output includes the 196-byte prefix, so 64 Mi-pixel frames
   exceed 256 MiB and return `unsupported`. Malformed/truncated input and DFD
@@ -342,7 +351,8 @@ Unknown Ogg codecs return typed `unsupported`.
   rejected; missing alpha opaque; BC1_RGB opaque black special vs BC1_RGBA
   1-bit transparent; BC3 alpha; BC4 R only G/B=0/A=255; BC5 R/G B=0/A=255; BC7
   straight alpha including reserved transparent black; BC6H opaque alpha 255
-  with linear-to-sRGB clamping; SRGB bytes raw), QOI (channels 3 opaque, channels 4
+  with linear-to-sRGB clamping; ETC2 RGB opaque alpha 255, ETC2 RGBA straight
+  EAC alpha; SRGB bytes raw), QOI (channels 3 opaque, channels 4
   preserves straight alpha exactly; colorspace flag not applied), Netpbm
   (PPM/PGM/PBM opaque; PAM BLACKANDWHITE_ALPHA/GRAYSCALE_ALPHA/RGB_ALPHA
   preserve scaled straight alpha; P6 encode drops alpha to opaque), and PSD
@@ -1318,11 +1328,14 @@ optional AAC-LC/HE-AAC v1 audio metadata.
   `byteLength == uncompressedByteLength`, block-multiple byteLength, exact
   expected size for every level using `max(1, base >> level)` dimensions),
   DFD total size/offset, Khronos basic DFD block (version <= 2,
-  format-matching RGBSDA or BC1A/BC3/BC4/BC5/BC6H/BC7 color model, 1x1x1x1 or
-  4x4x1 texel blocks, bytesPlane matching 1..4-byte texels or 8/16-byte
-  blocks, exact 8-bit sample descriptors (`0..=255` range), 64-bit block
-  sample descriptors (`0..=UINT32_MAX` range with BC1A/BC3/BC4/BC5 channel
-  IDs and offsets), and a single 128-bit channel-0 block sample for BC6H/BC7;
+  format-matching RGBSDA, BC1A/BC3/BC4/BC5/BC6H/BC7, or ETC2 color model,
+  1x1x1x1 or 4x4x1 texel blocks, bytesPlane matching 1..4-byte texels or
+  8/16-byte blocks, exact 8-bit sample descriptors (`0..=255` range), 64-bit
+  block sample descriptors (`0..=UINT32_MAX` range with BC1A/BC3/BC4/BC5
+  channel IDs and offsets, or ETC2 COLOR channel 2 at offset 0 for RGB and
+  LINEAR-qualified ALPHA channel 15 at offset 0 plus COLOR channel 2 at
+  offset 64 for RGBA), and a single 128-bit channel-0 block sample for
+  BC6H/BC7;
   the BC6H sample must use channel `RED` (0) with qualifier `FLOAT` (0x80)
   and range 0..=0x3F800000 for BC6H_UFLOAT or `FLOAT|SIGNED` (0xC0) and
   range 0xBF800000..=0x3F800000 for BC6H_SFLOAT, while the BC7 sample uses
@@ -1334,7 +1347,9 @@ optional AAC-LC/HE-AAC v1 audio metadata.
   R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50),
   BC1_RGB_UNORM/SRGB (131/132), BC1_RGBA_UNORM/SRGB (133/134),
   BC3_UNORM/SRGB (137/138), BC4_UNORM (139), BC5_UNORM (141),
-  BC6H_UFLOAT/SFLOAT (143/144), BC7_UNORM/SRGB (145/146). Only level 0 is
+  BC6H_UFLOAT/SFLOAT (143/144), BC7_UNORM/SRGB (145/146),
+  ETC2_R8G8B8_UNORM/SRGB (147/148), and ETC2_R8G8B8A8_UNORM/SRGB (151/152).
+  Only level 0 is
   decoded into the output frame; trailing mips are validated for expected
   level dimensions `max(1, base >> level)` and exact uncompressed or
   block-compressed byte size, and are bounds/alignment/overlap-checked before
@@ -1346,8 +1361,13 @@ optional AAC-LC/HE-AAC v1 audio metadata.
   all-zero mode transparent black) to straight-alpha RGBA8; BC6H_UFLOAT/SFLOAT
   decode all fourteen endpoint modes to opaque RGBA8 through the same bounded
   deterministic half-float linear-to-sRGB conversion (clamped values,
-  reserved modes opaque black). Missing channels become 0 and missing alpha
-  255; SRGB bytes (including BC7_UNORM_SRGB) are returned as-is in RGBA8.
+  reserved modes opaque black). ETC2_R8G8B8 blocks decode ETC1 individual and
+  differential modes plus ETC2 T/H/planar modes from big-endian 8-byte blocks
+  to opaque RGBA8; ETC2_R8G8B8A8 blocks decode an 8-byte EAC alpha block
+  (base/multiplier/table/modifier, zero-multiplier and low/high clamp cases)
+  followed by the ETC2 color block to straight-alpha RGBA8. Missing channels
+  become 0 and missing alpha 255; SRGB bytes (including BC7_UNORM_SRGB and
+  ETC2 SRGB formats) are returned as-is in RGBA8.
   Encode writes deterministic minimal uncompressed
   VK_FORMAT_R8G8B8A8_UNORM (37) with typeSize 1, levelCount 1, no
   supercompression/KVD/SGD, a 92-byte basic DFD (RGBSDA, BT709 primaries,
@@ -1357,13 +1377,15 @@ optional AAC-LC/HE-AAC v1 audio metadata.
   pixels <=64 Mi, RGBA output <=256 MiB. Malformed/truncated input and
   header/index/DFD/KVD inconsistencies are `decode`; BasisLZ/Zstandard/ZLIB
   and other supercompression schemes, vkFormat 0/unsupported values (including
-  BC2, BC4_SNORM/BC5_SNORM 140/142, ETC, ASTC), premultiplied alpha,
+  BC2, BC4_SNORM/BC5_SNORM 140/142, ETC2_R8G8B8A1 punchthrough 149/150,
+  EAC_R11 153/154, EAC_R11G11 155/156, ASTC), premultiplied alpha,
   1D/3D/array/cubemaps, and resource limits are `unsupported`. Probe reports
   dimensions, codec `ktx2`, additive `image_vk_format`, `image_type_size`,
   `image_mip_levels` (`max(1, levelCount)`), `video_bits_per_pixel`,
   `video_pixel_format` (for example `R8G8B8A8_UNORM`, `BC1_RGB_UNORM`,
-  `BC6H_UFLOAT`, or `BC7_SRGB`), and `image_compression` (`raw`, `bc1`, `bc3`,
-  `bc4`, `bc5`, `bc6h`, or `bc7`).
+  `BC6H_UFLOAT`, `BC7_SRGB`, or `ETC2_R8G8B8_UNORM`), and
+  `image_compression` (`raw`, `bc1`, `bc3`, `bc4`, `bc5`, `bc6h`, `bc7`,
+  `etc2`, or `etc2a`).
 
 - **AV1 WebM** (`encode_av1_webm`, `encode_av1_opus_webm`,
   `decode_native_webm`, reusing the existing `rav1e`/`rav1d` AV1 adapters and
@@ -1530,7 +1552,7 @@ optional AAC-LC/HE-AAC v1 audio metadata.
 | DPX | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA output/image data <=256 MiB | Big/little-endian SDPX/XPDS 768-byte file header + 640-byte image header at 768; V1.0/V2.0; generic size >=1408, generic+industry+user bounds and image offset >= header end within input; encryption 0/0xFFFFFFFF only; metadata ignored; single element, orientation 0; descriptors Luma 6/RGB 50/RGBA 51/ABGR 52; bit 8/10/16; 8/16 packing 0 header-endian rows; 10-bit packing 0 packed LSB-first word-aligned rows or filled Method A/B (3 samples/word, ignored pad bits); scale 10/16 round-to-nearest -> RGBA8 straight alpha opaque when absent; encoding 0 raw only (RLE 1 unsupported); element offset 0/0xFFFFFFFF/equal; eol/eoa padding exact span ignored (0xFFFFFFFF=0), truncation/trailing decode; limits/multi-element/orientation/descriptor/bit/packing/RLE/encryption unsupported; deterministic BE SDPX V2.0 10-bit RGB Method A raw offset 2048, generic 1664/industry 384/user 0, ditto 1, encryption 0xFFFFFFFF, zeroed headers, alpha dropped, exact 8-bit roundtrip; probe `dpx` bits/channels/color_type/compression raw/video_bits_per_pixel |
 | Cineon | Input/output <=256 MiB (encode includes 2048-byte header); side <=16,384 px; pixels <=64 Mi; RGBA output/image data <=256 MiB | Strict big-endian 1024-byte generic header (magic 0x802A5FD7, generic >=1024, generic+industry+user bounds inside input, image offset >= header end and inside input, metadata/channel descriptors/transfer hints/chromaticity/gamma/origination/industry/user ignored safely); orientation 0 only; 3-channel RGB; all channels 10-bit and dimension-consistent; interleave 0, packing 5, sign 0, sense 0; big-endian words R 31..22/G 21..12/B 11..2, bits 1..0 ignored; row payload width*4 bytes; eol/eoi padding validated in exact span and ignored (0xFFFFFFFF=0); round-to-nearest (v*255+511)/1023 to opaque RGBA8 without log conversion; encode deterministic big-endian V4.5 at offset 2048 with zeroed metadata, (R<<22)|(G<<12)|(B<<2) words, alpha dropped opaque, exact 8-bit roundtrip |
 | DDS | Input/output <=256 MiB (encode includes 128-byte header); side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB | Top-level mip only; legacy DDPF_RGB 8/16/24/32-bit masks (A8R8G8B8/X8R8G8B8/A8B8G8R8/X8B8G8R8/R8G8B8/B8G8R8/R5G6B5/A1R5G5B5/A4R4G4B4/generic), L8, A8; FourCC DXT1/BC1, DXT3/BC2, DXT5/BC3, ATI1/BC4U, ATI2/BC5U; DX10 R8G8B8A8/B8G8R8A8/B8G8R8X8 UNORM/SRGB, BC1/BC2/BC3 UNORM/SRGB, BC4_UNORM, BC5_UNORM, BC6H_UF16/SF16 (95/96), BC7_UNORM/SRGB (98/99); BC7 all 8 BPTC modes straight-alpha RGBA8 (reserved all-zero mode transparent black, OPAQUE alpha mode forces 255), BC6H all 14 endpoint modes opaque RGBA8 via bounded half-float linear-to-sRGB conversion (values <=0/NaN clip 0, >=1/infinity clip 255; reserved modes opaque black); strict block bounds/odd crop; encode deterministic uncompressed A8R8G8B8 BGRA preserving straight alpha; signed BC4S/BC4_SNORM/BC5_SNORM, cubemaps/volume/arrays/premultiplied/unsupported formats `unsupported`, malformed/truncated `decode`; probe dimensions/codec `dds` + `video_bits_per_pixel`/`video_pixel_format`/`image_compression` |
-| KTX2 | Input/output <=256 MiB (encode includes 196-byte prefix); side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB | Uncompressed 2D single-face non-array non-3D `typeSize` 1 textures: R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50); block-compressed BC1_RGB_UNORM/SRGB (131/132), BC1_RGBA_UNORM/SRGB (133/134), BC3_UNORM/SRGB (137/138), BC4_UNORM (139), BC5_UNORM (141), BC6H_UFLOAT/SFLOAT (143/144), BC7_UNORM/SRGB (145/146) with BC1A/BC3/BC4/BC5/BC6H/BC7 DFD color models, 4x4x1 blocks, 64-bit samples for BC1A/BC3/BC4/BC5, 128-bit channel-0 sample for BC6H/BC7 (BC6H `RED` sample FLOAT 0x80 range 0..=0x3F800000 or FLOAT|SIGNED 0xC0 range 0xBF800000..=0x3F800000; BC7 `RED` sample no qualifier range 0..=UINT32_MAX), 8/16-byte planes, per-level expected sizes with level dimensions max(1, base >> level), block-aligned levels and partial-block crop; strict identifier/header/level-index/DFD/KVD validation; level 0 output only (trailing mip entries dimension/size/bounds/alignment/overlap-validated, ignored); SRGB formats require SRGB transfer + linear alpha samples where an alpha sample exists; BC7 straight alpha (reserved all-zero mode transparent black), BC6H opaque alpha via bounded half-float linear-to-sRGB clamping (reserved modes opaque black); missing channels 0/alpha 255; encode deterministic uncompressed VK_FORMAT_R8G8B8A8_UNORM (37) preserving straight alpha; BasisLZ/Zstandard/ZLIB/other supercompression, vkFormat 0/other (BC4_SNORM/BC5_SNORM/ETC/ASTC), premultiplied alpha, 1D/3D/array/cubemaps/limits `unsupported`; malformed/truncated/DFD/level-index/KVD errors `decode`; probe dimensions/codec `ktx2` + `image_vk_format`/`image_type_size`/`image_mip_levels`/`video_bits_per_pixel`/`video_pixel_format`/`image_compression` |
+| KTX2 | Input/output <=256 MiB (encode includes 196-byte prefix); side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB | Uncompressed 2D single-face non-array non-3D `typeSize` 1 textures: R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50); block-compressed BC1_RGB_UNORM/SRGB (131/132), BC1_RGBA_UNORM/SRGB (133/134), BC3_UNORM/SRGB (137/138), BC4_UNORM (139), BC5_UNORM (141), BC6H_UFLOAT/SFLOAT (143/144), BC7_UNORM/SRGB (145/146), ETC2_R8G8B8_UNORM/SRGB (147/148), ETC2_R8G8B8A8_UNORM/SRGB (151/152) with BC1A/BC3/BC4/BC5/BC6H/BC7/ETC2 DFD color models, 4x4x1 blocks, 64-bit samples for BC1A/BC3/BC4/BC5 and ETC2 (ETC2 RGB COLOR channel 2; ETC2 RGBA LINEAR-qualified ALPHA channel 15 at offset 0 plus COLOR channel 2 at offset 64), 128-bit channel-0 sample for BC6H/BC7 (BC6H `RED` sample FLOAT 0x80 range 0..=0x3F800000 or FLOAT|SIGNED 0xC0 range 0xBF800000..=0x3F800000; BC7 `RED` sample no qualifier range 0..=UINT32_MAX), 8/16-byte planes, per-level expected sizes with level dimensions max(1, base >> level), block-aligned levels and partial-block crop; strict identifier/header/level-index/DFD/KVD validation; level 0 output only (trailing mip entries dimension/size/bounds/alignment/overlap-validated, ignored); SRGB formats require SRGB transfer + linear alpha samples where an alpha sample exists; BC7 straight alpha (reserved all-zero mode transparent black), BC6H opaque alpha via bounded half-float linear-to-sRGB clamping (reserved modes opaque black), ETC2 ETC1 individual/differential + ETC2 T/H/planar RGB with opaque alpha (RGB) or straight EAC alpha (RGBA); missing channels 0/alpha 255; encode deterministic uncompressed VK_FORMAT_R8G8B8A8_UNORM (37) preserving straight alpha; BasisLZ/Zstandard/ZLIB/other supercompression, vkFormat 0/other (BC4_SNORM/BC5_SNORM/BC2/ETC2 punchthrough 149/150/EAC_R11 153/154/EAC_R11G11 155/156/ASTC), premultiplied alpha, 1D/3D/array/cubemaps/limits `unsupported`; malformed/truncated/DFD/level-index/KVD errors `decode`; probe dimensions/codec `ktx2` + `image_vk_format`/`image_type_size`/`image_mip_levels`/`video_bits_per_pixel`/`video_pixel_format`/`image_compression` |
 | Radiance HDR | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; linear RGBA f32 working buffer <=256 MiB (<=16,777,216 px); RGBA8 output <=256 MiB | RGBE/XYZE headers, signed X/Y order normalization, new-style RLE and old-style/raw; RGBE/XYZE -> linear f32 RGBA (alpha 1.0); RGBA8 clamp + sRGB OETF + alpha=1; deterministic RGBE encode (RLE widths 8..=32767 else raw), alpha discarded; malformed/truncated/trailing `decode`, unsupported FORMAT/limits `unsupported`; probe dimensions/codec `hdr` |
 | ICNS | Input/output <=256 MiB; <=256 entries; side <=16,384 px; pixels <=64 Mi; RGBA8 output <=256 MiB | PNG entries `icp4`..`ic14`; legacy ARGB (`ic04`/`ic05`), RGB RLE (`is32`/`il32`/`ih32`/`it32`, legacy `icp4`/`icp5`), masks (`s8mk`/`l8mk`/`h8mk`/`t8mk`); selection largest area, highest depth (PNG/ARGB=32, RGB=24), lowest index; encode single PNG entry for square sides 16..=1024; malformed/truncated/trailing `decode`, JPEG 2000/unsupported entries/limits `unsupported`; probe selected dimensions/codec `icns` |
 | AVIF | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA8 output <=256 MiB; <=4096 items/properties/extents | Single primary `av01` still item (8-bit 4:2:0; `colr` nclx BT.709/BT.601 limited/full, default BT.709 limited) plus optional monochrome full-range alpha auxiliary item; encode deterministic still AVIF (primary BT.709 limited 4:2:0 + optional alpha, quality 1..=100); animated `avis`/tracks, HEIF/HEIC (separate heif codec), 10/12-bit, HDR transfer/primaries, 4:2:2/4:4:4/identity, monochrome primary, grid/overlay/derived items, external/idat storage, unknown essential properties `unsupported`; malformed/truncated/trailing/outside-mdat `decode`; probe dimensions/codec `avif` |
@@ -1846,7 +1868,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   `sample_frames`/`duration_ms`, additive `stream_count` for Ogg, additive PNG
   `image_bits_per_channel`/`image_color_type` (IHDR bit depth and color type), additive DDS
   `video_bits_per_pixel`/`video_pixel_format`/`image_compression` (`raw`, `bc1`..`bc5`, `bc6h`, or `bc7`), additive KTX2
-  `image_vk_format`/`image_type_size`/`image_mip_levels`/`video_pixel_format`/`image_compression` (`raw`, `bc1`, `bc3`, `bc4`, `bc5`, `bc6h`, or `bc7`), additive
+  `image_vk_format`/`image_type_size`/`image_mip_levels`/`video_pixel_format`/`image_compression` (`raw`, `bc1`, `bc3`, `bc4`, `bc5`, `bc6h`, `bc7`, `etc2`, or `etc2a`), additive
   `image_channels` (QOI 3|4; PCX 1 indexed/3 rgb/4 rgba; PICT 1 grayscale-indexed/3 rgb/4 rgba; Sun Raster 1 for 1/8-bit, 3 for 24-bit, 4 for 32-bit; SGI RGB 1/2/3/4; XWD 3 rgb/1 indexed-grayscale; Netpbm source
   component count; PSD header channel count), `image_colorspace` (QOI
   `srgb`|`linear`; null for other formats),
@@ -2044,13 +2066,16 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   `video_bits_per_pixel`/`video_pixel_format`/`image_compression`), and engine
   `ktx2` image assets (`image_ktx2`). Decode supports bounded 2D single-face
   uncompressed 8-bit R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB and block-compressed
-  BC1_RGB/BC1_RGBA/BC3/BC4/BC5/BC6H/BC7 UNORM/SRGB (BC6H `RED` sample
-  requires FLOAT qualifier 0x80 with range 0..=0x3F800000 for UFLOAT or
-  FLOAT|SIGNED 0xC0 with range 0xBF800000..=0x3F800000 for SFLOAT;
-  partial-block crop) with level 0 only; BasisLZ/Zstandard/ZLIB/other supercompression,
-  VK_FORMAT_UNDEFINED, other vkFormat values (BC2/BC4_SNORM/BC5_SNORM/ETC/
-  ASTC), premultiplied alpha, 1D/3D/array/cubemaps, and limits fail typed
-  `unsupported`. Encode is deterministic uncompressed VK_FORMAT_R8G8B8A8_UNORM
+  BC1_RGB/BC1_RGBA/BC3/BC4/BC5/BC6H/BC7/ETC2 UNORM/SRGB (147/148/151/152;
+  ETC2_R8G8B8 decodes ETC1 individual/differential plus ETC2 T/H/planar to
+  opaque RGBA8, ETC2_R8G8B8A8 decodes EAC alpha plus ETC2 color to straight
+  RGBA8; BC6H `RED` sample requires FLOAT qualifier 0x80 with range
+  0..=0x3F800000 for UFLOAT or FLOAT|SIGNED 0xC0 with range
+  0xBF800000..=0x3F800000 for SFLOAT; partial-block crop) with level 0 only;
+  BasisLZ/Zstandard/ZLIB/other supercompression, VK_FORMAT_UNDEFINED, other
+  vkFormat values (BC2/BC4_SNORM/BC5_SNORM/ETC2_R8G8B8A1 punchthrough 149/150/
+  EAC_R11 153/154/EAC_R11G11 155/156/ASTC), premultiplied alpha,
+  1D/3D/array/cubemaps, and limits fail typed `unsupported`. Encode is deterministic uncompressed VK_FORMAT_R8G8B8A8_UNORM
   (37) preserving straight alpha; KTX2 is not a render output extension.
 - `codec vp8`, `codec av1`, `codec hevc`, `codec prores`, `codec theora`:
   encode a PNG sequence directory to `.ivf` (VP8; AV1 also writes `.ivf`),
