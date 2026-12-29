@@ -310,12 +310,12 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
 ## Media and codec facts (M24-M26)
 
 - Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `avif`, `heic`, `heif`, `qoi`, `pnm`, `ppm`, `pgm`, `pbm`, `pam`, `psd`, `pcx`, `pict`, `pct`, `dpx`, `cin`, `emf`, `wmf`, `xwd`, `ras`, `sun`, `sgi`, `rgb`, `bw`, `rgba`, `glb`, `gltf`,
-  `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `oga`, `opus`. PNG/JPEG/HEIC/HEIF and
+  `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `oga`, `opus`, `m4a`. PNG/JPEG/HEIC/HEIF and
   single-frame GIF/WebP are still; multi-frame GIF/WebP store all
   frames/delays/loop metadata, select frames deterministically at playhead
   time (image nodes) or clip source time (timeline image clips), hold the last
   frame after finite loops, and include frames/timing in the asset cache hash.
-  MP3/FLAC/Ogg Opus/Vorbis/FLAC are audio assets for timeline mixing and `audio
+  MP3/FLAC/Ogg Opus/Vorbis/FLAC, FLAC/ALAC/Opus-in-MP4/M4A are audio assets for timeline mixing and `audio
   analyze`.
 - Render formats: `.mp4` (H.264/AAC or PCM, HEVC with `--video-codec hevc`,
   or AV1 with `--video-codec av1` plus AAC-LC/HE-AAC), `.png` (one frame), `.jpg`/
@@ -347,7 +347,14 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   (`--codec flac` with `.m4a`/`.mp4`, audio-only fLaC/dfLa, probe adds
   `audio_bits_per_sample`), ALAC 16/24-bit mono/stereo 8-192 kHz and
   ALAC-in-MP4/M4A (`codec alac`/`--codec alac`, audio-only `alac` entry and
-  magic cookie, probe adds `audio_bits_per_sample`), Vorbis/FLAC
+  magic cookie, probe adds `audio_bits_per_sample`), Opus-in-MP4/M4A (`--codec opus`
+  on `.m4a`/`.mp4`; audio-only `Opus` + version-0 big-endian `dOps`, one 20 ms
+  packet per sample, 48000 timescale, `stts` 960-sample durations with trimmed
+  final sample, pre-skip 120, bounded decode with pre-skip/trailing trim; `.m4a`
+  `M4A `/`isom`/`mp42`, `.mp4` `isom`/`isom`/`mp41`; labels `opus-m4a`/`opus-mp4`;
+  probe reports `audio_codec: opus`, rate 48000, no bits per sample and
+  pre-skip-trimmed frames/duration; 48 kHz PCM16 1-8ch, <=256 MiB/64M samples/
+  1M MP4 samples; no video+Opus MP4 mux), Vorbis/FLAC
   decode 1-8ch (multiplexed CLI decode selects first logical stream; FLAC
   decode preserves PCM bit depth); HE-AAC v1 ADTS/M4A/MP4 (`codec heaac`, `--bitrate` 8..=192
   default 96; no gapless edit-list trim); MP3 CBR/VBR with gapless LAME trim; FLAC extended 8/16/24/32-bit
@@ -356,8 +363,8 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   `codec jpeg`, `codec ogg`, `codec convert`, `codec gif`, `codec webp`,
   `codec mp3`, `codec flac`, `codec alac`, `codec heaac`, `codec vp8|av1|hevc|prores|theora`,
   `codec probe` (format + `info` labels), `codec frames`; `codec convert`
-  defaults JPEG 85 / Ogg 80 / MP3 192 / HE-AAC 96, strict flag applicability
-  (`--quality` JPEG/Ogg, `--bitrate` MP3/AAC, `--codec` Ogg/FLAC-in-MP4/ALAC-in-MP4, `--bit-depth 8|16`
+  defaults JPEG 85 / Ogg 80 / Opus-in-MP4 80 / MP3 192 / HE-AAC 96, strict flag applicability
+  (`--quality` JPEG/Ogg/Opus-in-MP4, `--bitrate` MP3/AAC, `--codec` Ogg/FLAC-in-MP4/ALAC-in-MP4/Opus-in-MP4, `--bit-depth 8|16`
   for `.png` targets; 16-bit PNG preserve/upsample/HDR clamp+sRGB OETF),
   inapplicable flags typed errors; probe adds PNG `image_bits_per_channel`/
   `image_color_type`, KTX2 `image_vk_format`/`image_type_size`/`image_mip_levels`, and QOI/Netpbm/PSD/PCX/PICT/DPX/Cineon/XWD/Sun Raster/SGI RGB `image_channels` (PICT 1 grayscale-indexed/3 rgb/4 rgba; plus QOI `image_colorspace`, Netpbm/PSD/PCX/PICT/SGI RGB `image_color_type`, PCX/PICT/SGI RGB `image_compression`, Sun Raster/SGI RGB/XWD `video_bits_per_pixel`, XWD rgb/indexed/grayscale/blackandwhite + channels 3/1 + raw compression, DPX bits 8/10/16 + grayscale/rgb/rgba + channels 1/3/4 + raw compression + `video_bits_per_pixel` bit_size*channels, Cineon bits 10 + rgb + channels 3 + raw compression + `video_bits_per_pixel` 30, EMF/WMF bits 8 + rgba + channels 4 + `image_compression` metafile + `video_bits_per_pixel` 32 (WMF probe falls back to format `wmf` without `info` when unsupported), SGI RGB bits 8 + channels 1/2/3/4 grayscale/grayscale_alpha/rgb/rgba + raw/rle + video_bits_per_pixel 8/16/24/32, and PSD `image_color_mode`/`image_compression`). See `docs/codecs.md`.
