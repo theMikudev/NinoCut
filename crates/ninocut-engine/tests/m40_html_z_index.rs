@@ -299,7 +299,7 @@ fn z_index_auto_does_not_create_stacking_context_and_ties_keep_document_order() 
     </style><body><div id="parent"><div id="child"></div></div><div id="sibling"></div></body>"#;
     let (_, _, frame) = render_markup(&cpu, "z-auto-no-context", markup, size);
     assert_pixel_near(
-        &frame,
+        &frame.frame,
         60,
         50,
         [0, 255, 0, 255],
@@ -377,7 +377,7 @@ fn z_index_nested_stacking_contexts_paint_atomically() {
     </style><body><div id="outer"><div id="inner"></div></div><div id="above"></div></body>"#;
     let (_, _, frame) = render_markup(&cpu, "z-atomic-above", markup, size);
     assert_pixel_near(
-        &frame,
+        &frame.frame,
         60,
         50,
         [0, 0, 255, 255],
@@ -393,7 +393,7 @@ fn z_index_nested_stacking_contexts_paint_atomically() {
     </style><body><div id="outer"><div id="inner"></div></div><div id="below"></div></body>"#;
     let (_, _, frame) = render_markup(&cpu, "z-atomic-below", markup, size);
     assert_pixel_near(
-        &frame,
+        &frame.frame,
         60,
         50,
         [0, 255, 0, 255],
@@ -432,7 +432,7 @@ fn z_index_applies_to_flex_and_grid_items_but_not_unpositioned_flow_boxes() {
     </style><body><div id="static"></div><div id="later"></div></body>"#;
     let (_, _, frame) = render_markup(&cpu, "z-static-noop", markup, size);
     assert_pixel_near(
-        &frame,
+        &frame.frame,
         40,
         40,
         [0, 0, 255, 255],
@@ -466,7 +466,7 @@ fn z_index_composes_with_opacity_transform_visibility_and_forced_states() {
     </style><body><div id="parent"><div id="child"></div></div><div id="sibling"></div></body>"#;
     let (_, _, frame) = render_markup(&cpu, "z-opacity-context", markup, size);
     assert_pixel_near(
-        &frame,
+        &frame.frame,
         60,
         50,
         [0, 0, 255, 255],
@@ -482,7 +482,7 @@ fn z_index_composes_with_opacity_transform_visibility_and_forced_states() {
     </style><body><div id="parent"><div id="child"></div></div><div id="sibling"></div></body>"#;
     let (_, _, frame) = render_markup(&cpu, "z-opacity-auto-context", markup, size);
     assert_pixel_near(
-        &frame,
+        &frame.frame,
         60,
         50,
         [0, 0, 255, 255],
@@ -507,7 +507,7 @@ fn z_index_composes_with_opacity_transform_visibility_and_forced_states() {
     </style><body><div id="hidden"><div id="child"></div></div><div id="sibling"></div></body>"#;
     let (_, _, frame) = render_markup(&cpu, "z-visibility", markup, size);
     assert_pixel_near(
-        &frame,
+        &frame.frame,
         60,
         50,
         [0, 255, 0, 255],
@@ -515,7 +515,7 @@ fn z_index_composes_with_opacity_transform_visibility_and_forced_states() {
         "visible descendant inside hidden z=5 context paints above sibling z=2",
     );
     assert_pixel_near(
-        &frame,
+        &frame.frame,
         100,
         80,
         [0, 0, 255, 255],
