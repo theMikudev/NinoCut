@@ -207,10 +207,20 @@ fn build_dfd(spec: &FormatSpec) -> Vec<u8> {
         push_u32(&mut dfd, u32::from(compressed.block_bytes));
         push_u32(&mut dfd, 0);
         for &(bit_offset, bit_length, channel) in compressed.samples {
-            let channel_byte = if channel == 15 && spec.srgb {
-                channel | 0x10
-            } else {
-                channel
+            let (channel_byte, sample_lower, sample_upper) = match spec.vk_format {
+                // Canonical Khronos KTX-Software BC6H DFDs: FLOAT for UFLOAT
+                // (0..=1.0) and FLOAT|SIGNED for SFLOAT (-1.0..=1.0).
+                143 => (channel | 0x80, 0, 0x3F80_0000u32),
+                144 => (channel | 0xC0, 0xBF80_0000u32, 0x3F80_0000),
+                _ => (
+                    if channel == 15 && spec.srgb {
+                        channel | 0x10
+                    } else {
+                        channel
+                    },
+                    0,
+                    u32::MAX,
+                ),
             };
             push_u32(
                 &mut dfd,
@@ -219,8 +229,8 @@ fn build_dfd(spec: &FormatSpec) -> Vec<u8> {
                     | (u32::from(channel_byte) << 24),
             );
             push_u32(&mut dfd, 0);
-            push_u32(&mut dfd, 0);
-            push_u32(&mut dfd, u32::MAX);
+            push_u32(&mut dfd, sample_lower);
+            push_u32(&mut dfd, sample_upper);
         }
     } else {
         push_u32(&mut dfd, 1 | (1 << 8) | (transfer << 16));
@@ -1213,6 +1223,33 @@ fn ktx2_decodes_bc6h_and_bc7_blocks_and_validation() {
     let mut bad = bc6h.clone();
     bad[OFF_DFD_WORD2] = 134;
     expect_decode(decode_ktx2(&bad), "color model");
+    let mut bad = bc6h.clone();
+    bad[OFF_DFD_SAMPLE0 + 3] = 0;
+    expect_decode(decode_ktx2(&bad), "channel/qualifiers");
+    let mut bad = bc6h.clone();
+    bad[OFF_DFD_SAMPLE0 + 3] = 0xC0;
+    expect_decode(decode_ktx2(&bad), "channel/qualifiers");
+    let mut bad = bc6h.clone();
+    bad[OFF_DFD_SAMPLE0 + 8] = 1;
+    expect_decode(decode_ktx2(&bad), "range");
+    let mut bad = bc6h.clone();
+    put_u32(&mut bad, OFF_DFD_SAMPLE0 + 12, 0x3F80_0001);
+    expect_decode(decode_ktx2(&bad), "range");
+
+    let bc6h_sfloat = build_ktx2(144, 4, 4, &sf16_block);
+    assert!(decode_ktx2(&bc6h_sfloat).is_ok());
+    let mut bad = bc6h_sfloat.clone();
+    bad[OFF_DFD_SAMPLE0 + 3] = 0x80;
+    expect_decode(decode_ktx2(&bad), "channel/qualifiers");
+    let mut bad = bc6h_sfloat.clone();
+    put_u32(&mut bad, OFF_DFD_SAMPLE0 + 8, 0);
+    expect_decode(decode_ktx2(&bad), "range");
+    let mut bad = bc6h_sfloat.clone();
+    put_u32(&mut bad, OFF_DFD_SAMPLE0 + 8, 0xBF7F_FFFF);
+    expect_decode(decode_ktx2(&bad), "range");
+    let mut bad = bc6h_sfloat.clone();
+    put_u32(&mut bad, OFF_DFD_SAMPLE0 + 12, u32::MAX);
+    expect_decode(decode_ktx2(&bad), "range");
 
     let bc7_unorm = build_ktx2(145, 4, 4, &bc7_block);
     assert!(decode_ktx2(&bc7_unorm).is_ok());

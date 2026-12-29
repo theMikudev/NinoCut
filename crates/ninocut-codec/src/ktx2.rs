@@ -17,7 +17,9 @@
 //! texel block dimensions, bytesPlane, and samples (straight alpha), and sRGB
 //! vkFormats require the SRGB transfer function (with LINEAR-qualified alpha
 //! samples for formats whose DFD carries an alpha sample; the single
-//! BC6H/BC7 block sample is channel 0 with no qualifier). BC blocks reuse the DDS decoders: BC1_RGB's special value is
+//! BC7 block sample is channel 0 with no qualifier, the BC6H_UFLOAT sample
+//! carries the FLOAT qualifier with range 0..=1.0, and the BC6H_SFLOAT sample
+//! carries FLOAT|SIGNED with range -1.0..=1.0). BC blocks reuse the DDS decoders: BC1_RGB's special value is
 //! opaque black while BC1_RGBA's is transparent; BC3 decodes color and
 //! interpolated alpha; BC4 outputs `[r,0,0,255]`; BC5 outputs `[r,g,0,255]`;
 //! BC7 decodes all eight modes to straight-alpha RGBA8; BC6H decodes all
@@ -107,6 +109,8 @@ const KHR_DF_TRANSFER_LINEAR: u8 = 1;
 const KHR_DF_TRANSFER_SRGB: u8 = 2;
 const KHR_DF_FLAG_ALPHA_PREMULTIPLIED: u8 = 1;
 const KHR_DF_SAMPLE_DATATYPE_LINEAR: u8 = 0x10;
+const KHR_DF_SAMPLE_DATATYPE_SIGNED: u8 = 0x40;
+const KHR_DF_SAMPLE_DATATYPE_FLOAT: u8 = 0x80;
 const KHR_DF_CHANNEL_RED: u8 = 0;
 const KHR_DF_CHANNEL_GREEN: u8 = 1;
 const KHR_DF_CHANNEL_BLUE: u8 = 2;
@@ -184,21 +188,29 @@ struct Ktx2ExpectedSample {
     bit_offset: u16,
     bit_length: u8,
     channel: u8,
+    qualifiers: u8,
+    sample_lower: u32,
     sample_upper: u32,
 }
 
 const KTX2_BLOCK_SAMPLE_UPPER: u32 = u32::MAX;
+const KTX2_FLOAT_ONE: u32 = 0x3F80_0000;
+const KTX2_FLOAT_NEGATIVE_ONE: u32 = 0xBF80_0000;
 
 static KTX2_BC1_RGB_SAMPLES: [Ktx2ExpectedSample; 1] = [Ktx2ExpectedSample {
     bit_offset: 0,
     bit_length: 64,
     channel: KHR_DF_CHANNEL_RED,
+    qualifiers: 0,
+    sample_lower: 0,
     sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
 }];
 static KTX2_BC1_RGBA_SAMPLES: [Ktx2ExpectedSample; 1] = [Ktx2ExpectedSample {
     bit_offset: 0,
     bit_length: 64,
     channel: KHR_DF_CHANNEL_BC1A_ALPHA,
+    qualifiers: 0,
+    sample_lower: 0,
     sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
 }];
 static KTX2_BC3_SAMPLES: [Ktx2ExpectedSample; 2] = [
@@ -206,12 +218,16 @@ static KTX2_BC3_SAMPLES: [Ktx2ExpectedSample; 2] = [
         bit_offset: 0,
         bit_length: 64,
         channel: KHR_DF_CHANNEL_ALPHA,
+        qualifiers: 0,
+        sample_lower: 0,
         sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
     },
     Ktx2ExpectedSample {
         bit_offset: 64,
         bit_length: 64,
         channel: KHR_DF_CHANNEL_RED,
+        qualifiers: 0,
+        sample_lower: 0,
         sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
     },
 ];
@@ -219,6 +235,8 @@ static KTX2_BC4_SAMPLES: [Ktx2ExpectedSample; 1] = [Ktx2ExpectedSample {
     bit_offset: 0,
     bit_length: 64,
     channel: KHR_DF_CHANNEL_RED,
+    qualifiers: 0,
+    sample_lower: 0,
     sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
 }];
 static KTX2_BC5_SAMPLES: [Ktx2ExpectedSample; 2] = [
@@ -226,25 +244,41 @@ static KTX2_BC5_SAMPLES: [Ktx2ExpectedSample; 2] = [
         bit_offset: 0,
         bit_length: 64,
         channel: KHR_DF_CHANNEL_RED,
+        qualifiers: 0,
+        sample_lower: 0,
         sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
     },
     Ktx2ExpectedSample {
         bit_offset: 64,
         bit_length: 64,
         channel: KHR_DF_CHANNEL_GREEN,
+        qualifiers: 0,
+        sample_lower: 0,
         sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
     },
 ];
-static KTX2_BC6H_SAMPLES: [Ktx2ExpectedSample; 1] = [Ktx2ExpectedSample {
+static KTX2_BC6H_UFLOAT_SAMPLES: [Ktx2ExpectedSample; 1] = [Ktx2ExpectedSample {
     bit_offset: 0,
     bit_length: 128,
     channel: KHR_DF_CHANNEL_RED,
-    sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
+    qualifiers: KHR_DF_SAMPLE_DATATYPE_FLOAT,
+    sample_lower: 0,
+    sample_upper: KTX2_FLOAT_ONE,
+}];
+static KTX2_BC6H_SFLOAT_SAMPLES: [Ktx2ExpectedSample; 1] = [Ktx2ExpectedSample {
+    bit_offset: 0,
+    bit_length: 128,
+    channel: KHR_DF_CHANNEL_RED,
+    qualifiers: KHR_DF_SAMPLE_DATATYPE_FLOAT | KHR_DF_SAMPLE_DATATYPE_SIGNED,
+    sample_lower: KTX2_FLOAT_NEGATIVE_ONE,
+    sample_upper: KTX2_FLOAT_ONE,
 }];
 static KTX2_BC7_SAMPLES: [Ktx2ExpectedSample; 1] = [Ktx2ExpectedSample {
     bit_offset: 0,
     bit_length: 128,
     channel: KHR_DF_CHANNEL_RED,
+    qualifiers: 0,
+    sample_lower: 0,
     sample_upper: KTX2_BLOCK_SAMPLE_UPPER,
 }];
 
@@ -324,9 +358,8 @@ impl Ktx2Format {
             VK_FORMAT_BC3_UNORM_BLOCK | VK_FORMAT_BC3_SRGB_BLOCK => &KTX2_BC3_SAMPLES[..],
             VK_FORMAT_BC4_UNORM_BLOCK => &KTX2_BC4_SAMPLES[..],
             VK_FORMAT_BC5_UNORM_BLOCK => &KTX2_BC5_SAMPLES[..],
-            VK_FORMAT_BC6H_UFLOAT_BLOCK | VK_FORMAT_BC6H_SFLOAT_BLOCK => {
-                &KTX2_BC6H_SAMPLES[..]
-            }
+            VK_FORMAT_BC6H_UFLOAT_BLOCK => &KTX2_BC6H_UFLOAT_SAMPLES[..],
+            VK_FORMAT_BC6H_SFLOAT_BLOCK => &KTX2_BC6H_SFLOAT_SAMPLES[..],
             VK_FORMAT_BC7_UNORM_BLOCK | VK_FORMAT_BC7_SRGB_BLOCK => &KTX2_BC7_SAMPLES[..],
             _ => &[],
         }
@@ -806,7 +839,8 @@ fn parse_dfd(dfd: &[u8], format: Ktx2Format) -> Result<(), CodecError> {
                     } else {
                         0
                     };
-                    let expected_byte = expected_sample.channel | qualifiers;
+                    let expected_byte =
+                        expected_sample.channel | qualifiers | expected_sample.qualifiers;
                     if channel_byte != expected_byte {
                         return Err(CodecError::Decode(format!(
                             "KTX2 DFD sample {sample_index} channel/qualifiers 0x{channel_byte:02X} does not match expected 0x{expected_byte:02X} for block-compressed {}",
@@ -819,10 +853,10 @@ fn parse_dfd(dfd: &[u8], format: Ktx2Format) -> Result<(), CodecError> {
                             format.name
                         )));
                     }
-                    if lower != 0 || upper != expected_sample.sample_upper {
+                    if lower != expected_sample.sample_lower || upper != expected_sample.sample_upper {
                         return Err(CodecError::Decode(format!(
-                            "KTX2 DFD sample {sample_index} range must be 0..={} for block-compressed {}",
-                            expected_sample.sample_upper, format.name
+                            "KTX2 DFD sample {sample_index} range must be {}..={} for block-compressed {}",
+                            expected_sample.sample_lower, expected_sample.sample_upper, format.name
                         )));
                     }
                 }
