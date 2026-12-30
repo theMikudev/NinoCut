@@ -1,6 +1,6 @@
 ---
 name: ninocut-visual-inspection
-description: Verify NinoCut frames and timelines with metadata, sampled animation values (inspect --values and animation evaluate), filtered node queries, font list/text measure/user fonts, codec probing with info metadata, full M26 codec/hardware/audio-compose/mastering checks, animated GIF/WebP assets, reference SSIM/PSNR comparisons, storyboard contact sheets, evidence packs, audio/timeline stats (WAV/MP3/AC-3/E-AC-3 decode-only v1/FLAC/Ogg/HE-AAC/containers), validation stats, and checkpoints.
+description: Verify NinoCut frames and timelines with metadata, sampled animation values (inspect --values and animation evaluate), filtered node queries, font list/text measure/user fonts, codec probing with info metadata, full M26 codec/hardware/audio-compose/mastering checks, animated GIF/WebP assets, reference SSIM/PSNR comparisons, storyboard contact sheets, evidence packs, audio/timeline stats (WAV/MP3/AC-3/E-AC-3/WavPack decode-only v1/FLAC/Ogg/HE-AAC/containers), validation stats, and checkpoints.
 ---
 
 # NinoCut Visual Inspection
@@ -185,16 +185,16 @@ ninocut audio analyze .\whoosh.wav --session-id <ID> --json
   inactive/effective visibility, and per-frame active node counts for timelines.
   Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `cur`, `xbm`, `xpm`, `pcx`, `pict`, `pct`, `dpx`, `cin`, `xwd`, `ras`, `sun`, `sgi`, `rgb`, `bw`, `rgba`,
   `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`, `glb`, `gltf`, `mp4`, `mkv`, `webm`, `avi`, `ogv`, `ivf`, `h264`, `hevc`, `h265`, `ts`, `flv`,
-  `wav`, `aiff`, `aif`, `aifc`, `caf`, `mp3`, `ac3`, `ec3`, `flac`, `ogg`, `oga`, `opus`. Multi-frame
+  `wav`, `aiff`, `aif`, `aifc`, `caf`, `mp3`, `ac3`, `ec3`, `wv`, `flac`, `ogg`, `oga`, `opus`. Multi-frame
   GIF/WebP assets carry all frames/delays/loop metadata and select frames at
   playhead/source time (finite loops hold last frame).
 - `timeline audio` reports audio tracks/clips (asset availability, gain, pan,
   solo, mute, fades, unsupported speed warnings), mix peak/RMS/integrated
   LUFS/clipping, and warnings. Pan is linear balance, fades are linear, mix
   clamps ±1, speed ≠ 1 is skipped with `timeline_audio_speed`. Audio assets may
-  be WAV/RF64, AIFF/AIFC, CAF lpcm, MP3, raw AC-3/E-AC-3 (decode-only v1; `.ac3` kind `audio_ac3`, `.ec3` kind `audio_eac3`; mono through 5.1 WAV/SMPTE order without downmix, E-AC-3 primary substream 0 only)/FLAC/Ogg Opus/Vorbis/FLAC, FLAC/ALAC/Opus-in-MP4/M4A.
+  be WAV/RF64, AIFF/AIFC, CAF lpcm, MP3, raw AC-3/E-AC-3 (decode-only v1; `.ac3` kind `audio_ac3`, `.ec3` kind `audio_eac3`; mono through 5.1 WAV/SMPTE order without downmix, E-AC-3 primary substream 0 only), raw WavPack (decode-only lossless v1; `.wv` kind `audio_wavpack`; pure-Rust `wavicle` 0.1.0, block versions 0x402..=0x410, mono/stereo, 16/24/32-bit integer PCM and 32-bit float to deterministic PCM16, no encoder)/FLAC/Ogg Opus/Vorbis/FLAC, FLAC/ALAC/Opus-in-MP4/M4A.
 - `audio analyze <FILE>` accepts WAV/RF64 (PCM, IEEE float, extensible),
-  AIFF/AIFC, CAF lpcm, MP3, raw AC-3/E-AC-3 (decode-only v1), FLAC (including extended 8/16/24/32-bit 1-8 ch),
+  AIFF/AIFC, CAF lpcm, MP3, raw AC-3/E-AC-3 and raw WavPack (decode-only v1), FLAC (including extended 8/16/24/32-bit 1-8 ch),
   Ogg Opus/Vorbis/FLAC, HE-AAC ADTS/M4A/MP4, FLAC-in-MP4/M4A, ALAC-in-MP4/M4A,
   and Opus-in-MP4/M4A plus decoded audio
   streams from MP4, AVI, WebM, and Matroska containers. It reports sample
@@ -230,7 +230,7 @@ ninocut project export-html --session-id <ID> --frame 45 --fps 30 --backend cpu 
 ```
 
 Codec/asset inspection: `codec probe` recognizes png, png-sequence, gif,
-webp, jpeg, avif, heif, qoi, jxl, netpbm, psd, cur, xbm, xpm, pcx, pict, dpx, cineon, emf, wmf, xwd, sunraster, sgi, wav, avi, mp4, mkv, mp3, flac, ac3, eac3, aac-adts, ogg, ogg-theora, webm,
+webp, jpeg, avif, heif, qoi, jxl, netpbm, psd, cur, xbm, xpm, pcx, pict, dpx, cineon, emf, wmf, xwd, sunraster, sgi, wav, avi, mp4, mkv, mp3, flac, ac3, eac3, wavpack, aac-adts, ogg, ogg-theora, webm,
 matroska, ivf-vp8, ivf-av1, hevc, prores, and unknown (unknown files are
 reported as `unknown` by probe), and adds an additive `info` object with
 container, width/height, frame rate/count, duration, has_video/has_audio,
@@ -256,18 +256,18 @@ non-null info with video_codec hevc, dimensions, fps, frame count, and codec
 fields. `codec capabilities`
 (global, no session) reports supported formats including VP8/AV1/HEVC/ProRes/
 Theora/HE-AAC/WebP lossy+animated/JPEG CMYK+L16/Ogg Opus+Vorbis+FLAC encode+decode/
-FLAC-in-MP4/M4A (`flac-mp4`) encode+decode/ALAC-in-MP4/M4A (`alac-mp4`) encode+decode/Opus-in-MP4/M4A (`opus-mp4`) encode+decode/MP3 CBR+VBR/raw AC-3+E-AC-3 decode-only v1 (`ac3`/`eac3`; no encoder; 256 MiB coded/64M PCM/1M frames; E-AC-3 primary substream 0 only, AHT/enhanced coupling/stream type 3 typed unsupported)/extended FLAC/ALAC 16/24-bit, encode/decode availability, limits,
+FLAC-in-MP4/M4A (`flac-mp4`) encode+decode/ALAC-in-MP4/M4A (`alac-mp4`) encode+decode/Opus-in-MP4/M4A (`opus-mp4`) encode+decode/MP3 CBR+VBR/raw AC-3+E-AC-3 decode-only v1 (`ac3`/`eac3`; no encoder; 256 MiB coded/64M PCM/1M frames; E-AC-3 primary substream 0 only, AHT/enhanced coupling/stream type 3 typed unsupported)/raw WavPack decode-only v1 (`wavpack`; no encoder; pure-Rust `wavicle` 0.1.0, 256 MiB coded/64M PCM/1M blocks, block versions 0x402..=0x410, mono/stereo, 16/24/32-bit integer PCM and 32-bit float to deterministic PCM16, hybrid/lossy/DSD/.wvc/>2 channels/pre-4.0/8-bit/non-32-bit float typed unsupported)/extended FLAC/ALAC 16/24-bit, encode/decode availability, limits,
 `render_outputs`, and `hardware_acceleration`; `codec hardware --json`
 reports `available:false`, `supported:false`, reason, and `software_codecs`.
 `codec frames` decodes all new video containers (IVF VP8/AV1, HEVC Annex-B,
 ProRes MOV, Ogg Theora, AVI/MP4/WebM/Matroska MKV H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC) and animated GIF/WebP (all
 frames) plus JPEG/PNG to PNG sequences for inspection (JPEG -> one frame;
 16-bit PNG input stills are normalized to RGBA8 8-bit PNG frames via the high byte;
-audio-only Ogg typed error; raw AC-3/E-AC-3 are audio-only and rejected typed `invalid_argument`; `--audio WAV` only containers with audio,
+audio-only Ogg typed error; raw AC-3/E-AC-3 and raw WavPack are audio-only and rejected typed `invalid_argument`; `--audio WAV` only containers with audio,
 including ProRes MOV PCM16 audio extraction).
 Asset extensions include png, gif, webp, jpg, jpeg, avif, heic, heif, jxl, glb, gltf, mp4, webm,
-avi, mov, ogv, ivf, h264, hevc, ts, aiff, aif, aifc, caf, wav, mp3, ac3, ec3, flac, ogg, opus, m4a; multi-frame GIF/WebP store all frames/timing
-and animate on image nodes/timeline clips; CAF lpcm, WAV (including float/extensible/RF64), AIFF/AIFC, MP3, raw AC-3/E-AC-3 (decode-only v1; kinds `audio_ac3`/`audio_eac3`, E-AC-3 primary substream 0 only)/FLAC/Ogg Opus/Vorbis/FLAC, FLAC/ALAC/Opus-in-MP4/M4A as
+avi, mov, ogv, ivf, h264, hevc, ts, aiff, aif, aifc, caf, wav, mp3, ac3, ec3, wv, flac, ogg, opus, m4a; multi-frame GIF/WebP store all frames/timing
+and animate on image nodes/timeline clips; CAF lpcm, WAV (including float/extensible/RF64), AIFF/AIFC, MP3, raw AC-3/E-AC-3 and raw WavPack (decode-only v1; kinds `audio_ac3`/`audio_eac3`/`audio_wavpack`, E-AC-3 primary substream 0 only, WavPack `.wv` via pure-Rust `wavicle` 0.1.0, mono/stereo 16/24/32-bit integer and 32-bit float to deterministic PCM16, no encoder)/FLAC/Ogg Opus/Vorbis/FLAC, FLAC/ALAC/Opus-in-MP4/M4A as
 timeline/analysis audio; `audio analyze` also accepts extended FLAC,
 HE-AAC ADTS/M4A/MP4, FLAC/ALAC/Opus-in-MP4/M4A, and ProRes MOV PCM16 audio. Render outputs can be `.mp4` (H.264/AAC-LC/HE-AAC v1/PCM,
 HEVC with `--video-codec hevc`, or AV1 with `--video-codec av1` plus AAC-LC/HE-AAC), `.mkv` (Matroska H.264/HEVC/AV1/VP9 + optional AAC-LC/HE-AAC v1/Opus/FLAC), `.mov` (ProRes

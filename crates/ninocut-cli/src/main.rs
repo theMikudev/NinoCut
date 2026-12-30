@@ -1443,6 +1443,10 @@ pub(crate) fn decode_audio_supported(
             let audio = ninocut_codec::decode_eac3(bytes).map_err(codec_error)?;
             Ok(pcm(audio, "eac3"))
         }
+        ContainerFormat::WavPack => {
+            let audio = ninocut_codec::decode_wavpack(bytes).map_err(codec_error)?;
+            Ok(pcm(audio, "wavpack"))
+        }
         ContainerFormat::Mp4 => {
             let info = ninocut_codec::probe_media(bytes).map_err(codec_error)?;
             if info.audio_codec.as_deref() == Some("flac") {
@@ -1518,7 +1522,7 @@ pub(crate) fn decode_audio_supported(
         other => Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "unsupported audio container {:?}; supported audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, AC-3, E-AC-3, MP4, MPEG-TS, FLV, AVI, WebM, Matroska, and ProRes MOV audio streams",
+                "unsupported audio container {:?}; supported audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, AC-3, E-AC-3, WavPack, MP4, MPEG-TS, FLV, AVI, WebM, Matroska, and ProRes MOV audio streams",
                 other
             ),
         )),
@@ -1643,8 +1647,11 @@ fn decode_native_audio(
         ninocut_codec::ContainerFormat::Eac3 => ninocut_codec::decode_eac3(&bytes)
             .map(Some)
             .map_err(|error| error.to_string()),
+        ninocut_codec::ContainerFormat::WavPack => ninocut_codec::decode_wavpack(&bytes)
+            .map(Some)
+            .map_err(|error| error.to_string()),
         _ => Err(
-            "unsupported audio container; native decoding supports WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, AC-3, E-AC-3, MP4, MPEG-TS, FLV, AVI, WebM, Matroska, and ProRes MOV"
+            "unsupported audio container; native decoding supports WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, AC-3, E-AC-3, WavPack, MP4, MPEG-TS, FLV, AVI, WebM, Matroska, and ProRes MOV"
                 .to_string(),
         ),
     }
@@ -3080,6 +3087,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_coded_bytes": 268435456, "max_pcm_samples": 64000000, "max_frames": 1000000, "channels": "1..=6 (mono through 5.1)", "sample_rates": [16000, 22050, 24000, 32000, 44100, 48000], "blocks": [1, 2, 3, 6], "bsid": "11..=16"}
             },
             {
+                "name": "wavpack",
+                "container_format": "wavpack",
+                "kind": "audio",
+                "extensions": ["wv"],
+                "encode": false,
+                "decode": true,
+                "notes": "Decode-only raw WavPack (.wv) lossless v1 via pure-Rust wavicle 0.1.0: wvpk blocks version 0x402..=0x410, mono/stereo, integer 16/24/32-bit PCM and 32-bit float; deterministic PCM16 output. Every block header, sub-block, block stream contiguity, declared total sample count, CRC-32, and decoded sample magnitude is validated. Hybrid/lossy streams, DSD, correction-file (.wvc) signals, >2 channels, pre-4.0 versions, 8-bit integer/non-32-bit float formats, malformed/truncated/overrun/no-audio-block/trailing-data input, and limits return typed errors; no encoder and .wv is not a codec convert target.",
+                "limits": {"max_coded_bytes": 268435456, "max_pcm_samples": 64000000, "max_blocks": 1000000, "channels": "mono/stereo", "block_versions": "0x402..=0x410", "bit_depth": "16/24/32-bit integer PCM, 32-bit float"}
+            },
+            {
                 "name": "flac",
                 "container_format": "flac",
                 "kind": "audio",
@@ -3271,6 +3288,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
             "ProRes MOV (.mov) carries optional PCM16 little-endian audio (sowt version 0 or lpcm version 2 above 65535 Hz; 1-8 channels, 8000..=192000 Hz, <=64000000 sample frames, <=256 MiB PCM) on one soun track with no edit lists; codec prores --audio, codec frames --audio, codec convert audio extraction, audio analyze, timeline audio, and render .mov --audio use it. Compressed/encrypted audio entries, multiple audio tracks, multiple video tracks, and non-ProRes video tracks are rejected with typed errors; existing silent ProRes MOV outputs remain silent when no audio is supplied.",
             "HE-AAC v1 M4A/MP4 uses an explicit hierarchical SBR AudioSpecificConfig (AOT 5) in mp4a/esds and carries decoded encoder priming/flush frames without an edit-list trim; HE-AAC v2/PS and Vorbis >2-channel encoding remain unsupported.",
             "Raw AC-3 (.ac3, bsid 8..=10) and E-AC-3 (.ec3, bsid 11..=16) are decode-only v1 inputs: probe reports container/format ac3/eac3 and audio_codec ac3/eac3; codec convert decodes them to WAV/FLAC/AIFF/AIFC/CAF/MP3/Ogg/HE-AAC/M4A targets through the raw audio path (target encoder constraints apply) but rejects .ac3/.ec3 outputs with a typed decode-only error; audio analyze/master/effect and timeline/editor asset imports accept them (asset kinds audio_ac3/audio_eac3); codec frames rejects them as audio-only. E-AC-3 decodes only independent primary substream 0 (dependent substreams and further programs are skipped, so 7.1 decodes as 5.1); adaptive hybrid transform and enhanced coupling are unsupported.",
+            "Raw WavPack (.wv, block version 0x402..=0x410) is decode-only lossless v1: probe reports container/format wavpack and audio_codec wavpack; codec convert decodes mono/stereo 16/24/32-bit PCM and 32-bit float streams to WAV/FLAC/AIFF/AIFC/CAF/MP3/Ogg/HE-AAC/M4A targets through the raw audio path (target encoder constraints apply) but rejects .wv outputs with a typed decode-only error; audio analyze/master/effect and timeline/editor asset imports accept it (asset kind audio_wavpack); codec frames rejects it as audio-only. Hybrid/lossy streams, DSD, .wvc/correction data, >2 channels, pre-4.0 block versions, 8-bit/non-32-bit float formats, malformed/truncated/overrun/no-audio-block/trailing-data input, and limits return typed unsupported/decode errors; no encoder.",
             "CAF (.caf) provides lpcm integer/float audio; WAV decode accepts IEEE float tag 3, WAVE_FORMAT_EXTENSIBLE (PCM/float GUID, validated channel mask), and RF64/ds64 bounded to 256 MiB; CLI codec convert .wav remains PCM16 and .caf preserves decoded integer PCM bit depth.",
             "Raw H.264 Annex-B (.h264) is written by codec h264 when the output extension is .h264 with audio flags rejected, decoded by codec frames, labeled h264 by codec probe, and accepted as scene/timeline video assets; its SPS VUI timing reports rational fps when present and odd dimensions use SEI NINOCUT-H264DIM1.",
             "MPEG-TS (.ts) is written by codec h264/hevc with a .ts output (optional --audio WAV and --audio-codec aac|heaac for ADTS AAC-LC/HE-AAC v1; pcm is rejected for .ts), decoded by codec frames (video to PNG, --audio WAV extracts audio) and codec probe (format mpegts), accepted as an audio source by codec convert, and accepted as scene/timeline .ts video assets (asset kind video_mpegts); 188-byte transport packets only (BDAV .m2ts 192-byte packets remain unsupported).",
@@ -5106,6 +5124,12 @@ fn dispatch_codec(
                         "codec frames: E-AC-3 input is audio-only and has no video frames; use codec convert to WAV to decode it",
                     ));
                 }
+                ninocut_codec::ContainerFormat::WavPack => {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "codec frames: WavPack input is audio-only and has no video frames; use codec convert to WAV to decode it",
+                    ));
+                }
                 _ => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
@@ -6649,6 +6673,7 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::AacAdts => "aac-adts",
         ninocut_codec::ContainerFormat::Ac3 => "ac3",
         ninocut_codec::ContainerFormat::Eac3 => "eac3",
+        ninocut_codec::ContainerFormat::WavPack => "wavpack",
         ninocut_codec::ContainerFormat::Flac => "flac",
         ninocut_codec::ContainerFormat::Webm => "webm",
         ninocut_codec::ContainerFormat::Matroska => "matroska",
@@ -7665,6 +7690,15 @@ fn dispatch_codec_convert(
                 ),
             ));
         }
+        "wv" => {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "codec convert output {} uses .wv, which is decode-only in raw WavPack v1 (no encoder); choose a supported audio target such as .wav",
+                    destination.display()
+                ),
+            ));
+        }
         "gif" => {
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
@@ -7902,6 +7936,7 @@ fn dispatch_codec_convert(
         ninocut_codec::ContainerFormat::AacAdts => ("audio", "aac-he"),
         ninocut_codec::ContainerFormat::Ac3 => ("audio", "ac3"),
         ninocut_codec::ContainerFormat::Eac3 => ("audio", "eac3"),
+        ninocut_codec::ContainerFormat::WavPack => ("audio", "wavpack"),
         ninocut_codec::ContainerFormat::Mp4 => {
             let info = ninocut_codec::probe_media(&input_bytes).map_err(codec_error)?;
             if !info.has_audio {
@@ -8005,7 +8040,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT (.pict/.pct), Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, Netpbm (PBM/PGM/PPM/PAM/PNM), PSD, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, AC-3, E-AC-3, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, WebM/Matroska audio tracks, and ProRes MOV audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT (.pict/.pct), Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, Netpbm (PBM/PGM/PPM/PAM/PNM), PSD, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, AC-3, E-AC-3, WavPack, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, WebM/Matroska audio tracks, and ProRes MOV audio tracks",
                     input.display()
                 ),
             ));

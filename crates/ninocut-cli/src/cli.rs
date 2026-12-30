@@ -639,7 +639,7 @@ impl AiCommand {
 /// Native codec commands.
 #[derive(Debug, Subcommand)]
 pub enum CodecCommand {
-    /// Identify a PNG, GIF, WebP, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT (.pict/.pct), Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, Netpbm, PSD, WAV/RF64, AIFF/AIFC, CAF, MP3, AC-3, E-AC-3, FLAC, Ogg, or media container or PNG sequence directory.
+    /// Identify a PNG, GIF, WebP, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT (.pict/.pct), Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, Netpbm, PSD, WAV/RF64, AIFF/AIFC, CAF, MP3, AC-3, E-AC-3, WavPack, FLAC, Ogg, or media container or PNG sequence directory.
     Probe {
         /// File or directory to inspect.
         path: PathBuf,
@@ -1044,10 +1044,10 @@ pub enum CodecCommand {
 
     /// Convert a still image or audio file; output extension selects the target format.
     Convert {
-        /// Source media file (image: PNG/JPEG/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/PICT/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb/.bw/.rgba)/XWD (.xwd)/DPX (.dpx)/Cineon (.cin)/EMF (.emf)/WMF (.wmf)/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF/HEIC/HEIF/QOI/JPEG XL/Netpbm (PBM/PGM/PPM/PAM/PNM)/PSD/WebP/GIF first frame; audio: WAV/RF64/AIFF/AIFC/CAF/MP3/AC-3/E-AC-3/FLAC/Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4/MPEG-TS/FLV/ProRes MOV audio track).
+        /// Source media file (image: PNG/JPEG/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/PICT/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb/.bw/.rgba)/XWD (.xwd)/DPX (.dpx)/Cineon (.cin)/EMF (.emf)/WMF (.wmf)/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF/HEIC/HEIF/QOI/JPEG XL/Netpbm (PBM/PGM/PPM/PAM/PNM)/PSD/WebP/GIF first frame; audio: WAV/RF64/AIFF/AIFC/CAF/MP3/AC-3/E-AC-3/WavPack/FLAC/Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4/MPEG-TS/FLV/ProRes MOV audio track).
         input: PathBuf,
 
-        /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.pcx/.pict/.pct/.ras/.sun/.sgi/.rgb/.xwd/.dpx/.cin/.emf/.wmf/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd; audio: .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 where .m4a/.mp4 FLAC-in-MP4 require --codec flac, ALAC-in-MP4 requires --codec alac, Opus-in-MP4 requires --codec opus, and plain .m4a stays HE-AAC v1). JPEG XL (.jxl), raw AC-3 (.ac3), and raw E-AC-3 (.ec3) inputs are decode-only and .jxl/.ac3/.ec3 are not convert targets.
+        /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.pcx/.pict/.pct/.ras/.sun/.sgi/.rgb/.xwd/.dpx/.cin/.emf/.wmf/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd; audio: .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 where .m4a/.mp4 FLAC-in-MP4 require --codec flac, ALAC-in-MP4 requires --codec alac, Opus-in-MP4 requires --codec opus, and plain .m4a stays HE-AAC v1). JPEG XL (.jxl), raw AC-3 (.ac3), raw E-AC-3 (.ec3), and raw WavPack (.wv) inputs are decode-only and .jxl/.ac3/.ec3/.wv are not convert targets.
         output: PathBuf,
 
         /// Quality 1..=100 for JPEG (default 85), AVIF (default 80), HEIF/HEIC (default 80), Ogg (default 80), or Opus-in-MP4 (default 80) targets only.
@@ -2326,7 +2326,7 @@ pub enum AudioCommand {
         sample_rate: u32,
     },
 
-    /// Analyze a WAV/RF64, AIFF/AIFC, CAF, MP3, AC-3, E-AC-3, FLAC, Ogg, HE-AAC ADTS/M4A/MP4, or media-container audio stream.
+    /// Analyze a WAV/RF64, AIFF/AIFC, CAF, MP3, AC-3, E-AC-3, WavPack, FLAC, Ogg, HE-AAC ADTS/M4A/MP4, or media-container audio stream.
     Analyze {
         /// Input audio or media file inside the session folder.
         input: PathBuf,

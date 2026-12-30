@@ -155,3 +155,72 @@
   frames (128 ms).
 - SHA-256: CE7ADA5D027491D6AB22EF5CEB4A3F42BB4F64AD05C44288DD3B8E094163B3E9
 - Purpose: deterministic offline raw E-AC-3 decode, probe, and CLI convert fixture.
+
+
+## Raw WavPack (`.wv`) fixtures
+
+- Source: [wavicle](https://github.com/mark-ik/wavicle) 0.1.0
+  `tests/fixtures/` (Copyright (c) 2026 Mark, MIT OR Apache-2.0; the combined
+  license and attribution notice is bundled at
+  `docs/third-party/wavicle-MIT-APACHE.txt`). The `.wv`, `.decoded.raw`, and
+  `.ss.txt` files are copied unchanged from that release.
+- Provenance: generated offline by wavicle's `tests/fixtures/gen.py` from
+  deterministic synthetic tones, ramps, and silence (no third-party audio or
+  copyrighted sample material), encoded with the reference `wavpack` CLI
+  5.9.0. `.decoded.raw` files are reference `wvunpack -r` output
+  (native-width little-endian interleaved: 2-byte 16-bit, 3-byte packed
+  24-bit, 4-byte 32-bit integer, raw little-endian IEEE f32 for float) and
+  `.ss.txt` files are reference `wvunpack -ss` stream descriptions.
+- Formats: `int16_mono` (16-bit mono 44100 Hz, 4800 frames),
+  `int16_stereo` (16-bit stereo 48000 Hz, 4800 frames), `int24_stereo`
+  (24-bit stereo 48000 Hz, 4800 frames), `int32_stereo` (32-bit stereo
+  48000 Hz, 4800 frames), `int32_shifted_mono` (32-bit mono 48000 Hz, 4800
+  frames with low 12 bits zero), `f32_mono` and `f32_stereo` (32-bit float
+  mono/stereo 48000 Hz, 4800 frames), `false_stereo` (16-bit stereo 48000 Hz,
+  4800 frames, identical channels stored mono with FALSE_STEREO),
+  `silence_stereo` (16-bit stereo 48000 Hz, 4800 frames of silence),
+  `multiblock_int16_mono` (16-bit mono 44100 Hz, 20,000 frames across five
+  blocks), and `f32_specials_mono` (32-bit float mono 48000 Hz, signed zeros,
+  denormals, NaN payloads, and infinities tiled with a quiet tone).
+  `hybrid_lossy_int16_stereo` is a hybrid/lossy 16-bit stereo 48000 Hz
+  stream (4800 frames) used only to verify typed unsupported rejection; it has
+  no decoded golden.
+- SHA-256 of committed files:
+
+| File | SHA-256 |
+| --- | --- |
+| `f32_mono.decoded.raw` | 9B4D1E3ACB39B000C8306A208226246405BC7376C498205409DB07C81581E590 |
+| `f32_mono.ss.txt` | FD51C2F270A855BA26960D1D5FF76F6F1D51B32A97BF86E41CFC7656D8A7A54C |
+| `f32_mono.wv` | E48C5DC59069B8998FB2B0301D15CEAF976592BCF2B912063450BA03CCF584CD |
+| `f32_specials_mono.decoded.raw` | 44CE778D7784DC924DBC67F4ACE0AE82980C7D68CCEA2C45C9ED7BD6195AEDF3 |
+| `f32_specials_mono.ss.txt` | E28F893017A48A5F00E934C33B6F0764557C1E414743301C3CE4EF3E425E7E6F |
+| `f32_specials_mono.wv` | 7555BADE0E718E79F13165C30F3405A04BBA26D9DD540B30DFB74D9A9CE396C4 |
+| `f32_stereo.decoded.raw` | F143B33591C0DA5A5D9FBD3701091A8BD102DEADC6BFCFCE7C647BD9C3F3448A |
+| `f32_stereo.ss.txt` | 17287A54D4B4567918CDD7DD318113A3DB537C6546583A7C63EA6D621DD402E9 |
+| `f32_stereo.wv` | D4DB6FDBFACAE9333EE5E0D2992671E6BA5CD0914B4C800640C6DFD5862F4855 |
+| `false_stereo.decoded.raw` | 7DBDDEC00F9E4508D9D8CF4039307848D3D285D54C0419316CA1F301AFB09450 |
+| `false_stereo.ss.txt` | 3906DE593DEA0C4934DA3C806CE88E4497543FFE180499D6DA6B5876A831FD01 |
+| `false_stereo.wv` | E4711D6CCF8AE086C76C079C7BFB0FE335D05D90576B7A371629AA73D37A2762 |
+| `hybrid_lossy_int16_stereo.ss.txt` | A4B72D0368BB8EC6FA177282FB30FAA59E64CE5571B7022E08F30893FB1A498E |
+| `hybrid_lossy_int16_stereo.wv` | 62CB89C6E9B9F3AFAA8D53A1E9C78E7AD73F3730C4439F5FA2A33A837A5B09FB |
+| `int16_mono.decoded.raw` | 47E41F2DBBB6D76243A7DCCB3EDA72D4DCA1AC1623A757B5D5717D9B024ECC39 |
+| `int16_mono.ss.txt` | 136CE5EB64DCC10D7C460EA8266B63EE6BA66088E1E9205E1D2099F35E9B6210 |
+| `int16_mono.wv` | 3F2E1CD82C4A940C475A4CD8B8295CFBE6FCF84D6AAF3A96192EFA9CFA438B21 |
+| `int16_stereo.decoded.raw` | 9A8208D789804A239D5403439CED34789E7EF9B58E948B2B782750D25A75D2D4 |
+| `int16_stereo.ss.txt` | BF4EF4E6D889CD521791A502203DCB148465CA8A9FB301D2E9EBC3BE47BA835A |
+| `int16_stereo.wv` | B07CF4B2ED287C41AAAEF620F343F3010D16B1C9810CE461C7B16B87ECC64A34 |
+| `int24_stereo.decoded.raw` | E7FC6E9F48E991ED2497809F4105BC3D7CFA21D1A914B0BA01C7D6F2EBCD5DFE |
+| `int24_stereo.ss.txt` | BFC6E2246BEEA59AD06296098BC22E9E32B910BBA43D3B017583108E2C418E46 |
+| `int24_stereo.wv` | 5E4B9CA6917611A6E6BAA44F7513DEC6B0A56BBA0820C4390595C6EA6EF7A349 |
+| `int32_shifted_mono.decoded.raw` | 757C9AFBEBFB315B3379B38F97284D3F45CF97832E2D71A93FF8A7136955C3E2 |
+| `int32_shifted_mono.ss.txt` | 59BFB849B4E41BA753741BAF0A197DD599ABB24ACD6341C70A8A640873BA7244 |
+| `int32_shifted_mono.wv` | 8486102F46C745D9452BDE9A2EFF90A0CE258BC99593F9315CDBB5C488D38909 |
+| `int32_stereo.decoded.raw` | CCEE7CC1C9B4AE6AB4845D3B23986BEBCACA077FC3BA4DDA04870521C29BAC14 |
+| `int32_stereo.ss.txt` | 2FE7DF4242EF775151A1F2D683C5B5AFCB7248DEB41B2A3181A9FA0C71B3569D |
+| `int32_stereo.wv` | EE007E4D1480B1DA00518420E4EBE94701C41AAD8E8DF83ED1949A5957D96EB2 |
+| `multiblock_int16_mono.decoded.raw` | 3AACCB7574452B8EFEE05FEFDE2E663A62F2713BF75D347B428B5425E7F3F55D |
+| `multiblock_int16_mono.ss.txt` | 7E21C1C8E0C600DC8A89C6A2896C6557A6000136106ADA10CDF8E1812B46153B |
+| `multiblock_int16_mono.wv` | C4DC4141B9E6AB1714944E27C34E3A88975D543C54CB08CB07FA06679A5B4C55 |
+| `silence_stereo.decoded.raw` | 17744BB6A4ED1D9D51D85D7EB645CDE30352530D494233C434027F9E3193BAE4 |
+| `silence_stereo.ss.txt` | 1040EF527A8E188E209854B86BEC2F8E7F586A6922D73C9C9CA02F19E35E3887 |
+| `silence_stereo.wv` | 3DE805ED369AEC9B45640B3CCB02F0B5D4C83FA8B2D8E2FA1557CF2FCE57D851 |

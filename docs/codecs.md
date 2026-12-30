@@ -50,6 +50,7 @@ or succeeding with empty output.
 | CAF | Canonical little-endian CAF version 1 lpcm: signed integer 8/16/24/32-bit preserving samples; library `encode_caf_float`/`encode_caf_float32`/`encode_caf_float64` writes normalized IEEE float32/64 | CAF version 1 lpcm: signed integer 8/16/24/32-bit (8-bit signed) and IEEE float32/64, big or little endian, 1-8 channels, 32-byte desc, data edit count ignored; unknown chunks ignored; bytes/frames-per-packet, sample rate, chunk sizes/truncation validated; bounded 256 MiB/64M samples | `codec convert` (source/target `.caf`), `codec probe`, `audio analyze`, `audio master`, `audio effect`, timeline audio, asset import | - | `caf` (audio) |
 | AC-3 (Dolby Digital, `.ac3`) | - (decode-only v1; no encoder) | Raw AC-3 syncframes (`0x0B77`, bsid 8..=10): 48/44.1/32 kHz plus half/quarter-rate bsid 9/10 variants (8-48 kHz), all layouts mono through 5.1 (1+1, 1/0, 2/0, 3/0, 2/1, 3/1, 2/2, 3/2 with/without LFE) in WAV/SMPTE order (L R C LFE Ls Rs) without downmix; strict syncword/header/frame-length walk, deterministic decoder from pure-Rust `filmcraft-ac3` 0.9.0, PCM16 `round(sample*32768)` clamped; no CRC check, no dynamic-range/dialnorm compression, no transient pre-noise processing, no encoder | `codec convert` (source `.ac3` only; `.ac3` target rejected decode-only), `codec probe` (container `ac3`, `audio_codec: ac3`), `audio analyze`, `audio master`, `audio effect`, timeline audio/asset import (`.ac3`, kind `audio_ac3`); `codec frames` rejects | - | `ac3` (audio) |
 | E-AC-3 (Dolby Digital Plus, `.ec3`) | - (decode-only v1; no encoder) | Raw E-AC-3 syncframes (`0x0B77`, bsid 11..=16): 48/44.1/32 kHz plus reduced 24/22.05/16 kHz (`fscod=3`), 1/2/3/6 blocks per syncframe, all layouts mono through 5.1 in WAV/SMPTE order without downmix, spectral extension, frame-based exponent strategies, deterministic decoder from pure-Rust `filmcraft-ac3` 0.9.0; independent primary substream 0 only (dependent substreams and further programs validated and skipped; 7.1 decodes as its 5.1 core); adaptive hybrid transform, enhanced coupling, and reserved stream type 3 typed `unsupported`; no CRC check, no dynamic-range/dialnorm compression, no transient pre-noise processing, no encoder | `codec convert` (source `.ec3` only; `.ec3` target rejected decode-only), `codec probe` (container `eac3`, `audio_codec: eac3`), `audio analyze`, `audio master`, `audio effect`, timeline audio/asset import (`.ec3`, kind `audio_eac3`); `codec frames` rejects | - | `ec3` (audio) |
+| WavPack (`.wv`) | - (decode-only v1; no encoder) | Raw WavPack v5 blocks (`wvpk`, block version `0x402..=0x410`, mono/stereo, 16/24/32-bit integer PCM and 32-bit float) decoded by pure-Rust `wavicle` 0.1.0 to deterministic PCM16 (16-bit exact, 24-bit `>>8`, 32-bit `>>16`, float `round(x*32768)` clamped with non-finite rejected); strict block/sub-block/contiguity/CRC/magnitude/declared-total validation; `ID_SAMPLE_RATE` custom rates; hybrid/lossy, DSD, `.wvc`/shaping metadata, >2 channels, pre-4.0 versions, 8-bit integer/non-32-bit float typed `unsupported`; malformed/truncated/overrun/no-audio/trailing typed `decode`; limits <=256 MiB coded, <=64M PCM samples, <=1M blocks | `codec convert` (source `.wv` only; `.wv` target rejected decode-only), `codec probe` (container `wavpack`, `audio_codec: wavpack`, bits, sample rate, channels, frames, duration), `audio analyze`, `audio master`, `audio effect`, timeline audio/asset import (`.wv`, kind `audio_wavpack`); `codec frames` rejects | - | `wv` (audio) |
 | MP3 (MPEG Layer III) | CBR PCM16 mono/stereo (32-320 kbps requested) and VBR (LAME quality 0..=9) with LAME/Info or Xing tag frame | MP3 including ID3v2-prefixed streams to PCM16; gapless delay/padding trimming when a valid LAME/Info/Xing tag is present | `codec mp3`, `codec convert`, `codec probe`, `audio analyze`, `audio master` | - | `mp3` (audio) |
 | FLAC | Legacy PCM16 mono/stereo 8-96 kHz; extended 8/16/24/32-bit, 1-8 channels, 8-192 kHz | Legacy PCM16 mono/stereo 8-96 kHz; extended 8/16/24/32-bit, 1-8 channels, 8-192 kHz | `codec flac`, `codec convert`, `codec probe`, `audio analyze`, `audio master`, `audio effect` | - | `flac` (audio) |
 | Ogg Opus | Deterministic pure-Rust Ogg page muxer + Opus encode at 48 kHz, 1-8 channels (mapping family 0 mono/stereo, family 1 multichannel), library quality 0..=100 (CLI 1..=100 default 80) | Pure-Rust Ogg Opus decode (pre-skip, mapping family 0/1 1-8 channels, nonstandard family-1 layouts via multistream decoder, bounded samples) | `codec ogg`, `codec convert`, `codec probe`, `audio analyze`, `audio master` | - | `ogg`, `opus` (audio) |
@@ -437,7 +438,14 @@ Unknown Ogg codecs return typed `unsupported`.
   and further programs are validated and skipped, so 7.1 decodes as its 5.1
   core), with adaptive hybrid transform, enhanced coupling, and reserved
   stream type 3 typed unsupported; CRC verification, dynamic-range/dialnorm
-  compression, and transient pre-noise processing are not applied.
+  compression, and transient pre-noise processing are not applied. Raw WavPack
+  (`.wv`) is decode-only lossless v1 (no encoder) via pure-Rust `wavicle` 0.1.0:
+  block version `0x402..=0x410`, mono/stereo, 16/24/32-bit integer PCM and
+  32-bit float, deterministic PCM16, bounded to 256 MiB coded/64,000,000 PCM
+  samples/1,000,000 blocks; hybrid/lossy, DSD, `.wvc`/shaping metadata, >2
+  channels, pre-4.0 versions, 8-bit integer, and non-32-bit float return typed
+  unsupported; malformed/truncated/overrun/no-audio/trailing input returns
+  typed decode.
 - **Multi-logical-stream Ogg CLI:** `codec ogg` decodes WAV output with
   `--stream INDEX` (0-based BOS order) or `--serial U32` (mutually exclusive,
   default first stream); probe/info includes additive `stream_count`. Library
@@ -1598,6 +1606,24 @@ optional AAC-LC/HE-AAC v1 audio metadata.
   coded bytes <=256 MiB, PCM samples <=64,000,000, frames <=1,000,000.
   Probe walks every syncframe header and reports container and audio codec
   `eac3`, sample rate, channels, sample frames, and duration.
+- **WavPack** (`decode_wavpack`/`probe_wavpack`, pure-Rust `wavicle` 0.1.0):
+  raw WavPack v5 blocks (`wvpk`, stream version `0x402..=0x410`) with mono or
+  stereo output and 16/24/32-bit integer PCM or 32-bit IEEE float, including
+  false-stereo/joint-stereo blocks and non-standard `ID_SAMPLE_RATE` rates.
+  Decoding is deterministic and returns PCM16: 16-bit samples are bit-exact,
+  24-bit samples shift right by 8, 32-bit samples shift right by 16, and
+  float samples are scaled by 32768, rounded half away from zero, and clamped
+  to i16 (non-finite values are `decode`). Every block header, metadata
+  sub-block, block contiguity, channel consistency, declared total sample
+  count, CRC-32, and decoded magnitude is validated. Empty, no-audio,
+  trailing-data, malformed, truncated, overrun, format-change, CRC, and
+  magnitude errors are `decode`; hybrid/lossy streams, DSD, `.wvc`
+  correction/shaping metadata, more than two channels, pre-4.0 versions,
+  8-bit integer, unsupported float widths, and coded/block/PCM caps are
+  `unsupported`. There is no encoder and `.wv` is not a `codec convert`
+  target. Limits: coded bytes <=256 MiB, PCM samples <=64,000,000, blocks
+  <=1,000,000. Probe reports container and audio codec `wavpack`, bits per
+  sample, sample rate, channels, sample frames, and duration.
 - **MP3** (`encode_mp3`/`encode_mp3_vbr`/`decode_mp3`, pure-Rust
   `rusty_mp3`): mono/stereo at MPEG Layer III sample rates 8000, 11025, 12000,
   16000, 22050, 24000, 32000, 44100, 48000 Hz. CBR bitrate 32..=320 kbps is
@@ -1676,6 +1702,7 @@ optional AAC-LC/HE-AAC v1 audio metadata.
 | MP3 | Coded <=256 MiB; PCM <=64,000,000 samples; CBR 32..=320 kbps; VBR quality 0..=9; mono/stereo; MPEG Layer III rates 8-48 kHz | CBR snaps legal bitrate (MPEG-2/2.5 cap 160 kbps); LAME/Info or Xing tag with delay/padding; deterministic; decode skips ID3v2, trims valid LAME tags by encoder delay + 529 decoder delay + padding for exact NinoCut round-trip, untrimmed otherwise; empty `invalid_frame`; unsupported `unsupported` |
 | AC-3 | Coded <=256 MiB; PCM <=64,000,000 samples; frames <=1,000,000; bsid 8..=10; 1+1/mono/stereo/3.0/2.1/3.1/2.2/5.1 (1..=6 channels); 8-48 kHz (bsid 9/10 half/quarter rate); bitrate 32..=640 kbps scaled for bsid 9/10 | Decode-only v1 (no encoder); strict syncframe header/length walk with no trailing bytes; deterministic per-stream decoder with per-syncframe CRC-word dither seed; PCM16 `round(sample*32768)` clamped; WAV/SMPTE order without downmix; no CRC check/dynamic-range/dialnorm/transient pre-noise; empty/truncated/malformed/wrong-family/format-change `decode`; bsid 0..=7/>16/caps `unsupported`; probe reports container/format `ac3`, `audio_codec: ac3` |
 | E-AC-3 | Coded <=256 MiB; PCM <=64,000,000 samples; frames <=1,000,000; bsid 11..=16; 1..=6 channels (mono through 5.1); 16-48 kHz (48/44.1/32 kHz plus 24/22.05/16 kHz); 1/2/3/6 blocks per syncframe | Decode-only v1 (no encoder); strict syncframe walk validating non-primary frames and skipping them; independent primary substream 0 only (7.1 decodes as 5.1 core); deterministic; spectral extension and frame-based exponent strategies supported; adaptive hybrid transform/enhanced coupling/reserved stream type 3 `unsupported`; malformed/truncated/wrong-family/format-change `decode`; no CRC check/dynamic-range/dialnorm/transient pre-noise; probe reports container/format `eac3`, `audio_codec: eac3` |
+| WavPack | Coded <=256 MiB; PCM <=64,000,000 samples; blocks <=1,000,000; block version `0x402..=0x410`; mono/stereo; 16/24/32-bit integer PCM or 32-bit float | Decode-only lossless v1 (no encoder); raw `wvpk` lossless blocks only; deterministic PCM16 (16-bit exact, 24-bit `>>8`, 32-bit `>>16`, float `round(x*32768)` clamped); strict block/sub-block/contiguity/CRC/magnitude/declared-total validation; custom `ID_SAMPLE_RATE` rates; hybrid/lossy/DSD/`.wvc`/>2 channels/pre-4.0/8-bit integer/non-32-bit float/caps `unsupported`; malformed/truncated/overrun/no-audio/trailing `decode`; probe reports container/format `wavpack`, `audio_codec: wavpack` |
 | FLAC | Coded <=256 MiB; PCM <=32,000,000 samples; 8/16/24/32-bit; 1-8 channels; 8-192 kHz (legacy wrapper PCM16 mono/stereo 8-96 kHz) | Exact lossless deterministic single-threaded; empty `invalid_frame`; unsupported bits/channels/rates/caps `unsupported`; malformed/truncated `decode` |
 | FLAC in MP4/M4A | FLAC coded/stream bytes <=256 MiB; PCM <=32,000,000 samples; MP4 samples <=1,000,000; dfLa metadata blocks <=4096; 8/16/24/32-bit; 1-8 channels; 8-192 kHz (legacy wrapper PCM16 mono/stereo 8-96 kHz) | ISO BMFF fLaC sample entry + version-0 dfLa STREAMINFO metadata blocks; one FLAC frame per MP4 sample; stsc/stco/stsz/stts, no stss; audio-only mux (no video track); deterministic; decode validates sample-entry/STREAMINFO consistency, dfLa blocks/bounds, frame sync/CRC-8/CRC-16/sequence, STREAMINFO totals, and existing FLAC decoder; malformed/truncated `decode`; unsupported version/profile/encrypted/other entries/limits `unsupported`; no gapless edit list or cover-art semantics |
 | ALAC | Coded <=256 MiB; PCM <=32,000,000 samples; frame length 1..=65536; 16/24-bit; mono/stereo; 8-192 kHz (legacy wrapper PCM16 mono/stereo 8-96 kHz) | Exact lossless deterministic single-threaded; canonical 24-byte/36-byte ALACSpecificConfig validation (compatibleVersion=0, pb/mb/kb, maxRun, maxFrameBytes, avgBitRate); decoder handles SCE/CPE elements, adaptive LPC orders 0..=31 and prediction_type 15, Rice history/escape, zero runs, stereo decorrelation, 16/24-bit extra bits, END tag 7, trailing <=7 padding bits; empty `invalid_frame`; compressed frame with kb=0 or unsupported bits/channels/rates/caps `unsupported`; malformed/truncated `decode` |
@@ -1691,7 +1718,7 @@ PNG 16-bit APIs/limits, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun 
 
 H.264 Annex-B, HEVC, ProRes, Ogg Theora, HE-AAC ADTS, WebP lossy/animated,
 MP3 CBR/VBR, extended FLAC 8/16/24/32-bit, raw AC-3 and E-AC-3 decode-only
-v1 (`ac3`/`eac3`)), encode/decode availability,
+v1 (`ac3`/`eac3`), raw WavPack decode-only v1 (`wavpack`)), encode/decode availability,
 limits, `render_outputs` (`png`,
 `mp4`, `webm`, `mkv`, `gif`, `webp`, `jpg`, `jpeg`, `mov`, `ogv`, `ivf`, `hevc`), and
 a `hardware_acceleration` status block.
@@ -1799,7 +1826,7 @@ mapping.
 `asset import`, `asset relink`, and `project validate` accept these extensions:
 
 ```text
-png  gif  webp  jpg  jpeg  bmp  dds  ktx2  tga  ico  cur  xbm  xpm  pcx  pict  pct  dpx  cin  xwd  ras  sun  sgi  rgb  bw  rgba  tif  tiff  exr  hdr  pic  icns  avif  heic  heif  qoi  jxl  pnm  ppm  pgm  pbm  pam  psd  glb  gltf  mp4  mkv  webm  avi  mov  ogv  ivf  h264  hevc  h265  ts  flv  wav  mp3  flac  aiff  aif  aifc  caf  ac3  ec3  ogg  oga  opus  m4a
+png  gif  webp  jpg  jpeg  bmp  dds  ktx2  tga  ico  cur  xbm  xpm  pcx  pict  pct  dpx  cin  xwd  ras  sun  sgi  rgb  bw  rgba  tif  tiff  exr  hdr  pic  icns  avif  heic  heif  qoi  jxl  pnm  ppm  pgm  pbm  pam  psd  glb  gltf  mp4  mkv  webm  avi  mov  ogv  ivf  h264  hevc  h265  ts  flv  wav  mp3  flac  aiff  aif  aifc  caf  ac3  ec3  wv  ogg  oga  opus  m4a
 ```
 
 - `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `cur`, `xbm`, `xpm`, `pcx`, `pict`, `pct`, `dpx`, `cin`, `xwd`, `ras`, `sun`, `sgi`, `rgb`, `bw`, `rgba`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`, `qoi`, `jxl`, `pnm`, `ppm`, `pgm`, `pbm`, `pam`, `psd`: image assets. PNG assets use the bounded native PNG codec decoder (`decode_png`: all bit depths including 16-bit gray/GA/RGB/RGBA are normalized to RGBA8, 16-bit samples take the high byte, Adam7 deinterlaces, alpha/tRNS preserved); BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT, XWD, Sun Raster, SGI RGB, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIF/HEIC, QOI, JPEG XL, Netpbm, and PSD are still images decoded to RGBA8; DDS assets report kind `image_dds` and decode the documented legacy/DXT1/DXT3/DXT5/BC5/DX10 top-level-mip subset; KTX2 assets report kind `image_ktx2` and decode the documented uncompressed R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB top-level-mip subset; EXR and HDR use the documented clamp + sRGB OETF conversion and encode/linearization rules, ICNS selects one entry deterministically, AVIF decodes a still `av01` primary item plus optional alpha auxiliary item (opaque `image_avif` assets render as still images; animated `avis` is unsupported), `.heic`/`.heif` assets report kind `image_heic`/`image_heif` and decode a single opaque `hvc1`/`hev1` HEVC Main 8-bit 4:2:0 still item (alpha auxiliary items and sequences unsupported), `.qoi` assets report kind `image_qoi` and decode lossless straight-alpha RGBA8, `.jxl` assets report kind `image_jxl` and decode JPEG XL keyframe 0 (raw codestream or box container) to straight-alpha RGBA8 with orientation applied, sRGB color request, and first-alpha handling (decode-only; no encode), and `.cur` assets report kind `image_cur` and decode CUR (type 2, hotspot validated and ignored for rendering) to RGBA8; `.xbm` assets report kind `image_xbm` and decode strict XBM text (1 = opaque black, 0 = transparent); `.xpm` assets report kind `image_xpm` and decode strict XPM3 palette subset to straight-alpha RGBA8, `.pcx` assets report kind `image_pcx` and decode the documented ZSoft PCX raw/RLE, indexed 16/256-color, 3-plane RGB, and 4-plane straight RGBA layouts to RGBA8, `.pict`/`.pct` assets report kind `image_pict` and decode the documented QuickDraw PICT v1/v2 bitmap/indexed/direct subset to RGBA8, `.ras`/`.sun` assets report kind `image_sunraster` and decode the documented Sun Raster raw/RLE, depth 1/8/24/32, and equal-RGB colormap subset to opaque RGBA8, `.sgi`/`.rgb`/`.bw`/`.rgba` assets report kind `image_sgi` and decode the documented SGI RGB verbatim/RLE 8-bit 1..=4-channel subset (bottom-to-top planar rows, straight alpha for 2/4-channel data, opaque 1/3-channel) to RGBA8, `.xwd` assets report kind `image_xwd` and decode the documented XWD v7 ZPixmap/XYBitmap/XYPixmap, masks/indexed/grayscale subset to opaque RGBA8, and `.pnm`/`.ppm`/`.pgm`/`.pbm`/`.pam` assets report kind `image_netpbm` and decode P1-P7 Netpbm to RGBA8 (deterministic P6 PPM encode drops alpha), and `.psd` assets report kind `image_psd` and decode flattened PSD v1 composite images (RGB/Grayscale/CMYK, 8/16-bit, Raw/RLE) to straight-alpha RGBA8. PNG/JPEG and
@@ -1827,14 +1854,16 @@ png  gif  webp  jpg  jpeg  bmp  dds  ktx2  tga  ico  cur  xbm  xpm  pcx  pict  p
   HEVC, and AV1 (`av01`/`av1C`) video tracks through `decode_native_mp4`. CLI input extensions, probing
   (`prores`, `ogg-theora`, `ivf-vp8`, `ivf-av1`, `h264`, `hevc`, `mpegts`, `flv`),
   and decoding cover these formats deterministically.
-- `wav`, `mp3`, `flac`, `aiff`, `aif`, `aifc`, `caf`, `ac3`, `ec3`, `ogg`, `oga`, `opus`, `m4a`: audio assets
+- `wav`, `mp3`, `flac`, `aiff`, `aif`, `aifc`, `caf`, `ac3`, `ec3`, `wv`, `ogg`, `oga`, `opus`, `m4a`: audio assets
   for timeline audio mixing, `timeline audio`, and `audio analyze`. Ogg assets
   may contain Opus, Vorbis, or FLAC; AIFF/AIFC provide PCM audio (8/16/24/32-bit); CAF
   provides lpcm integer/float audio; `.ac3` assets report kind `audio_ac3` and
   decode raw AC-3 (bsid 8..=10, mono through 5.1, 8-48 kHz) decode-only;
   `.ec3` assets report kind `audio_eac3` and decode raw E-AC-3 (bsid 11..=16,
   independent primary substream 0 only, mono through 5.1, 16-48 kHz)
-  decode-only; WAV decode also accepts IEEE float,
+  decode-only; `.wv` assets report kind `audio_wavpack` and decode raw WavPack
+  (lossless v5 blocks, block versions 0x402..=0x410, mono/stereo, 16/24/32-bit
+  PCM and 32-bit float) decode-only; WAV decode also accepts IEEE float,
   WAVE_FORMAT_EXTENSIBLE, and RF64/ds64; and
   `audio analyze`/`audio effect` accept decoded audio streams from MP4, AVI,
   WebM, Matroska, and ProRes MOV containers (and HE-AAC ADTS/M4A/MP4, FLAC-in-MP4/M4A,
@@ -1861,7 +1890,7 @@ ninocut codec capabilities --json
 ninocut codec hardware --json
 
 # probe magic bytes/container; labels include png, png-sequence, gif, webp, jpeg,
-# bmp, dds, ktx2, tga, ico, cur, xbm, xpm, pcx, pict, dpx, cineon, emf, wmf, xwd, sunraster, sgi, tiff, exr, hdr, icns, avif, heif, qoi, jxl, netpbm, psd, wav, aiff, aifc, caf, ac3, eac3, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora,
+# bmp, dds, ktx2, tga, ico, cur, xbm, xpm, pcx, pict, dpx, cineon, emf, wmf, xwd, sunraster, sgi, tiff, exr, hdr, icns, avif, heif, qoi, jxl, netpbm, psd, wav, aiff, aifc, caf, ac3, eac3, wavpack, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora,
 # webm, matroska, ivf-vp8, ivf-av1, h264, hevc, mpegts, flv, prores, unknown
 ninocut codec probe .\media.ogv --session-id <ID> --json
 
@@ -1987,10 +2016,12 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   dds/ktx2/tga/ico/cur/xbm/xpm/pcx/pict/dpx/cineon/emf/wmf/xwd/sunraster/sgi/tiff/exr/hdr/icns/avif/heif/qoi/jxl/netpbm/psd/mjpeg/h264/vp9/vp8/av1/hevc/prores/theora;
   DDS adds additive `video_bits_per_pixel`, `video_pixel_format`, and `image_compression`;
   KTX2 adds `video_bits_per_pixel`, `video_pixel_format`, and `image_compression`; `audio_codec`:
-  pcm/float/mp3/flac/alac/aac/opus/vorbis/ac3/eac3). Fields are absent or null when they cannot be derived;
+  pcm/float/mp3/flac/alac/aac/opus/vorbis/ac3/eac3/wavpack). Fields are absent or null when they cannot be derived;
   AIFF/AIFC labels are `aiff`/`aifc`, CAF is `caf`, raw AC-3 is
   container/format/audio codec `ac3` and raw E-AC-3 is `eac3` (frame-walk
-  validated headers, sample rate, channels, sample frames, duration), RF64 reports container `wav`,
+  validated headers, sample rate, channels, sample frames, duration), raw WavPack is
+  container/format/audio codec `wavpack` (block-walk validated headers, bits per
+  sample, sample rate, channels, sample frames, duration), RF64 reports container `wav`,
   BMP is `bmp`, DDS is `dds`, KTX2 is `ktx2`, TGA/ICO/CUR are `tga`/`ico`/`cur` (CUR type 2 classifies as `cur`; valid type-2 TGA still classifies as `tga`), XBM/XPM are `xbm`/`xpm`, PCX is `pcx` (manufacturer byte `0x0A`, classified after XBM/XPM), PICT is `pict` (validated picture frame + v2/v1 stanza at 512-byte padding, 4-byte `PICT` prefix, or trimmed start; extensions `.pict`/`.pct`), Sun Raster is `sunraster` (magic `0x59a66a95`, extension `.ras`/`.sun`), SGI RGB is `sgi` (magic `0x01DA`, extensions `.sgi`/`.rgb`/`.bw`/`.rgba`), DPX is `dpx` (magic `SDPX`/`XPDS`, extension `.dpx`), Cineon is `cineon` (magic `0x802A5FD7`, extension `.cin`), EMF is `emf` (header/record classification with signature `0x464D4520`, extension `.emf`), WMF is `wmf` (placeable key `0x9AC6CDD7` or standard header type 1/2 version `0x0300`/`0x0100` with 9 words, size >=12 words, MaxRecord >=3), XWD is `xwd` (version 7 header classification, extension `.xwd`), TIFF is `tiff`, OpenEXR is `exr`,
   Radiance HDR/PIC is `hdr`, ICNS is `icns`, AVIF stills report container/format
   `avif`, codec `avif`, dimensions, and `frame_count: 1`, and HEIF/HEIC stills
@@ -2296,7 +2327,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   raw with exact length and zero odd-width row padding, dropping alpha; decode
   types 0/1/2/3, depths 1/8/24/32, equal-RGB colormaps, typed unsupported for
   TIFF/IFF/experimental types, raw colormaps, truecolor colormaps, and limits)/SGI RGB (targets `.sgi`/`.rgb`, deterministic verbatim storage 0 bpc=1 dimension 3 zsize=3 RGB planar bottom-to-top dropping alpha; decode `.sgi`/`.rgb`/`.bw`/`.rgba` verbatim or strict per-row RLE with dimension 1/2/3 and 1..=4 channels to straight RGBA8, shared/non-monotonic RLE tables accepted, typed unsupported for bpc=2/zsize>4/colormap IDs 1..=3/limits)/XWD (`.xwd`, deterministic big-endian XWD v7 header with `byte_order` 0 (LSBFirst pixel words) ZPixmap TrueColor 32 bpp depth 24 dropping alpha; decode ZPixmap 1/8/16/24/32 TrueColor masks/indexed/grayscale, XYBitmap, and XYPixmap with Xlib XY packing, opaque RGBA8 alpha 255; DirectColor/unsupported formats/bpp/visuals typed unsupported)/PICT (`.pict`/`.pct`, deterministic 512-byte-padded PICT v2 DirectBitsRect 32-bit packType 4 planar PackBits RGB dropping alpha; decode v1/v2, Bits/PackBits/DirectBits Rect+Rgn, 1-bit BitMap, 1/2/4/8-bit indexed, 16/24/32-bit direct, regions, clipping/crop/scaling, white opaque canvas; unsupported opcodes/layouts/limits typed). Audio inputs
-  are WAV/RF64 (PCM, WAVE_FORMAT_EXTENSIBLE, IEEE float)/MP3/FLAC (including extended 8/16/24/32-bit FLAC)/AIFF/AIFC/CAF/AC-3/E-AC-3/Ogg
+  are WAV/RF64 (PCM, WAVE_FORMAT_EXTENSIBLE, IEEE float)/MP3/FLAC (including extended 8/16/24/32-bit FLAC)/AIFF/AIFC/CAF/AC-3/E-AC-3/WavPack/Ogg
   Opus/Ogg Vorbis/Ogg FLAC/HE-AAC ADTS/M4A/MP4 (including FLAC-in-MP4/M4A, ALAC-in-MP4/M4A, and Opus-in-MP4/M4A)/MPEG-TS/FLV audio and targets are WAV/MP3/FLAC/AIFF/
   AIFC/CAF/Ogg (`--codec opus|vorbis|flac` selects the Ogg codec, default `opus`; `.ogg`/`.oga` for FLAC, `.ogg` for Vorbis)/
   HE-AAC `.aac`/`.m4a` (plain `.m4a` without `--codec` remains HE-AAC v1) and
@@ -2308,6 +2339,8 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   write little-endian integer lpcm preserving decoded bit depth (float sources
   decode to 32-bit PCM). Raw AC-3/E-AC-3 are decode-only v1 sources: `.ac3`
   and `.ec3` targets are rejected with typed `invalid_argument` naming the
+  decode-only raw format (no encoder). Raw WavPack is also decode-only v1:
+  `.wv` targets are rejected with typed `invalid_argument` naming the
   decode-only raw format (no encoder). Defaults: JPEG quality
   85, AVIF quality 80, HEIF/HEIC quality 80, Ogg quality 80, Opus-in-MP4 quality 80, MP3 bitrate 192 (range 32..=320), HE-AAC bitrate 96
   (range 8..=192). `--quality` applies only to JPEG, AVIF, HEIF/HEIC, Ogg, and Opus-in-MP4 targets;
@@ -2325,7 +2358,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   combinations fail typed `invalid_argument` with no partial output. The JSON
   payload reports `kind`, `input_format`/`output_format` labels (image
   `png`/`jpeg`/`gif`/`webp`/`bmp`/`dds`/`ktx2`/`tga`/`ico`/`cur`/`xbm`/`xpm`/`pcx`/`pict`/`sunraster`/`sgi`/`xwd`/`dpx`/`cineon`/`emf`/`wmf`/`tiff`/`exr`/`hdr`/`icns`/`avif`/`heif`/`qoi`/`jxl`/`netpbm`/`psd`; `.cur` payloads add `hotspot` as `[x,y]`; `wav`, `mp3`, `flac`,
-  `aiff`, `aifc`, `caf`, `ac3`, `eac3`,
+  `aiff`, `aifc`, `caf`, `ac3`, `eac3`, `wavpack`,
   `ogg-opus`, `ogg-vorbis`, `ogg-flac`, `aac-he`, `mpegts`, `flv`; FLAC-in-MP4
   `flac-m4a`/`flac-mp4`, ALAC-in-MP4 `alac-m4a`/`alac-mp4`, and Opus-in-MP4
   `opus-m4a`/`opus-mp4` input and output labels), format details, quality/bitrate/codec
@@ -2342,7 +2375,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   `codec flac`, `codec alac`, or `codec convert --codec opus` for audio-only MP4/M4A). `--audio WAV` extracts audio from
   containers with audio (MP4/MPEG-TS/FLV/AVI/WebM/Matroska/ProRes MOV; ADTS AAC-LC/HE-AAC v1
   from MPEG-TS and raw AAC-LC/HE-AAC v1 from FLV; PCM16 from ProRes MOV); audio-only Ogg and silent video/image inputs reject `--audio`
-  with a typed `not_found`/`invalid_argument` error; raw AC-3/E-AC-3 inputs
+  with a typed `not_found`/`invalid_argument` error; raw AC-3/E-AC-3/WavPack inputs
   are rejected by `codec frames` with typed `invalid_argument` (audio-only,
   use `codec convert` to WAV to decode).
   **Native decode budgets and memory:** input files are capped at 2 GiB
@@ -2392,7 +2425,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   [docs/editor-cli.md](editor-cli.md); `audio analyze` now also accepts
   HE-AAC ADTS/M4A/MP4, FLAC-in-MP4/M4A (`format: flac-mp4`), ALAC-in-MP4/M4A
   (`format: alac-mp4`), Opus-in-MP4/M4A (`format: opus-mp4`), AIFF/AIFC PCM,
-  CAF lpcm, raw AC-3/E-AC-3, BMP/WAV/RF64/MP3/FLAC/Ogg Opus/Vorbis/FLAC inputs, and extended FLAC.
+  CAF lpcm, raw AC-3/E-AC-3/WavPack, BMP/WAV/RF64/MP3/FLAC/Ogg Opus/Vorbis/FLAC inputs, and extended FLAC.
 - `audio compose --score FILE --output WAV [--session-id <ID>] --json`:
   session-required mutating command rendering a `ninocut.music/v1` score JSON
   to deterministic stereo PCM16 WAV (sample rate from the score, default
@@ -2407,7 +2440,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   (default instrument configuration).
 - `audio master <input> <output> [--config FILE] [--target-lufs LUFS] [--ceiling-dbfs DB] [--no-multiband] [--output-gain-db DB] --session-id <ID> --json`:
   session-required mutating command decoding a supported audio input (WAV/RF64,
-  AIFF/AIFC, CAF, MP3, FLAC including extended, AC-3, E-AC-3, Ogg Opus/Vorbis/FLAC, HE-AAC
+  AIFF/AIFC, CAF, MP3, FLAC including extended, AC-3, E-AC-3, WavPack, Ogg Opus/Vorbis/FLAC, HE-AAC
   ADTS/M4A/MP4, FLAC-in-MP4/M4A, ALAC-in-MP4/M4A, Opus-in-MP4/M4A, and supported container audio streams), applying `MasteringConfig` (true-peak look-ahead
   limiter + 3-band multiband compressor + optional target LUFS), encoding PCM16
   WAV atomically. `--config FILE` reads a session-contained JSON

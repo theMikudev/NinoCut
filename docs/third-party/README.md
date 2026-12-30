@@ -11,3 +11,4 @@ and `Cargo.lock`.
 | `bcdec` (BC6H/BC7 decoder reference) | 0.985 | MIT OR Unlicense | [bcdec-MIT-Unlicense.txt](bcdec-MIT-Unlicense.txt) |
 | `jxl-oxide` (pure-Rust JPEG XL decoder and `jxl-*` workspace crates) | 0.12.6 | MIT OR Apache-2.0 | [jxl-oxide-MIT-APACHE.txt](jxl-oxide-MIT-APACHE.txt) |
 | `filmcraft-ac3` (pure-Rust AC-3 / E-AC-3 decoder) | 0.9.0 | MIT OR Apache-2.0 | [filmcraft-ac3-MIT-APACHE.txt](filmcraft-ac3-MIT-APACHE.txt) |
+| `wavicle` (pure-Rust WavPack v5 decoder) | 0.1.0 | MIT OR Apache-2.0 | [wavicle-MIT-APACHE.txt](wavicle-MIT-APACHE.txt) |

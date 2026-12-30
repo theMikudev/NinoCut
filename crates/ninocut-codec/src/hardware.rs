@@ -208,7 +208,7 @@ fn registered_backends() -> &'static [&'static dyn HardwareBackend] {
 fn software_codecs() -> Vec<String> {
     [
         "png", "apng", "gif", "webp", "jpeg", "vp8", "vp9", "av1", "h264", "hevc", "prores",
-        "theora", "pcm", "mp3", "ac3", "eac3", "flac", "aac", "he-aac", "opus", "vorbis",
+        "theora", "pcm", "mp3", "ac3", "eac3", "wavpack", "flac", "aac", "he-aac", "opus", "vorbis",
     ]
     .iter()
     .map(|codec| (*codec).to_string())
