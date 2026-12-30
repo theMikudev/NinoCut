@@ -443,6 +443,8 @@ fn load_project_asset(
             | "aifc"
             | "caf"
             | "mp3"
+            | "ac3"
+            | "ec3"
             | "flac"
             | "ogg"
             | "oga"
@@ -455,7 +457,7 @@ fn load_project_asset(
         Err(ProjectAssetWarning {
             asset: asset.to_string(),
             message: format!(
-                "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, MKV, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, OGA, OPUS, or M4A (H.264, MPEG-TS .ts and FLV .flv video, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT (.pict/.pct), Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, HDR/PIC, ICNS, AVIF, QOI, JPEG XL, Netpbm, PSD, and HEIC/HEIF images, and AIFF/AIFC/CAF audio are also supported)"
+                "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, MKV, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, AC-3, E-AC-3, FLAC, OGG, OGA, OPUS, or M4A (H.264, MPEG-TS .ts and FLV .flv video, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT (.pict/.pct), Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, HDR/PIC, ICNS, AVIF, QOI, JPEG XL, Netpbm, PSD, and HEIC/HEIF images, and AIFF/AIFC/CAF audio are also supported)"
             ),
         })
     }

@@ -5,7 +5,7 @@ Native, pure-Rust codec primitives for NinoCut (ADR 0010, extended by ADR
 lossless/lossy/animated WebP, JPEG stills (including CMYK/YCCK/L12/L16
 decode), MJPEG AVI/MP4, H.264/AAC-LC/PCM MP4, VP9/Opus WebM, VP8/AV1 IVF,
 HEVC Annex-B, ProRes MOV, Ogg Theora, PCM/float WAV, AIFF/AIFC, CAF lpcm, MP3 CBR/VBR with gapless LAME
-trimming, FLAC 8/16/24-bit 1-8 channels 8-192 kHz, FLAC-in-MP4/M4A, deterministic ALAC 16/24-bit mono/stereo 8-192 kHz, ALAC-in-MP4/M4A, DDS/KTX2/TGA/ICO stills, HE-AAC v1 ADTS, and Ogg
+trimming, raw AC-3/E-AC-3 decode-only v1, FLAC 8/16/24-bit 1-8 channels 8-192 kHz, FLAC-in-MP4/M4A, deterministic ALAC 16/24-bit mono/stereo 8-192 kHz, ALAC-in-MP4/M4A, DDS/KTX2/TGA/ICO stills, HE-AAC v1 ADTS, and Ogg
 (Opus 1-8ch encode/decode, Vorbis mono/stereo encode + 1-8ch decode,
 multi-logical-stream API) plus native media probing without FFmpeg. Full
 format matrix, limits, CLI commands, render outputs, and asset support are
@@ -139,6 +139,16 @@ documented in `docs/codecs.md`.
   and trims valid LAME delay (encoder delay + 529 decoder samples) and end
   padding for exact gapless round-trips; untrimmed without valid tag;
   <=256 MiB coded, <=64M PCM samples.
+- Raw AC-3 (bsid 8..=10, 8-48 kHz) and E-AC-3 (bsid 11..=16, 16-48 kHz)
+  decode-only v1 via pure-Rust `filmcraft-ac3` 0.9.0: syncframes (`0x0B77`)
+  with strict header/frame-length validation, all layouts mono through 5.1
+  in WAV/SMPTE order without downmix, deterministic PCM16; E-AC-3 decodes
+  independent primary substream 0 only (dependent substreams and further
+  programs are validated and skipped, so 7.1 decodes as its 5.1 core;
+  adaptive hybrid transform, enhanced coupling, and reserved stream type 3
+  are typed `unsupported`); no CRC verification, dynamic-range/dialnorm
+  compression, transient pre-noise processing, or encoder; <=256 MiB coded,
+  <=64M PCM samples, <=1M frames.
 - FLAC legacy wrapper (PCM16 mono/stereo 8-96 kHz) and extended `FlacAudio`
   API (8/16/24-bit, 1-8 channels, 8000..=192000 Hz exact lossless,
   `encode_flac_extended`/`decode_flac_extended`; <=256 MiB coded, <=32M PCM
@@ -179,7 +189,7 @@ documented in `docs/codecs.md`.
   dimensions, rational frame rate, frame count, duration, audio metadata, and
   video/audio codec labels; container formats include PNG/PNG sequence,
   GIF, WebP, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, WAV/RF64, AIFF/AIFC, CAF, AVI,
-  MP4, MP3, AAC-ADTS, FLAC, Ogg, Ogg Theora, WebM, Matroska, IVF VP8/AV1, HEVC, ProRes.
+  MP4, MP3, AAC-ADTS, AC-3, E-AC-3, FLAC, Ogg, Ogg Theora, WebM, Matroska, IVF VP8/AV1, HEVC, ProRes.
 - Canonical PCM16 WAV encode/decode (1-8 interleaved channels) and WAV
   probing; extended WAV decode supports PCM 8/16/24/32-bit, IEEE float32/64
   (tag 3), WAVE_FORMAT_EXTENSIBLE (PCM/float GUID, validated channel mask),
@@ -200,7 +210,10 @@ documented in `docs/codecs.md`.
   (`sowt`/`lpcm` v2), compressed/encrypted audio entries, and multiple
   video/audio tracks.
 - Vorbis encoding beyond mono/stereo; HE-AAC beyond v1 ADTS mono/stereo;
-  MP3 beyond mono/stereo; FLAC beyond 8/16/24-bit 1-8ch 8-192 kHz; ALAC
+  MP3 beyond mono/stereo; AC-3/E-AC-3 encoding (decode-only v1), E-AC-3
+  dependent substreams/further programs (primary substream 0 only), E-AC-3
+  adaptive hybrid transform/enhanced coupling/stream type 3, and CRC/
+  dynamic-range/dialnorm/transient pre-noise processing; FLAC beyond 8/16/24-bit 1-8ch 8-192 kHz; ALAC
   beyond 16/24-bit mono/stereo 8-192 kHz, and ALAC-in-MP4 beyond audio-only
   muxing (no video+ALAC, multi-track, cover art, edit lists, or fragmented
   MP4).
@@ -212,5 +225,6 @@ fake success. Dependencies are bundleable pure-Rust crates (plus the pure-Rust
 `flacenc`, `claxon`, `zvidlib-vorbis-encoder`, Symphonia Ogg/Vorbis,
 `rusty_h264`, `rusty_aac`, `oxideav-aac`, `rusty_vp9`, `rusty-opus`,
 `vp8-encoder`, `vp8-decoder`, `rav1e`, `rav1d`, `effectcraft-hevcenc`,
-`filmcraft-hevc`, `filmcraft-prores`, `oxideav-theora`, `tiff` (MIT),
+`filmcraft-hevc`, `filmcraft-prores`, `filmcraft-ac3` 0.9.0 (MIT OR
+Apache-2.0), `oxideav-theora`, `tiff` (MIT),
 `exr` (BSD-3-Clause; notices in `docs/third-party/`).

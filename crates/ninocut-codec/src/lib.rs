@@ -23,7 +23,8 @@
 //! mux, 8/16/24/32-bit, 1-8 channel, 8-192 kHz via extended APIs), ALAC in
 //! M4A/MP4 ISO BMFF (`alac` sample entry + `alac` magic cookie, mono/stereo
 //! 16/24-bit, 8-192 kHz), HE-AAC v1
-//! ADTS/M4A/MP4 encode/decode, MP3
+//! ADTS/M4A/MP4 encode/decode, raw AC-3/E-AC-3 decode-only (Dolby Digital /
+//! Dolby Digital Plus), MP3
 //! CBR/VBR encode with gapless LAME-tag trimming, 8/16/24/32-bit 1-8 channel
 //! FLAC, 8/16/24/32-bit AIFF/AIFC PCM (big-endian and AIFC `sowt`), CAF lpcm
 //! (integer 8/16/24/32-bit and IEEE float32/float64, big/little endian),
@@ -89,6 +90,7 @@
 pub const MAX_NATIVE_DECODED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
 mod aac;
+mod ac3;
 mod alac;
 mod aiff;
 mod apng;
@@ -194,6 +196,9 @@ pub use avi::{
     decode_mjpeg_avi, decode_mjpeg_avi_audio, encode_mjpeg_avi, encode_mjpeg_avi_with_audio,
 };
 pub use aac::{decode_heaac_adts, encode_heaac_adts};
+pub use ac3::{
+    MAX_AC3_CODED_BYTES, MAX_AC3_FRAMES, MAX_AC3_PCM_SAMPLES, decode_ac3, decode_eac3,
+};
 pub use flac::{
     FlacAudio, decode_flac, decode_flac_extended, encode_flac, encode_flac_extended,
 };

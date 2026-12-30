@@ -187,7 +187,7 @@ unsupported format/flag/audio combinations without trial and error.
   and keyframed
   node plugin effect params via `plugin_effect.<index>.<param>` generic
   scalar/bool/color/vec2/vec3/vec4 channels), channel modifiers, PNG alpha, and
-  deterministic 48 kHz stereo timeline audio mixing (WAV/MP3/FLAC/Ogg
+  deterministic 48 kHz stereo timeline audio mixing (WAV/MP3/AC-3/E-AC-3 decode-only v1/FLAC/Ogg
   Opus/Vorbis assets). Native text nodes skip `material.stroke`/`stroke_gradient`
   with deterministic `unsupported_stroke_on_text` on CPU and GPU. Text style
   supports `font_style: normal|italic|oblique` (default `normal`, omitted in
@@ -360,7 +360,7 @@ supports H.264 by default, HEVC with `--video-codec hevc`, or AV1 with
 422 HQ with optional PCM16 audio (`--audio WAV --audio-codec auto|pcm`;
 silent without audio), `.ogv` silent Ogg Theora, `.ivf` silent VP8/AV1 (VP8
 default, `--video-codec av1`), and `.hevc` silent HEVC Annex-B. MP3/FLAC/Ogg
-audio are asset/codec formats; MP4/WebM/MKV/MOV are the audio-bearing render
+and raw AC-3/E-AC-3 (decode-only v1) audio are asset/codec formats; MP4/WebM/MKV/MOV are the audio-bearing render
 formats.
 
 **File size expectations**: final-quality native H.264 baseline is
@@ -373,8 +373,10 @@ high-bitrate. A 1080p60 10-second final render can be on the order of
 **Audio warnings, normalization, and mastering**:
 - Render reports audio analysis/clipping warnings. Evaluate mixes first with
   `timeline audio --session-id <ID> --json` (peak/RMS/integrated LUFS/clipping
-  and track/clip warnings). Audio assets may be WAV, MP3, FLAC (legacy or
-  extended), FLAC/ALAC/Opus-in-MP4/M4A, or Ogg Opus/Vorbis/FLAC; `audio analyze <FILE>` accepts WAV/MP3/FLAC/
+  and track/clip warnings). Audio assets may be WAV, MP3, raw AC-3/E-AC-3
+  (decode-only v1; `.ac3` kind `audio_ac3`, `.ec3` kind `audio_eac3`; mono
+  through 5.1 WAV/SMPTE order, E-AC-3 primary substream 0 only), FLAC (legacy or
+  extended), FLAC/ALAC/Opus-in-MP4/M4A, or Ogg Opus/Vorbis/FLAC; `audio analyze <FILE>` accepts WAV/MP3/AC-3/E-AC-3/FLAC/
   Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4, FLAC/ALAC/Opus-in-MP4/M4A, and decoded audio from MP4/AVI/WebM/Matroska.
 - Without `--mastering`, `--normalize-audio --target-lufs -14` is the unchanged
   deterministic **linear scalar gain + peak ceiling** path (ceiling fixed at
@@ -720,7 +722,7 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
 - `codec convert <in> <out> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis|flac] [--bit-depth 8|16] [--hotspot x,y]`: (`--hotspot` only `.cur` targets; decimal x,y validated inside the image, default 0,0)
   `--bit-depth 16` applies only to `.png` targets and writes deterministic 16-bit RGBA PNG (16-bit PNG inputs preserved exactly via decode_png16/encode_png16, 8-bit sRGB inputs upsampled v*257, EXR/HDR linear inputs clamped [0,1] + sRGB OETF with highlights clipped; payload `bits_per_channel`); default/`8` normalizes to RGBA8 (16-bit PNG takes high byte). Image inputs PNG/JPEG/WebP/GIF (first frame)/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/DPX/Cineon/EMF/WMF/XWD/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb/.bw/.rgba)/TIFF/OpenEXR/HDR (.hdr/.pic)/ICNS/AVIF/HEIC/HEIF/QOI/JPEG XL/Netpbm (P1-P7)/PSD (composite) -> PNG/JPEG/WebP/
   BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/PICT (`.pict`/`.pct`, deterministic 512-byte-padded PICT v2 DirectBitsRect 32-bit packType 4 planar PackBits RGB dropping alpha; decode v1/v2/Bits/PackBits/DirectBits, 1/2/4/8 indexed, 16/24/32 direct, regions, clip/crop/scale; unsupported typed; probe pict)/DPX/Cineon/EMF/WMF/XWD/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb targets only, deterministic verbatim storage 0 bpc=1 dimension 3 zsize=3 RGB planar bottom-to-top dropping alpha)/TIFF/OpenEXR/HDR (`.hdr`/`.pic`)/ICNS (`.icns`)/AVIF (`.avif`, quality 1..=100 default 80)/HEIF/HEIC (`.heic`/`.heif`, quality 1..=100 default 80, opaque frames only; alpha/sequences/grid/10-bit/HDR typed unsupported)/QOI (`.qoi`, deterministic lossless colorspace-0, channels 3 opaque/4 preserving straight alpha)/JPEG XL (`.jxl` decode-only via pure-Rust `jxl-oxide` 0.12.6 `default-features = false` no rayon/threads/CMS/C/FFI; raw codestream/box container; keyframe 0 oriented straight-alpha RGBA8, sRGB enum conversion, grayscale expansion, first alpha un-premultiplied, later extra channels ignored; CMYK/CMS/ICC/limits typed unsupported, malformed/truncated typed decode; not a target)/Netpbm (`.ppm`/`.pnm`, deterministic PPM P6 RGB8 dropping alpha; MAXVAL >255/16-bit and unknown PAM tuples typed unsupported)/CUR (`.cur`, deterministic PNG-compressed RGBA8 sides 1..=256, `--hotspot x,y` default 0,0 validated inside image; probe cur)/XBM (`.xbm`, strict ASCII 1-bit: 1 opaque black, 0 transparent; deterministic encode alpha>=128 -> 1, RGB discarded; probe bits 1/blackandwhite_alpha/channels 1)/XPM (`.xpm`, strict XPM3 #RGB/#RRGGBB/#RRGGBBAA/None/background, keys c/m/s/g/g4, 1..=4 char symbols, <=65,536 colors; XPMEXT/named colors/other hex lengths typed unsupported; lossless #rrggbb/#rrggbbaa encode; probe bits 8/rgba/channels 4)/PCX (`.pcx`, deterministic PCX v5 24-bit RGB RLE dropping alpha; decode versions 0/2/3/4/5 raw/per-plane-row RLE, 1/2/4-bit 16-color indexed bpp*planes<=4, 8-bit 256-color VGA-palette indexed, 8-bit 3-plane RGB, 8-bit 4-plane straight RGBA; bpp>8/planes>4/unsupported layouts typed unsupported; probe pcx + bits/channels/color_type/compression)/EMF (`.emf`, deterministic 108-byte Extension2 header + `EMR_STRETCHDIBITS` + 20-byte `EMR_EOF` with 40-byte BITMAPINFOHEADER bottom-up 32-bit BGRA dropping alpha; decode strict little-endian 88/100/108+ byte `EMR_HEADER` signature `0x464D4520` version `0x10000` exact `nBytes`/`nRecords` positive bounds/frame, 4-byte-aligned records >=8 bytes, mandatory last `EMR_EOF` exact `SizeLast` no trailing bytes, raster subset `BITBLT`/`STRETCHBLT`/`SETDIBITSTODEVICE`/`STRETCHDIBITS`/`ALPHABLEND` AC_SRC_OVER SRCCOPY identity onto opaque white RGBA8, bounded 1/4/8/16/24/32-bit BI_RGB/BI_BITFIELDS DIBs; typed unsupported for other records/ROPs/usage/blends/transforms/compressed DIBs/no-raster/limits, decode for malformed; probe `emf` bits 8/channels 4/rgba/metafile/32)/WMF (`.wmf`, deterministic 22-byte placeable inch 1440 + 18-byte standard header + `META_STRETCHDIB` 0x0F43 + 6-byte `META_EOF` with 40-byte BITMAPINFOHEADER bottom-up 32-bit BGRA dropping alpha; decode strict optional validated placeable header, standard header type 1/2 version `0x0300` exact word count/`MaxRecord`, word records >=3 by low-byte function, mandatory last `META_EOF` no trailing bytes, raster subset `DIBBITBLT`/`DIBSTRETCHBLT`/`SETDIBTODEV`/`STRETCHDIB` SRCCOPY (+DIB_RGB_COLORS) onto opaque white RGBA8 from placeable bbox or positive dest extents, packed DIB <=1 zero pad; typed unsupported for without-bitmap blits/other functions/ROPs/usage/compressed DIBs/no-raster/version 0x0100/limits, decode for malformed; probe `wmf` bits 8/channels 4/rgba/metafile/32 or format `wmf` without `info` when unsupported)/Sun Raster (`.ras`/`.sun`, deterministic RT_STANDARD type 1 24-bit BGR raw dropping alpha; decode types 0/1/2/3, depths 1/8/24/32, equal-RGB colormaps, 16-bit padded rows, strict continuous byte-run RLE; TIFF/IFF/experimental/unknown types, raw colormaps, truecolor colormaps, and other depths typed unsupported; probe sunraster + bits/channels/color_type/compression/video_bits_per_pixel)/SGI RGB (targets .sgi/.rgb, deterministic verbatim storage 0 bpc=1 dimension 3 zsize=3 RGB planar bottom-to-top dropping alpha; decode .sgi/.rgb/.bw/.rgba verbatim or strict per-row RLE with dimension 1/2/3 and zsize 1..=4 to straight RGBA8, shared/non-monotonic RLE tables accepted, typed unsupported for bpc=2/zsize>4/colormap 1..=3/limits; probe sgi)/PSD (`.psd`, deterministic minimal PSD v1 RGB8/RGBA8 Raw preserving straight alpha, lossless RGBA8 roundtrip; PSB v2/bitmap/indexed/duotone/Lab/multichannel/ZIP typed unsupported; flattened composite only);
-  audio inputs WAV/MP3/FLAC (including extended)/AIFF/AIFC/Ogg Opus/Vorbis/FLAC/
+  audio inputs WAV/MP3/FLAC (including extended)/AIFF/AIFC/raw AC-3/E-AC-3 (decode-only v1 via pure-Rust `filmcraft-ac3` 0.9.0; bsid 8..=10/11..=16, mono through 5.1 WAV/SMPTE order, E-AC-3 primary substream 0 only, AHT/enhanced coupling/stream type 3 typed unsupported, no CRC/dialnorm/pre-noise/encoder; `.ac3`/`.ec3` targets rejected typed `invalid_argument`)/Ogg Opus/Vorbis/FLAC/
   HE-AAC ADTS/M4A/MP4 (including FLAC-in-MP4/M4A, ALAC-in-MP4/M4A, and Opus-in-MP4/M4A) -> WAV/MP3/FLAC/AIFF/AIFC/Ogg (Opus, Vorbis, or FLAC via
   `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a` (plain `.m4a` stays HE-AAC)/audio-only FLAC-in-MP4 `.m4a`/`.mp4` (`--codec flac`)/audio-only ALAC-in-MP4 `.m4a`/`.mp4` (`--codec alac`)/audio-only Opus-in-MP4 `.m4a`/`.mp4` (`--codec opus`; `.mp4` requires `--codec flac`, `--codec alac`, or `--codec opus`). AIFF/AIFC PCM supports 8/16/24/32-bit
   1-8ch 8-192 kHz (`NONE`/`sowt`); BMP decodes uncompressed 8/16/24/32-bit
@@ -799,9 +801,9 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   single PNG-bearing entry for square sides 16..=1024 (alpha preserved). Defaults: JPEG 85, Ogg 80, Opus-in-MP4 80, MP3 192,
   HE-AAC 96. `--quality` only JPEG/Ogg/Opus-in-MP4; `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`;
   `--codec` only Ogg (`opus`/`vorbis`/`flac`) and FLAC/ALAC/Opus-in-MP4 (`.m4a`/`.mp4` with `flac`, `alac`, or `opus`); inapplicable flags fail typed; payload labels include
-  `aac-he`, `aiff`, `aifc`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `cur`, `xbm`, `xpm`, `pcx`, `pict`, `dpx`, `cineon`, `emf`, `wmf`, `xwd`, `sunraster`, `sgi`, `tiff`, `exr`, `hdr`, `icns`, `ogg-vorbis`, `ogg-opus`, `ogg-flac`, `flac-m4a`/`flac-mp4`, `alac-m4a`/`alac-mp4`, `opus-m4a`/`opus-mp4`.
+  `aac-he`, `aiff`, `aifc`, `ac3`, `eac3`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `cur`, `xbm`, `xpm`, `pcx`, `pict`, `dpx`, `cineon`, `emf`, `wmf`, `xwd`, `sunraster`, `sgi`, `tiff`, `exr`, `hdr`, `icns`, `ogg-vorbis`, `ogg-opus`, `ogg-flac`, `flac-m4a`/`flac-mp4`, `alac-m4a`/`alac-mp4`, `opus-m4a`/`opus-mp4`.
 - `codec probe` recognizes PNG/PNG-sequence/GIF/WebP/JPEG/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/PICT/DPX/Cineon/EMF/WMF/XWD/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb/.bw/.rgba)/TIFF/EXR/HDR/ICNS/AVIF/HEIF/QOI/JPEG XL/Netpbm/PSD/WAV/AVI/MP4/MP3/
-  FLAC/AAC-ADTS/Ogg/Ogg Theora/WebM/Matroska/IVF-VP8/IVF-AV1/HEVC/ProRes and
+  FLAC/AC-3/E-AC-3/AAC-ADTS/Ogg/Ogg Theora/WebM/Matroska/IVF-VP8/IVF-AV1/HEVC/ProRes and
   adds `info` (container, dimensions, frame rate/count, duration,
   has_video/has_audio, PNG additive `image_bits_per_channel`/`image_color_type`,
   DDS additive `video_bits_per_pixel`/`video_pixel_format`/`image_compression`, KTX2 additive
@@ -837,10 +839,10 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   frames plus input and PNG output buffers; see `docs/codecs.md`.
 - Asset extensions accepted by import/relink/validate: `png` (including 16-bit PNGs normalized to RGBA8 for compositing by the bounded codec decoder), `gif`, `webp`,
   `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `cur`, `xbm`, `xpm`, `pcx`, `pict`, `pct`, `dpx`, `cin`, `xwd`, `ras`, `sun`, `sgi`, `rgb`, `bw`, `rgba`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`, `jxl`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `ts`, `flv`, `wav`, `mp3`,
-  `flac`, `aiff`, `aif`, `aifc`, `caf`, `ogg`, `oga`, `opus`, `m4a`. Multi-frame GIF/WebP assets store all frames/delays/loop
+  `flac`, `aiff`, `aif`, `aifc`, `caf`, `ac3`, `ec3`, `ogg`, `oga`, `opus`, `m4a`. Multi-frame GIF/WebP assets store all frames/delays/loop
   metadata and animate on image nodes at the playhead and timeline image
   clips at source time; finite loops hold the last frame; cache hash includes
-  frames/timing. MP3/FLAC/Ogg audio assets work in timeline/`audio analyze`;
+  frames/timing. MP3/FLAC/Ogg and raw AC-3/E-AC-3 (decode-only v1; kinds `audio_ac3`/`audio_eac3`; `codec frames` rejects them audio-only) audio assets work in timeline/`audio analyze`;
   `audio analyze` also accepts extended FLAC, AIFF/AIFC, HE-AAC ADTS/M4A/MP4, and FLAC/ALAC/Opus-in-MP4/M4A files. See
   `docs/codecs.md`.
 
