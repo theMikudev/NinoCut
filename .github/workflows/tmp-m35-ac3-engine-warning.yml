@@ -1,0 +1,56 @@
+name: TMP M35 AC-3 Engine Asset Warning Fix
+
+on:
+  push:
+    branches: [fix/m35-ac3-engine-warning]
+  workflow_dispatch:
+
+concurrency:
+  group: tmp-m35-ac3-engine-warning-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  linux:
+    name: Linux check and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RUST_TEST_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+      - name: Test engine asset loading
+        run: cargo test --locked -p ninocut-engine --lib load_assets_decodes_gif_webp_and_handles_media_lazily
+
+  windows:
+    name: Windows check and tests
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      RUST_TEST_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+      - name: Test engine asset loading
+        run: cargo test --locked -p ninocut-engine --lib load_assets_decodes_gif_webp_and_handles_media_lazily
