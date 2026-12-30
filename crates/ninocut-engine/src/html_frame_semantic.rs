@@ -14,7 +14,7 @@ use ninocut_html::style::{
     BackgroundClip, BackgroundEdge, BackgroundImage, BackgroundPosition,
     BackgroundPositionComponent, BackgroundSize, BorderStyle, Clear, Dimension, Float,
     FontStyle as HtmlFontStyle,
-    GradientStop as HtmlGradientStop, LinearGradient, OutlineStyle, OverflowWrap, RadialGradient,
+    GradientStop as HtmlGradientStop, LinearGradient, ListStylePosition, ListStyleType, OutlineStyle, OverflowWrap, RadialGradient,
     RadialShape as HtmlRadialShape, TextAlign as HtmlTextAlign, TextDecoration,
     TextDecorationLine, TextOverflow, TextStyle as HtmlTextStyle, VerticalAlign, Visibility,
     WordBreak, ZIndex,
@@ -173,6 +173,19 @@ fn walk_boxes(
             if let Some(scene_id) = compilation.dom.scene_id(layout_box.dom) {
                 child_parent_id = Some(scene_id.as_str().to_owned());
             }
+            if let Some(marker) = layout_box.marker.as_ref() {
+                emit_marker(
+                    compilation,
+                    layout_box,
+                    marker,
+                    style,
+                    world,
+                    box_opacity,
+                    child_parent_id.as_deref(),
+                    out,
+                    features,
+                )?;
+            }
         }
     }
 
@@ -251,6 +264,14 @@ fn emit_element(
         );
     }
     css.push("white-space", style.white_space.as_str());
+    if style.list_style_type != ListStyleType::default() {
+        css.push("list-style-type", style.list_style_type.as_str());
+        add_feature(features, "html.list_style", HtmlParity::Approximate, LIST_STYLE_DETAIL);
+    }
+    if style.list_style_position != ListStylePosition::default() {
+        css.push("list-style-position", style.list_style_position.as_str());
+        add_feature(features, "html.list_style", HtmlParity::Approximate, LIST_STYLE_DETAIL);
+    }
     if style.text_overflow != TextOverflow::Clip {
         css.push(
             "text-overflow",
@@ -548,6 +569,94 @@ fn emit_element(
     }
     let _ = writeln!(out, " style=\"{}\"></{tag}>", escape_html(&css.finish()));
     Ok(())
+}
+
+const LIST_STYLE_DETAIL: &str = "list-style-type and list-style-position are emitted from computed style on flattened elements, while generated list markers (bullet glyphs U+2022/U+25E6/U+25AA or deterministic decimal, alphabetic, and Roman counters including ol start and li value attributes plus UA nested ul disc/circle/square defaults) are baked into separate absolutely positioned flattened marker text elements; browser ::marker typography, marker gutter placement, reversed/counter styling, and UA list defaults may differ";
+
+#[allow(clippy::too_many_arguments)]
+fn emit_marker(
+    compilation: &Compilation,
+    layout_box: &ninocut_html::layout::LayoutBox,
+    marker: &ninocut_html::layout::ListMarker,
+    style: &ninocut_html::style::ComputedStyle,
+    world: Affine,
+    opacity: f32,
+    parent_html_id: Option<&str>,
+    out: &mut String,
+    features: &mut Vec<HtmlFeatureParity>,
+) -> EngineResult<()> {
+    if marker.text.is_empty() {
+        return Ok(());
+    }
+    let text_style = style.text_style();
+    let width = marker.rect.width.max(1.0);
+    let height = marker.rect.height.max(1.0);
+    let mut css = Css::new();
+    css.push("position", "absolute");
+    css.push("left", "0");
+    css.push("top", "0");
+    css.push("width", &px(width));
+    css.push("height", &px(height));
+    css.push("margin", "0");
+    css.push("padding", "0");
+    css.push("box-sizing", "border-box");
+    css.push("display", "block");
+    css.push("overflow", "visible");
+    css.push("transform-origin", "0 0");
+    css.push("transform", &matrix_at(world, marker.rect.x, marker.rect.y));
+    css.push("opacity", &number(opacity));
+    css.push("visibility", visibility_css(style.visibility));
+    let family = text_style
+        .font_family
+        .first()
+        .map(String::as_str)
+        .unwrap_or("sans-serif");
+    css.push("font-family", &css_string(family));
+    css.push("font-size", &px(text_style.font_size));
+    css.push("font-weight", &text_style.font_weight.to_string());
+    css.push(
+        "font-style",
+        match text_style.font_style {
+            HtmlFontStyle::Normal => "normal",
+            HtmlFontStyle::Italic => "italic",
+            HtmlFontStyle::Oblique => "oblique",
+        },
+    );
+    css.push("line-height", &px(text_style.line_height.max(0.01)));
+    css.push("letter-spacing", &px(text_style.letter_spacing));
+    css.push("word-spacing", &px(text_style.word_spacing));
+    css.push("color", &css_color(text_style.color));
+    css.push("text-align", "left");
+    css.push("text-indent", "0px");
+    css.push("white-space", "pre");
+    add_feature(features, "html.list_style", HtmlParity::Approximate, LIST_STYLE_DETAIL);
+    add_feature(
+        features,
+        "html.text",
+        HtmlParity::Approximate,
+        "HTML text is real DOM text positioned from NinoCut layout; browser shaping and glyph rasterization differ from swash",
+    );
+    let _ = write!(out, "<div data-part=\"html-marker\" data-source-tag=\"marker\" data-list-style-position=\"{}\"", position_css(marker.position));
+    if let Some(parent) = parent_html_id {
+        let _ = write!(out, " data-parent-ninocut-id=\"{}\"", escape_html(parent));
+    }
+    if let Some(path) = compilation.dom.path(layout_box.dom) {
+        let _ = write!(out, " data-dom-path=\"{}\"", escape_html(path.as_str()));
+    }
+    let _ = writeln!(
+        out,
+        " style=\"{}\">{}</div>",
+        escape_html(&css.finish()),
+        escape_html(&marker.text)
+    );
+    Ok(())
+}
+
+fn position_css(position: ListStylePosition) -> &'static str {
+    match position {
+        ListStylePosition::Inside => "inside",
+        ListStylePosition::Outside => "outside",
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
