@@ -19,7 +19,7 @@ use crate::dom::{Dom, NodeId};
 use crate::state::ResolvedStates;
 use crate::style::{
     AnimationDirection, AnimationFillMode, AnimationSpec, BorderStyle, ComputedStyle, Dimension,
-    Display, Easing, FontStyle, IterationCount, TransitionSpec, WhiteSpace,
+    Display, Easing, FontStyle, IterationCount, ListStyleType, TransitionSpec, WhiteSpace,
 };
 
 /// A rule flattened for matching, keeping its stylesheet for diagnostics.
@@ -321,6 +321,12 @@ fn apply_value(
         (PropertyId::TextOverflow, PropertyValue::TextOverflow(value)) => {
             style.text_overflow = value
         }
+        (PropertyId::ListStyleType, PropertyValue::ListStyleType(value)) => {
+            style.list_style_type = value
+        }
+        (PropertyId::ListStylePosition, PropertyValue::ListStylePosition(value)) => {
+            style.list_style_position = value
+        }
         (PropertyId::Transform, PropertyValue::Transform(value)) => style.transform = value,
         (PropertyId::BoxShadow, PropertyValue::BoxShadow(value)) => style.box_shadows = value,
         (PropertyId::TextShadow, PropertyValue::TextShadow(value)) => style.text_shadows = value,
@@ -412,7 +418,33 @@ fn bounded_font_size(size: f32) -> f32 {
     }
 }
 
-fn apply_ua_defaults(style: &mut ComputedStyle, tag: &str, parent_font_size: f32) {
+fn ancestor_ul_depth(dom: &Dom, node: &crate::dom::DomNode) -> usize {
+    let mut depth = 0usize;
+    let mut current = node.parent;
+    while let Some(id) = current {
+        let Some(parent) = dom.node(id) else {
+            break;
+        };
+        if parent
+            .local_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("ul"))
+        {
+            depth += 1;
+            if depth >= 2 {
+                break;
+            }
+        }
+        current = parent.parent;
+    }
+    depth
+}
+
+fn apply_ua_defaults(
+    style: &mut ComputedStyle,
+    tag: &str,
+    parent_font_size: f32,
+    ul_depth: usize,
+) {
     let tag = tag.to_ascii_lowercase();
     let display = match tag.as_str() {
         "html" | "body" | "div" | "p" | "section" | "article" | "header" | "footer"
@@ -447,10 +479,21 @@ fn apply_ua_defaults(style: &mut ComputedStyle, tag: &str, parent_font_size: f32
             style.margin.top = Dimension::Px(style.font_size * margin);
             style.margin.bottom = Dimension::Px(style.font_size * margin);
         }
-        "ul" | "ol" => {
+        "ul" => {
             style.margin.top = Dimension::Px(parent_font_size);
             style.margin.bottom = Dimension::Px(parent_font_size);
             style.padding.left = Dimension::Px(40.0);
+            style.list_style_type = match ul_depth {
+                0 => ListStyleType::Disc,
+                1 => ListStyleType::Circle,
+                _ => ListStyleType::Square,
+            };
+        }
+        "ol" => {
+            style.margin.top = Dimension::Px(parent_font_size);
+            style.margin.bottom = Dimension::Px(parent_font_size);
+            style.padding.left = Dimension::Px(40.0);
+            style.list_style_type = ListStyleType::Decimal;
         }
         "blockquote" => {
             style.margin.top = Dimension::Px(parent_font_size);
@@ -667,7 +710,8 @@ fn compute_with_root(
             descendant_rem_reference
         };
         let mut style = ComputedStyle::inherited_from(&parent_style);
-        apply_ua_defaults(&mut style, tag, parent_font_size);
+        let ul_depth = ancestor_ul_depth(dom, node);
+        apply_ua_defaults(&mut style, tag, parent_font_size, ul_depth);
         style.font_size = bounded_font_size(style.font_size);
 
         let inline_style = inline

@@ -852,6 +852,32 @@ fn materialize_box(
             }
             materialize_border(scene, &group_id, layout_box, style, created, warnings)?;
         }
+        if let (Some(style), Some(marker)) = (style, layout_box.marker.as_ref()) {
+            if !marker.text.is_empty() {
+                let marker_width = marker.rect.width.max(1.0);
+                let marker_style = marker_text_style(style);
+                let marker_id = unique_id(scene, &format!("{group_id}:marker"))?;
+                let mut node = Node::new(
+                    marker_id.clone(),
+                    NodeKind::Text {
+                        content: marker.text.clone(),
+                        style: scene_text_style(&marker_style, marker_width),
+                        box_size: Some(TextBoxSize::Fixed(Vec2::new(
+                            marker_width,
+                            marker.rect.height.max(1.0),
+                        ))),
+                    },
+                );
+                node.transform.position = Vec3::new(
+                    marker.rect.x - border.x,
+                    marker.rect.y - border.y,
+                    0.0,
+                );
+                scene.add_node(node)?;
+                scene.reparent(&marker_id, Some(&group_id), None)?;
+                created.push(marker_id);
+            }
+        }
     }
 
     // Deterministic native node order: negative integer z-index participants
@@ -1043,6 +1069,17 @@ fn unique_id(scene: &Scene, base: &str) -> crate::EngineResult<NodeId> {
         }
     }
     Err(crate::EngineError::invalid("could not allocate a stable HTML node id"))
+}
+
+/// Computed text style used by generated list markers.
+///
+/// Marker glyphs are laid out in their own marker rectangle at its left edge;
+/// the list item's text alignment and text indent do not move marker text.
+fn marker_text_style(style: &ComputedStyle) -> HtmlTextStyle {
+    let mut text = style.text_style();
+    text.text_align = HtmlTextAlign::Left;
+    text.text_indent = 0.0;
+    text
 }
 
 fn scene_text_style(style: &HtmlTextStyle, width: f32) -> SceneTextStyle {
@@ -1516,6 +1553,65 @@ fn paint_box_text(
     }
 }
 
+/// Paint the generated CSS list marker attached to a supported `li` box.
+///
+/// The marker inherits the list item's computed text style (font, weight,
+/// color, letter spacing) and paints inside the list item's transform,
+/// opacity group, and HTML clip like its text.
+#[allow(clippy::too_many_arguments)]
+fn paint_box_marker(
+    compilation: &Compilation,
+    layout_box: &LayoutBox,
+    origin: Vec2,
+    world: Affine,
+    clip: Rect,
+    html_node: &NodeId,
+    text_renderer: &Mutex<TextRenderer>,
+    display: &mut Vec<Layer>,
+    warnings: &mut Vec<RenderWarning>,
+) {
+    let Some(marker) = layout_box.marker.as_ref() else {
+        return;
+    };
+    if marker.text.is_empty() {
+        return;
+    }
+    let Some(style) = text_parent_style(compilation, layout_box) else {
+        return;
+    };
+    let text_style = marker_text_style(style);
+    let marker_width = marker.rect.width.max(1.0);
+    let native = native_style(&text_style, Some(marker_width));
+    let width = marker.rect.width.ceil().max(1.0) as u32;
+    let height = marker.rect.height.ceil().max(1.0) as u32;
+    let mut renderer = lock_text(text_renderer);
+    match renderer.render(&marker.text, &native, width, height) {
+        Ok(rendered) => {
+            push_text_warnings(warnings, html_node, rendered.warnings());
+            let frame = Arc::new(rendered.frame);
+            let layer = Layer::image(
+                layer_id(layout_box, html_node, "marker"),
+                Rect::new(
+                    origin.x + marker.rect.x,
+                    origin.y + marker.rect.y,
+                    frame.width() as f32,
+                    frame.height() as f32,
+                ),
+                frame,
+            )
+            .with_affine(world)
+            .with_clip(clip);
+            display.push(layer);
+        }
+        Err(error) => push_warning(
+            warnings,
+            html_node,
+            "html_text_error",
+            &format!("HTML list marker rasterization failed: {error}"),
+        ),
+    }
+}
+
 struct TruncatedTextPiece<'a> {
     text: &'a str,
     x: f32,
@@ -1980,6 +2076,17 @@ fn paint_context_box(
             &mut flow,
             warnings,
         );
+        paint_box_marker(
+            compilation,
+            layout_box,
+            origin,
+            world,
+            clip,
+            html_node,
+            text_renderer,
+            &mut flow,
+            warnings,
+        );
     }
     let mut bucket = ZBucket::default();
     for child in &layout_box.children {
@@ -2137,6 +2244,17 @@ fn paint_box_member(
             box_id,
             layout_box,
             active_plan,
+            origin,
+            world,
+            clip,
+            html_node,
+            text_renderer,
+            flow,
+            warnings,
+        );
+        paint_box_marker(
+            compilation,
+            layout_box,
             origin,
             world,
             clip,

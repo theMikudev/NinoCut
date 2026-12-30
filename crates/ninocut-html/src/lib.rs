@@ -206,6 +206,46 @@
 //!   beyond this subset (inline formatting contexts, flex/grid, nested
 //!   formatting contexts, BFC height expansion, margin collapsing,
 //!   `inline-start`/`inline-end`, two-keyword values) are outside v1.
+//! * CSS `list-style` and list markers v1: inherited `list-style-type`
+//!   (initial `disc`; `none`/`disc`/`circle`/`square`/`decimal`/
+//!   `decimal-leading-zero`/`lower-alpha`/`upper-alpha`/`lower-latin`/
+//!   `upper-latin`/`lower-roman`/`upper-roman`, with Latin aliases normalized
+//!   to alpha), inherited `list-style-position` (initial `outside`;
+//!   `inside`/`outside`), and the `list-style` shorthand (omitted components
+//!   reset to initial; duplicate/conflicting components are invalid). Empty,
+//!   malformed, and multiple-token non-keyword values report `invalid_value`;
+//!   CSS-wide keywords, functions, and unknown keywords report
+//!   `unsupported_value`; both fall back and supported values never report
+//!   `unsupported_property`. UA defaults give `ul` disc/circle/square by
+//!   nested `ul` depth and `ol` decimal, overridden by author cascade.
+//!   Deterministic per-parent counters start at 1 and honor `ol start` and
+//!   direct-`ol` `li value`; `ol reversed` warns and numbers forward. Marker
+//!   text uses U+2022/U+25E6/U+25AA bullets or `"{n}."`,
+//!   `"{:02}."`/`"-{:02}."` (negative leading zero), alphabetic
+//!   (a..z, aa..; out-of-range falls back to decimal), and Roman
+//!   (`1..=3999`, fallback decimal). Only block `li` direct children of a
+//!   normal block container generate markers; unsupported contexts
+//!   (non-block `li`, flex/grid or replaced/table contexts, out-of-flow
+//!   boxes), non-integer/out-of-range list attributes, and deterministic
+//!   limits (32 nested list levels, 10,000 direct items per parent,
+//!   `|counter| <= 1,000,000`) emit `layout_fallback` and skip the affected
+//!   marker. `display: none` items are skipped from markers/values/counters.
+//!   `outside` places the right edge at `principal_left - 0.5*font_size`
+//!   (`principal_left` is the `li` border-box left) with baseline at the
+//!   first text descendant baseline or `content_y + ascent`, without
+//!   changing layout geometry; `inside` prepends a marker piece that
+//!   participates in wrapping and propagates into the first eligible block
+//!   child (no nested list containers) or standalone line. Markers use the
+//!   `li` computed text style with left alignment and zero indent.
+//!   Appended/forced-state rendering paints markers with color, opacity,
+//!   clipping, and visibility via the shared text renderer; materialization
+//!   creates `{group_id}:marker` text nodes with fixed text boxes and
+//!   computed position/style; HTML frame semantic export emits non-default
+//!   `list-style-type`/`list-style-position` CSS plus separate absolutely
+//!   positioned `div[data-part="html-marker"]` elements and approximate
+//!   `html.list_style`/`html.text` parity. Non-list output stays
+//!   pixel-identical; browser `::marker`, reversed lists, custom counter
+//!   styles, and broader counters/formatting contexts are outside v1.
 //! * CSS `calc()` v1 and math functions: case-insensitive `calc()`, `min()`,
 //!   `max()`, and `clamp()` with nested parentheses and nested
 //!   `calc()`/math functions, unary `+`/`-`, binary `+`, `-`, `*`, `/`
@@ -627,8 +667,8 @@ pub use diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity, SourceL
 pub use dom::{Attribute, Dom, DomNode, DomPath, NodeId, NodeKind, SceneId};
 pub use error::{CompileError, ValueError, ValueErrorKind};
 pub use layout::{
-    BoxId, BoxKind, DeterministicTextMeasurer, LayoutBox, LayoutTree, TextLine, TextMeasurer,
-    TextMetrics, TextRun,
+    BoxId, BoxKind, DeterministicTextMeasurer, LayoutBox, LayoutTree, ListMarker, TextLine,
+    TextMeasurer, TextMetrics, TextRun,
 };
 pub use state::{ForcedStates, InteractionState, ResolvedStates, StateSet};
 pub use style::{
@@ -638,7 +678,8 @@ pub use style::{
     BackgroundSize, BorderStyle, BoxShadow, BoxSizing, Clear, ComputedStyle, Corners,
     Dimension, Display,
     Easing, Edges, FlexDirection, FlexWrap, Float, FontStyle, GradientStop, GridAutoFlow, GridLine,
-    GridPlacement, IterationCount, JustifyContent, LineHeight, LinearGradient, OutlineStyle,
+    GridPlacement, IterationCount, JustifyContent, LineHeight, LinearGradient, ListStylePosition,
+    ListStyleType, OutlineStyle,
     Overflow, OverflowWrap, Position, RadialGradient, RadialShape, Radius, Size, TextAlign,
     TextDecoration, TextDecorationLine, TextDecorationStyle, TextDecorationThickness, TextOverflow,
     TextShadow, TextTransform, TextStyle, TextUnderlineOffset, TrackSize, TransformOp, TransitionSpec,

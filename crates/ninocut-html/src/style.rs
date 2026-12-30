@@ -546,6 +546,83 @@ pub enum TextOverflow {
     /// Replace clipped trailing content with a U+2026 ellipsis.
     Ellipsis,
 }
+/// Computed `list-style-type` value.
+///
+/// The supported subset lists markers with plain text glyphs or deterministic
+/// counter strings. Unsupported CSS list-style-type keywords are diagnosed as
+/// values outside the subset and never reach computed style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListStyleType {
+    /// No marker; `li` does not generate a marker box.
+    None,
+    /// Filled bullet; rendered as U+2022 BULLET.
+    #[default]
+    Disc,
+    /// Hollow bullet; rendered as U+25E6 WHITE BULLET.
+    Circle,
+    /// Small filled square; rendered as U+25AA BLACK SMALL SQUARE.
+    Square,
+    /// Decimal counter (`1.`, `2.`, ...).
+    Decimal,
+    /// Zero-padded two-digit decimal counter (`01.`, `02.`, ...).
+    DecimalLeadingZero,
+    /// Lowercase alphabetic counter (`a.`, `b.`, ...; `aa.` after `z.`).
+    LowerAlpha,
+    /// Uppercase alphabetic counter (`A.`, `B.`, ...; `AA.` after `Z.`).
+    UpperAlpha,
+    /// Lowercase Roman counter (`i.`, `ii.`, ...).
+    LowerRoman,
+    /// Uppercase Roman counter (`I.`, `II.`, ...).
+    UpperRoman,
+}
+
+impl ListStyleType {
+    /// Canonical CSS keyword for this computed value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Disc => "disc",
+            Self::Circle => "circle",
+            Self::Square => "square",
+            Self::Decimal => "decimal",
+            Self::DecimalLeadingZero => "decimal-leading-zero",
+            Self::LowerAlpha => "lower-alpha",
+            Self::UpperAlpha => "upper-alpha",
+            Self::LowerRoman => "lower-roman",
+            Self::UpperRoman => "upper-roman",
+        }
+    }
+
+    /// Whether this type generates a visible list marker.
+    #[must_use]
+    pub const fn has_marker(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
+/// Computed `list-style-position` value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListStylePosition {
+    /// Marker sits in the gutter before the principal content box.
+    #[default]
+    Outside,
+    /// Marker is placed inline at the start of the first line.
+    Inside,
+}
+
+impl ListStylePosition {
+    /// Canonical CSS keyword for this computed value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Outside => "outside",
+            Self::Inside => "inside",
+        }
+    }
+}
 
 /// Font style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1802,6 +1879,12 @@ pub struct ComputedStyle {
     /// Text overflow behavior (not inherited; initial `clip`).
     #[serde(default)]
     pub text_overflow: TextOverflow,
+    /// List marker type for list items (inherited; initial `disc`).
+    #[serde(default)]
+    pub list_style_type: ListStyleType,
+    /// List marker position for list items (inherited; initial `outside`).
+    #[serde(default)]
+    pub list_style_position: ListStylePosition,
     /// Transform list.
     pub transform: Vec<TransformOp>,
     /// Box shadows.
@@ -1925,6 +2008,8 @@ impl ComputedStyle {
             opacity: 1.0,
             overflow: Overflow::Visible,
             text_overflow: TextOverflow::Clip,
+            list_style_type: ListStyleType::Disc,
+            list_style_position: ListStylePosition::Outside,
             transform: Vec::new(),
             box_shadows: Vec::new(),
             text_shadows: Vec::new(),
@@ -1973,6 +2058,8 @@ impl ComputedStyle {
         style.white_space = parent.white_space;
         style.overflow_wrap = parent.overflow_wrap;
         style.word_break = parent.word_break;
+        style.list_style_type = parent.list_style_type;
+        style.list_style_position = parent.list_style_position;
         style.custom_properties = parent.custom_properties.clone();
         style
     }

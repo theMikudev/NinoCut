@@ -12,10 +12,11 @@ use crate::style::{
     BackgroundPositionComponent, BackgroundRepeat, BackgroundRepeatAxis, BackgroundSize,
     BorderStyle, BoxShadow, BoxSizing, Clear, Dimension, Display, Easing, FlexDirection, Float,
     FlexWrap, FontStyle, GradientStop, GridAutoFlow, GridLine, GridPlacement, IterationCount,
-    JustifyContent, LineHeight, LinearGradient, OutlineStyle, Overflow, OverflowWrap, Position,
-    RadialGradient, RadialShape, Radius, TextAlign, TextDecorationLine, TextDecorationStyle,
-    TextDecorationThickness, TextOverflow, TextTransform, TextShadow, TextUnderlineOffset, TrackSize,
-    TransformOp, VerticalAlign, Visibility, WhiteSpace, WordBreak, ZIndex,
+    JustifyContent, LineHeight, LinearGradient, ListStylePosition, ListStyleType, OutlineStyle,
+    Overflow, OverflowWrap, Position, RadialGradient, RadialShape, Radius, TextAlign,
+    TextDecorationLine, TextDecorationStyle, TextDecorationThickness, TextOverflow, TextTransform,
+    TextShadow, TextUnderlineOffset, TrackSize, TransformOp, VerticalAlign, Visibility, WhiteSpace,
+    WordBreak, ZIndex,
 };
 
 use super::calc::{self, CalcValue};
@@ -105,6 +106,8 @@ pub enum PropertyId {
     Opacity,
     Overflow,
     TextOverflow,
+    ListStyleType,
+    ListStylePosition,
     Transform,
     BoxShadow,
     TextShadow,
@@ -219,6 +222,8 @@ impl PropertyId {
             Self::Opacity => "opacity",
             Self::Overflow => "overflow",
             Self::TextOverflow => "text-overflow",
+            Self::ListStyleType => "list-style-type",
+            Self::ListStylePosition => "list-style-position",
             Self::Transform => "transform",
             Self::BoxShadow => "box-shadow",
             Self::TextShadow => "text-shadow",
@@ -333,6 +338,8 @@ impl PropertyId {
             "opacity" => Self::Opacity,
             "overflow" => Self::Overflow,
             "text-overflow" => Self::TextOverflow,
+            "list-style-type" => Self::ListStyleType,
+            "list-style-position" => Self::ListStylePosition,
             "transform" => Self::Transform,
             "box-shadow" => Self::BoxShadow,
             "text-shadow" => Self::TextShadow,
@@ -401,6 +408,7 @@ pub(crate) enum Shorthand {
     GridRow,
     Transition,
     Animation,
+    ListStyle,
 }
 
 /// Map a shorthand name.
@@ -430,6 +438,7 @@ pub(crate) fn shorthand(name: &str) -> Option<Shorthand> {
         "grid-row" => Some(Shorthand::GridRow),
         "transition" => Some(Shorthand::Transition),
         "animation" => Some(Shorthand::Animation),
+        "list-style" => Some(Shorthand::ListStyle),
         _ => None,
     }
 }
@@ -486,6 +495,8 @@ pub enum PropertyValue {
     Opacity(f32),
     Overflow(Overflow),
     TextOverflow(TextOverflow),
+    ListStyleType(ListStyleType),
+    ListStylePosition(ListStylePosition),
     Transform(Vec<TransformOp>),
     BoxShadow(Vec<BoxShadow>),
     TextShadow(Vec<TextShadow>),
@@ -3299,6 +3310,233 @@ fn parse_text_overflow(components: &[Component], property: &str) -> Result<Prope
     }
 }
 
+
+fn list_style_type_keyword(keyword: &str) -> Option<ListStyleType> {
+    match keyword {
+        "none" => Some(ListStyleType::None),
+        "disc" => Some(ListStyleType::Disc),
+        "circle" => Some(ListStyleType::Circle),
+        "square" => Some(ListStyleType::Square),
+        "decimal" => Some(ListStyleType::Decimal),
+        "decimal-leading-zero" => Some(ListStyleType::DecimalLeadingZero),
+        "lower-alpha" | "lower-latin" => Some(ListStyleType::LowerAlpha),
+        "upper-alpha" | "upper-latin" => Some(ListStyleType::UpperAlpha),
+        "lower-roman" => Some(ListStyleType::LowerRoman),
+        "upper-roman" => Some(ListStyleType::UpperRoman),
+        _ => None,
+    }
+}
+
+fn list_style_position_keyword(keyword: &str) -> Option<ListStylePosition> {
+    match keyword {
+        "inside" => Some(ListStylePosition::Inside),
+        "outside" => Some(ListStylePosition::Outside),
+        _ => None,
+    }
+}
+
+fn parse_list_style_type(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let tokens = trim(components);
+    if tokens.is_empty() {
+        return Err(ValueError::invalid(property, "expected a list-style-type keyword"));
+    }
+    if tokens.len() > 1 {
+        if tokens.iter().any(|token| matches!(token, Component::Function(_, _))) {
+            return Err(ValueError::unsupported(
+                property,
+                "list-style-type functions are outside the supported subset",
+            ));
+        }
+        return Err(ValueError::invalid(
+            property,
+            "expected a single list-style-type keyword",
+        ));
+    }
+    match &tokens[0] {
+        Component::Ident(value) => {
+            let keyword = value.to_ascii_lowercase();
+            if is_css_wide_keyword(&keyword) {
+                return Err(ValueError::unsupported(
+                    property,
+                    format!("list-style-type: {value} CSS-wide keyword is outside the supported subset"),
+                ));
+            }
+            if let Some(kind) = list_style_type_keyword(&keyword) {
+                return Ok(PropertyValue::ListStyleType(kind));
+            }
+            Err(ValueError::unsupported(
+                property,
+                format!("list-style-type: {value} is outside the supported subset"),
+            ))
+        }
+        Component::Function(name, _) => Err(ValueError::unsupported(
+            property,
+            format!("list-style-type: {name}() is outside the supported subset"),
+        )),
+        _ => Err(ValueError::invalid(property, "expected a list-style-type keyword")),
+    }
+}
+
+fn parse_list_style_position(
+    components: &[Component],
+    property: &str,
+) -> Result<PropertyValue, ValueError> {
+    let tokens = trim(components);
+    if tokens.is_empty() {
+        return Err(ValueError::invalid(property, "expected a list-style-position keyword"));
+    }
+    if tokens.len() > 1 {
+        if tokens.iter().any(|token| matches!(token, Component::Function(_, _))) {
+            return Err(ValueError::unsupported(
+                property,
+                "list-style-position functions are outside the supported subset",
+            ));
+        }
+        return Err(ValueError::invalid(
+            property,
+            "expected a single list-style-position keyword",
+        ));
+    }
+    match &tokens[0] {
+        Component::Ident(value) => {
+            let keyword = value.to_ascii_lowercase();
+            if is_css_wide_keyword(&keyword) {
+                return Err(ValueError::unsupported(
+                    property,
+                    format!("list-style-position: {value} CSS-wide keyword is outside the supported subset"),
+                ));
+            }
+            if let Some(kind) = list_style_position_keyword(&keyword) {
+                return Ok(PropertyValue::ListStylePosition(kind));
+            }
+            Err(ValueError::unsupported(
+                property,
+                format!("list-style-position: {value} is outside the supported subset"),
+            ))
+        }
+        Component::Function(name, _) => Err(ValueError::unsupported(
+            property,
+            format!("list-style-position: {name}() is outside the supported subset"),
+        )),
+        _ => Err(ValueError::invalid(property, "expected a single list-style-position keyword")),
+    }
+}
+
+fn parse_list_style_shorthand(
+    components: &[Component],
+    property: &str,
+) -> Result<Vec<(PropertyId, PropertyValue)>, ValueError> {
+    let groups = split_whitespace(components);
+    if groups.is_empty() {
+        return Err(ValueError::invalid(property, "expected a list-style value"));
+    }
+    if groups.len() > 3 {
+        return Err(ValueError::invalid(
+            property,
+            "expected at most three list-style components",
+        ));
+    }
+    let mut style_type: Option<ListStyleType> = None;
+    let mut none_count = 0usize;
+    let mut position: Option<ListStylePosition> = None;
+    for group in groups {
+        let component = match single(&group) {
+            Some(component) => component,
+            None => {
+                if group.iter().any(|token| matches!(token, Component::Function(_, _))) {
+                    return Err(ValueError::unsupported(
+                        property,
+                        "list-style functions are outside the supported subset",
+                    ));
+                }
+                return Err(ValueError::invalid(property, "expected a single list-style component"));
+            }
+        };
+        match component {
+            Component::Ident(value) => {
+                let keyword = value.to_ascii_lowercase();
+                if is_css_wide_keyword(&keyword) {
+                    return Err(ValueError::unsupported(
+                        property,
+                        format!("list-style: {value} CSS-wide keyword is outside the supported subset"),
+                    ));
+                }
+                if let Some(kind) = list_style_position_keyword(&keyword) {
+                    if position.is_some() {
+                        return Err(ValueError::invalid(
+                            property,
+                            "duplicate list-style-position in list-style shorthand",
+                        ));
+                    }
+                    position = Some(kind);
+                    continue;
+                }
+                if keyword == "none" {
+                    if style_type.is_some_and(|kind| kind != ListStyleType::None) && none_count > 0 {
+                        return Err(ValueError::invalid(
+                            property,
+                            "duplicate none image in list-style shorthand",
+                        ));
+                    }
+                    none_count += 1;
+                    if none_count > 2 {
+                        return Err(ValueError::invalid(
+                            property,
+                            "too many none values in list-style shorthand",
+                        ));
+                    }
+                    if style_type.is_none() {
+                        style_type = Some(ListStyleType::None);
+                    }
+                    continue;
+                }
+                if let Some(kind) = list_style_type_keyword(&keyword) {
+                    if style_type.is_some_and(|current| current != ListStyleType::None) {
+                        return Err(ValueError::invalid(
+                            property,
+                            "duplicate list-style-type in list-style shorthand",
+                        ));
+                    }
+                    if style_type == Some(ListStyleType::None) && none_count >= 2 {
+                        return Err(ValueError::invalid(
+                            property,
+                            "conflicting none and list-style-type in list-style shorthand",
+                        ));
+                    }
+                    style_type = Some(kind);
+                    continue;
+                }
+                return Err(ValueError::unsupported(
+                    property,
+                    format!("list-style: {value} is outside the supported subset"),
+                ));
+            }
+            Component::Function(name, _) => {
+                return Err(ValueError::unsupported(
+                    property,
+                    format!("list-style: {name}() is outside the supported subset"),
+                ));
+            }
+            _ => {
+                return Err(ValueError::invalid(
+                    property,
+                    "expected a list-style keyword",
+                ));
+            }
+        }
+    }
+    Ok(vec![
+        (
+            PropertyId::ListStyleType,
+            PropertyValue::ListStyleType(style_type.unwrap_or(ListStyleType::Disc)),
+        ),
+        (
+            PropertyId::ListStylePosition,
+            PropertyValue::ListStylePosition(position.unwrap_or(ListStylePosition::Outside)),
+        ),
+    ])
+}
+
 fn is_css_wide_keyword(keyword: &str) -> bool {
     matches!(
         keyword,
@@ -3871,6 +4109,8 @@ pub(crate) fn parse_property(
         PropertyId::Opacity => parse_opacity(components, name),
         PropertyId::Overflow => parse_overflow(components, name),
         PropertyId::TextOverflow => parse_text_overflow(components, name),
+        PropertyId::ListStyleType => parse_list_style_type(components, name),
+        PropertyId::ListStylePosition => parse_list_style_position(components, name),
         PropertyId::Transform => parse_transform(components, context, name),
         PropertyId::BoxShadow => parse_box_shadow(components, context, name),
         PropertyId::TextShadow => parse_text_shadow(components, context, name),
@@ -5249,6 +5489,7 @@ pub(crate) fn expand_shorthand(
         }
         Shorthand::Transition => parse_transition_shorthand(components, "transition"),
         Shorthand::Animation => parse_animation_shorthand(components, "animation"),
+        Shorthand::ListStyle => parse_list_style_shorthand(components, "list-style"),
     }
 }
 

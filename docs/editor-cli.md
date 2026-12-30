@@ -772,6 +772,13 @@ pivot:
   `none`/`left`/`right`; non-inherited `clear` v1 (initial `none`) accepts
   `none`/`left`/`right`/`both`; see the CSS float and clear v1 note below. See
   the `html-scenes` skill.
+  Inherited `list-style-type` v1 (initial `disc`) accepts case-insensitive
+  `none`/`disc`/`circle`/`square`/`decimal`/`decimal-leading-zero`/
+  `lower-alpha`/`upper-alpha`/`lower-latin`/`upper-latin`/`lower-roman`/
+  `upper-roman` (Latin aliases normalize to alpha); inherited
+  `list-style-position` v1 (initial `outside`) accepts `inside`/`outside`;
+  the `list-style` shorthand expands to both inherited longhands. See the CSS
+  list-style and list markers v1 note below. See the `html-scenes` skill.
   CSS letter-spacing v1 supports the inherited `letter-spacing` property:
   initial `normal` and explicit `normal` compute to `0px`; author values
   are signed `px`/`em`/`rem` lengths or `calc()` (`em`/`rem` resolve
@@ -1033,6 +1040,54 @@ pivot:
   contexts, flex/grid, nested formatting contexts, BFC height expansion,
   margin collapsing, `inline-start`/`inline-end`, two-keyword values) are not
   modeled. See the `html-scenes` skill.
+  CSS list-style and list markers v1 supports inherited `list-style-type`
+  (initial `disc`) and `list-style-position` (initial `outside`) plus the
+  `list-style` shorthand; Latin aliases (`lower-latin`/`upper-latin`)
+  normalize to alpha and the shorthand resets omitted components to their
+  initials. Empty, malformed, and multiple-token non-keyword values report
+  `html_invalid_value`; CSS-wide keywords, functions, and unknown keywords
+  report `html_unsupported_value`; duplicate/conflicting shorthand components
+  report `html_invalid_value`; all fall back to the previous declaration or
+  initial value, and supported values never emit
+  `html_unsupported_property`. Duplicate declarations, `!important`,
+  specificity, `var()`, and forced states use the existing cascade. UA
+  defaults give `ul` `disc`/`circle`/`square` by nested `ul` depth and `ol`
+  `decimal`, overridden by author declarations. Deterministic per-parent
+  counters start at 1 and honor `ol start` and `li value` (only for direct
+  `ol` children); `ol reversed` emits `html_layout_fallback` and numbers
+  forward. Markers use U+2022/U+25E6/U+25AA bullets or `"{n}."`,
+  `"{:02}."`/`"-{:02}."` (negative leading zero), alphabetic (`a..z`, `aa..`;
+  positive counters only, otherwise decimal fallback), and Roman
+  (`1..=3999`, otherwise decimal fallback). Only block `li` direct children of
+  a normal block container generate markers; non-block `li`, flex/grid or
+  table/replaced contexts, out-of-flow boxes, non-integer or out-of-range
+  `start`/`value` attributes, and deterministic limits (32 nested list levels,
+  10,000 direct items per parent, `|counter| <= 1,000,000`) emit
+  `html_layout_fallback` and skip affected markers; `display: none` items are
+  skipped from markers/values/counters while still counting toward the item
+  limit. `list-style-type: none` emits no marker. Outside placement puts the
+  marker right edge at `principal_left - 0.5*font_size` (`principal_left` is
+  the `li` border-box left) with baseline aligned to the first text descendant
+  baseline or `content_y + ascent`, without changing layout geometry; inside
+  placement prepends a marker piece that participates in wrapping and
+  propagates into the first eligible block child (without nested list
+  containers) or a standalone marker line when no inline run exists. Markers
+  use the `li` computed text style (font family/size/weight/style, color, line
+  height, letter/word spacing) with left alignment and zero text indent.
+  Appended and forced-state rendering paint markers with that style, color,
+  opacity, and clipping; materialization creates `{group_id}:marker` text
+  nodes with fixed text boxes and computed position/style for non-empty
+  markers; HTML frame semantic export emits computed non-default
+  `list-style-type`/`list-style-position` CSS on flattened elements and
+  separate absolutely positioned
+  `<div data-part="html-marker" data-source-tag="marker"
+  data-list-style-position="..." data-parent-ninocut-id="..."
+  data-dom-path="...">` text elements (including `visibility:hidden` for
+  hidden markers) and adds approximate `html.list_style`/`html.text` parity.
+  Default/`none` output and non-list documents stay pixel-identical. Limits:
+  browser `::marker` typography, reversed lists, custom counter styles, and
+  broader counters/formatting contexts are not modeled. See the `html-scenes`
+  skill.
   CSS visibility v1 supports the inherited `visibility` property (initial
   `visible`) with `visible` and `hidden` accepted case-insensitively;
   `collapse` and CSS-wide keywords (`inherit`/`initial`/`unset`) report

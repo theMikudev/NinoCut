@@ -10,8 +10,9 @@ use crate::diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use crate::dom::{Dom, NodeId, SceneId};
 use crate::style::{
     AlignItems, AlignSelf, BoxSizing, Clear, ComputedStyle, Dimension, Display, FlexWrap, Float,
-    GridAutoFlow, GridPlacement, JustifyContent, OverflowWrap, Position, TextAlign, TextDecoration,
-    TextTransform, TextStyle, TrackSize, VerticalAlign, WhiteSpace, WordBreak,
+    GridAutoFlow, GridPlacement, JustifyContent, ListStylePosition, ListStyleType, OverflowWrap,
+    Position, TextAlign, TextDecoration, TextTransform, TextStyle, TrackSize, VerticalAlign,
+    WhiteSpace, WordBreak,
 };
 
 /// Index into [\`LayoutTree::boxes\`].
@@ -174,6 +175,23 @@ pub struct LayoutBox {
     pub text: Option<TextRun>,
     /// Border-box fragments for inline elements that span lines.
     pub fragments: Vec<Rect>,
+    /// Rendered list marker for supported block-level `li` boxes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker: Option<ListMarker>,
+}
+
+/// One rendered CSS list marker attached to a `li` layout box.
+///
+/// Markers are generated only for supported block-level list items. The text
+/// excludes the trailing gap; `rect` is the page-coordinate text rectangle.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ListMarker {
+    /// Marker text: bullet glyph or deterministic counter string.
+    pub text: String,
+    /// Computed `list-style-position` used for placement.
+    pub position: ListStylePosition,
+    /// Marker text rectangle in page coordinates.
+    pub rect: Rect,
 }
 
 impl LayoutBox {
@@ -1502,6 +1520,14 @@ enum PieceKind {
     Space,
     Atomic,
     Break,
+    Marker,
+}
+
+#[derive(Clone)]
+struct InsideMarkerSpec {
+    owner: BoxId,
+    text: String,
+    style: TextStyle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1619,6 +1645,9 @@ struct Engine<'a> {
     static_positions: BTreeMap<BoxId, (f32, f32)>,
     definite_heights: Vec<bool>,
     floats: Vec<ActiveFloat>,
+    /// Inside list marker handed down to the first inline run of the first
+    /// block child of a `li`, consumed exactly once.
+    pending_inside_marker: Option<InsideMarkerSpec>,
     diagnostics: Diagnostics,
 }
 
@@ -2002,6 +2031,14 @@ impl<'a> Engine<'a> {
             id,
             Rect::new(content_x, content_y, content_width, used_height),
         );
+        let outside_marker = self
+            .boxes
+            .get(id.index())
+            .and_then(|layout_box| layout_box.marker.as_ref())
+            .is_some_and(|marker| marker.position == ListStylePosition::Outside);
+        if outside_marker {
+            self.layout_outside_marker(id, content_x, content_y);
+        }
     }
 
     fn layout_contents(
@@ -2061,6 +2098,18 @@ impl<'a> Engine<'a> {
         let container_is_block = matches!(container_style.display, Display::Block);
         let float_scope = self.floats.len();
         let mut cursor = 0.0f32;
+        let inside_marker_text = self
+            .boxes
+            .get(id.index())
+            .and_then(|layout_box| layout_box.marker.as_ref())
+            .filter(|marker| marker.position == ListStylePosition::Inside)
+            .map(|marker| marker.text.clone());
+        let marker_spec = inside_marker_text.map(|text| InsideMarkerSpec {
+            owner: id,
+            text,
+            style: container_style.text_style(),
+        });
+        let mut marker_consumed = marker_spec.is_none();
         let mut inline_run: Vec<BoxId> = Vec::new();
         for child in children {
             let child_style = self.style_of(child);
@@ -2084,12 +2133,19 @@ impl<'a> Engine<'a> {
                     );
                 }
                 if !inline_run.is_empty() {
+                    let prepend_marker = if marker_consumed {
+                        None
+                    } else {
+                        marker_consumed = true;
+                        marker_spec.clone()
+                    };
                     cursor += self.layout_inline_run(
                         &inline_run,
                         content_x,
                         content_y + cursor,
                         content_width,
                         depth + 1,
+                        prepend_marker,
                     );
                     inline_run.clear();
                 }
@@ -2108,8 +2164,48 @@ impl<'a> Engine<'a> {
                 continue;
             }
             if !inline_run.is_empty() {
-                cursor += self.layout_inline_run(&inline_run, content_x, content_y + cursor, content_width, depth + 1);
+                let prepend_marker = if marker_consumed {
+                    None
+                } else {
+                    marker_consumed = true;
+                    marker_spec.clone()
+                };
+                cursor += self.layout_inline_run(
+                    &inline_run,
+                    content_x,
+                    content_y + cursor,
+                    content_width,
+                    depth + 1,
+                    prepend_marker,
+                );
                 inline_run.clear();
+            }
+            let mut propagated_previous: Option<Option<InsideMarkerSpec>> = None;
+            if !marker_consumed {
+                if let Some(spec) = marker_spec.as_ref() {
+                    let can_propagate = matches!(child_style.display, Display::Block)
+                        && child_style.float.is_none()
+                        && !self.is_float_unsupported_element(child)
+                        && self
+                            .boxes
+                            .get(child.index())
+                            .map(|layout_box| layout_box.dom)
+                            .is_some_and(|dom_node| {
+                                !subtree_contains_list(self.dom, dom_node)
+                            });
+                    if can_propagate {
+                        let previous = self.pending_inside_marker.replace(spec.clone());
+                        propagated_previous = Some(previous);
+                    } else {
+                        cursor += self.place_standalone_inside_marker(
+                            id,
+                            content_x,
+                            content_y + cursor,
+                            spec,
+                        );
+                    }
+                }
+                marker_consumed = true;
             }
             let unsupported_reason: Option<&'static str> = if !container_is_block {
                 Some("outside a normal block formatting context")
@@ -2180,6 +2276,26 @@ impl<'a> Engine<'a> {
                 false,
                 depth + 1,
             );
+            if let Some(previous) = propagated_previous {
+                if self.pending_inside_marker.is_some() {
+                    // The block subtree had no inline run to consume the
+                    // deferred marker; restore any outer pending marker and
+                    // place this marker as its own first line.
+                    self.pending_inside_marker = previous;
+                    if let Some(spec) = marker_spec.as_ref() {
+                        let line_height = self.place_standalone_inside_marker(
+                            id,
+                            content_x,
+                            child_y,
+                            spec,
+                        );
+                        self.shift_subtree(child, 0.0, line_height);
+                        cursor += line_height;
+                    }
+                } else {
+                    self.pending_inside_marker = previous;
+                }
+            }
             if let Some(layout_box) = self.boxes.get(child.index()) {
                 cursor += layout_box.margin.top
                     + layout_box.border_box().height
@@ -2187,10 +2303,113 @@ impl<'a> Engine<'a> {
             }
         }
         if !inline_run.is_empty() {
-            cursor += self.layout_inline_run(&inline_run, content_x, content_y + cursor, content_width, depth + 1);
+            let prepend_marker = if marker_consumed {
+                None
+            } else {
+                marker_consumed = true;
+                marker_spec.clone()
+            };
+            cursor += self.layout_inline_run(
+                &inline_run,
+                content_x,
+                content_y + cursor,
+                content_width,
+                depth + 1,
+                prepend_marker,
+            );
+        } else if !marker_consumed {
+            if let Some(spec) = marker_spec.as_ref() {
+                cursor += self.place_standalone_inside_marker(
+                    id,
+                    content_x,
+                    content_y + cursor,
+                    spec,
+                );
+            }
+            marker_consumed = true;
         }
         self.floats.truncate(float_scope);
         cursor
+    }
+
+    fn place_standalone_inside_marker(
+        &mut self,
+        id: BoxId,
+        content_x: f32,
+        content_y: f32,
+        spec: &InsideMarkerSpec,
+    ) -> f32 {
+        let metrics = self.measure(&spec.text, &spec.style);
+        let line_height = metrics.height.max(spec.style.line_height).max(1.0);
+        let rect = Rect::new(
+            content_x,
+            content_y + (line_height - metrics.height) / 2.0,
+            metrics.width,
+            metrics.height,
+        );
+        if let Some(layout_box) = self.boxes.get_mut(id.index()) {
+            if let Some(marker) = layout_box.marker.as_mut() {
+                marker.rect = rect;
+            }
+        }
+        line_height
+    }
+
+    fn first_text_baseline(&self, id: BoxId) -> Option<f32> {
+        let layout_box = self.boxes.get(id.index())?;
+        if matches!(layout_box.kind, BoxKind::Text) {
+            if let Some(run) = layout_box.text.as_ref() {
+                if let Some(line) = run.lines.first() {
+                    if !line.text.is_empty() {
+                        let metrics = self.measure(&line.text, &run.style);
+                        return Some(line.rect.y + metrics.ascent);
+                    }
+                }
+            }
+            return None;
+        }
+        for child in &layout_box.children {
+            if let Some(baseline) = self.first_text_baseline(*child) {
+                return Some(baseline);
+            }
+        }
+        None
+    }
+
+    fn layout_outside_marker(&mut self, id: BoxId, content_x: f32, content_y: f32) {
+        let Some(text) = self
+            .boxes
+            .get(id.index())
+            .and_then(|layout_box| layout_box.marker.as_ref())
+            .map(|marker| marker.text.clone())
+        else {
+            return;
+        };
+        let style = self.style_of(id);
+        let text_style = style.text_style();
+        let metrics = self.measure(&text, &text_style);
+        let gap = style.font_size.max(0.1) * 0.5;
+        let (padding_left, border_left) = self
+            .boxes
+            .get(id.index())
+            .map(|layout_box| (layout_box.padding.left, layout_box.border.left))
+            .unwrap_or((0.0, 0.0));
+        let principal_left = content_x - padding_left - border_left;
+        let anchor_right = principal_left - gap;
+        let baseline = self
+            .first_text_baseline(id)
+            .unwrap_or(content_y + metrics.ascent);
+        let rect = Rect::new(
+            anchor_right - metrics.width,
+            baseline - metrics.ascent,
+            metrics.width,
+            metrics.height,
+        );
+        if let Some(layout_box) = self.boxes.get_mut(id.index()) {
+            if let Some(marker) = layout_box.marker.as_mut() {
+                marker.rect = rect;
+            }
+        }
     }
 
     fn is_float_unsupported_element(&self, id: BoxId) -> bool {
@@ -4216,7 +4435,9 @@ impl<'a> Engine<'a> {
         y: f32,
         available_width: f32,
         depth: usize,
+        prepend_marker: Option<InsideMarkerSpec>,
     ) -> f32 {
+        let prepend_marker = prepend_marker.or_else(|| self.pending_inside_marker.take());
         let container_style = run
             .first()
             .and_then(|id| self.boxes.get(id.index()))
@@ -4239,6 +4460,35 @@ impl<'a> Engine<'a> {
         let mut pieces = Vec::new();
         let mut pending_space = false;
         let mut ancestors = Vec::new();
+        if let Some(marker) = prepend_marker {
+            let metrics = self.measure(&marker.text, &marker.style);
+            let gap = marker.style.font_size.max(0.1) * 0.5;
+            let height = metrics.height.max(marker.style.line_height);
+            pieces.push(Piece {
+                kind: PieceKind::Marker,
+                owner: marker.owner,
+                ancestors: Vec::new(),
+                text: marker.text,
+                width: metrics.width + gap,
+                space_width: 0.0,
+                space_before: false,
+                height,
+                metrics,
+                white_space: WhiteSpace::Normal,
+                overflow_wrap: OverflowWrap::Normal,
+                word_break: WordBreak::Normal,
+                join_without_space: false,
+                is_whitespace: false,
+                tab_style: None,
+                contains_tab: false,
+                word_spacing_skips: Vec::new(),
+                metrics_pending: false,
+                atomic_origin: None,
+                atomic_outer: Rect::new(0.0, 0.0, 0.0, 0.0),
+                vertical_align: PieceVerticalAlign::default(),
+            });
+            pending_space = false;
+        }
         for child in run {
             self.collect_inline(
                 *child,
@@ -4630,7 +4880,7 @@ impl<'a> Engine<'a> {
         let mut reference_baseline: Option<f32> = None;
         for piece in line.iter() {
             let (box_top, box_height, glyph_top) = match piece.kind {
-                PieceKind::Text => {
+                PieceKind::Text | PieceKind::Marker => {
                     let glyph_top = line_top + (line_height - piece.metrics.height) / 2.0;
                     let box_height = piece.height.max(piece.metrics.height);
                     let box_top = line_top + (line_height - box_height) / 2.0;
@@ -4652,7 +4902,7 @@ impl<'a> Engine<'a> {
                 && piece.vertical_align.keyword == VerticalKeyword::Baseline
             {
                 match piece.kind {
-                    PieceKind::Text => {
+                    PieceKind::Text | PieceKind::Marker => {
                         let candidate = glyph_top + piece.metrics.ascent;
                         if candidate.is_finite() {
                             reference_baseline = Some(candidate);
@@ -4828,6 +5078,21 @@ impl<'a> Engine<'a> {
                     }
                     cursor += piece.metrics.width;
                 }
+                PieceKind::Marker => {
+                    let shift = shifts[index];
+                    let rect = Rect::new(
+                        cursor,
+                        base_boxes[index].2 + shift,
+                        piece.metrics.width,
+                        piece.metrics.height,
+                    );
+                    if let Some(layout_box) = self.boxes.get_mut(piece.owner.index()) {
+                        if let Some(marker) = layout_box.marker.as_mut() {
+                            marker.rect = rect;
+                        }
+                    }
+                    cursor += piece.width;
+                }
                 PieceKind::Space => {
                     let rect =
                         Rect::new(cursor, line_top + shifts[index], piece.width, line_height);
@@ -4964,6 +5229,10 @@ impl<'a> Engine<'a> {
                         line.rect.x += dx;
                         line.rect.y += dy;
                     }
+                }
+                if let Some(marker) = layout_box.marker.as_mut() {
+                    marker.rect.x += dx;
+                    marker.rect.y += dy;
                 }
                 for child in &layout_box.children {
                     stack.push(*child);
@@ -5500,6 +5769,7 @@ fn build_children(
                     children: Vec::new(),
                     text: None,
                     fragments: Vec::new(),
+                    marker: None,
                 };
                 let child_box = push_box(boxes, box_for_node, layout_box);
                 if let Some(parent) = boxes.get_mut(parent_box.index()) {
@@ -5553,6 +5823,7 @@ fn build_children(
                         decorations: active_decorations.to_vec(),
                     }),
                     fragments: Vec::new(),
+                    marker: None,
                 };
                 let child_box = push_box(boxes, box_for_node, layout_box);
                 if let Some(parent) = boxes.get_mut(parent_box.index()) {
@@ -5562,6 +5833,415 @@ fn build_children(
             _ => {}
         }
     }
+}
+
+/// Maximum nested list-container depth that still generates markers.
+const MAX_LIST_DEPTH: usize = 32;
+/// Maximum direct list items processed per parent before markers are skipped.
+const MAX_LIST_ITEMS: usize = 10_000;
+/// Maximum supported magnitude of an ordered-list counter.
+const MAX_LIST_COUNTER: i64 = 1_000_000;
+
+fn display_keyword(display: Display) -> &'static str {
+    match display {
+        Display::Block => "block",
+        Display::Inline => "inline",
+        Display::InlineBlock => "inline-block",
+        Display::Flex => "flex",
+        Display::Grid => "grid",
+        Display::None => "none",
+    }
+}
+
+fn list_element_path(dom: &Dom, node: NodeId) -> String {
+    dom.node(node)
+        .map(|node| node.path.as_str().to_owned())
+        .unwrap_or_default()
+}
+
+fn list_fallback(
+    diagnostics: &mut Diagnostics,
+    dom: &Dom,
+    node: NodeId,
+    message: impl Into<String>,
+) {
+    diagnostics.push(
+        Diagnostic::new(
+            Severity::Warning,
+            DiagnosticCode::LayoutFallback,
+            message,
+        )
+        .with_element(list_element_path(dom, node)),
+    );
+}
+
+fn parse_list_integer(value: &str) -> Option<i64> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    trimmed.parse::<i64>().ok()
+}
+
+fn valid_list_integer(value: i64) -> bool {
+    value.unsigned_abs() <= MAX_LIST_COUNTER as u64
+}
+
+fn alpha_counter(value: i64, upper: bool) -> Option<String> {
+    if value <= 0 {
+        return None;
+    }
+    let mut remaining = value as u64;
+    let mut letters = Vec::new();
+    while remaining > 0 {
+        let digit = ((remaining - 1) % 26) as u8;
+        letters.push((if upper { b'A' } else { b'a' }) + digit);
+        remaining = (remaining - 1) / 26;
+    }
+    letters.reverse();
+    String::from_utf8(letters).ok()
+}
+
+fn roman_counter(value: i64, upper: bool) -> Option<String> {
+    if !(1..=3999).contains(&value) {
+        return None;
+    }
+    const TABLE: [(i64, &str); 13] = [
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ];
+    let mut remaining = value;
+    let mut out = String::new();
+    for (amount, symbol) in TABLE {
+        while remaining >= amount {
+            out.push_str(symbol);
+            remaining -= amount;
+        }
+    }
+    if upper {
+        Some(out.to_ascii_uppercase())
+    } else {
+        Some(out)
+    }
+}
+
+fn format_list_marker(kind: ListStyleType, value: i64) -> Option<String> {
+    let decimal = || Some(format!("{value}."));
+    match kind {
+        ListStyleType::None => None,
+        ListStyleType::Disc => Some("\u{2022}".to_owned()),
+        ListStyleType::Circle => Some("\u{25E6}".to_owned()),
+        ListStyleType::Square => Some("\u{25AA}".to_owned()),
+        ListStyleType::Decimal => decimal(),
+        ListStyleType::DecimalLeadingZero => Some(if value < 0 {
+            format!("-{:02}.", value.unsigned_abs())
+        } else {
+            format!("{value:02}.")
+        }),
+        ListStyleType::LowerAlpha => Some(match alpha_counter(value, false) {
+            Some(text) => format!("{text}."),
+            None => format!("{value}."),
+        }),
+        ListStyleType::UpperAlpha => Some(match alpha_counter(value, true) {
+            Some(text) => format!("{text}."),
+            None => format!("{value}."),
+        }),
+        ListStyleType::LowerRoman => Some(match roman_counter(value, false) {
+            Some(text) => format!("{text}."),
+            None => format!("{value}."),
+        }),
+        ListStyleType::UpperRoman => Some(match roman_counter(value, true) {
+            Some(text) => format!("{text}."),
+            None => format!("{value}."),
+        }),
+    }
+}
+
+fn list_unsupported_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "table"
+            | "thead"
+            | "tbody"
+            | "tfoot"
+            | "tr"
+            | "td"
+            | "th"
+            | "caption"
+            | "colgroup"
+            | "col"
+            | "img"
+            | "input"
+            | "button"
+            | "select"
+            | "textarea"
+            | "canvas"
+            | "video"
+            | "audio"
+            | "iframe"
+            | "svg"
+            | "embed"
+            | "object"
+            | "picture"
+    )
+}
+
+fn subtree_contains_list(dom: &Dom, node: NodeId) -> bool {
+    let mut stack = vec![node];
+    while let Some(current) = stack.pop() {
+        let Some(dom_node) = dom.node(current) else {
+            continue;
+        };
+        if dom_node.local_name().is_some_and(|name| {
+            matches!(name.to_ascii_lowercase().as_str(), "ul" | "ol" | "li")
+        }) {
+            return true;
+        }
+        stack.extend_from_slice(dom.children(current));
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assign_list_markers_walk(
+    dom: &Dom,
+    styles: &[Option<ComputedStyle>],
+    node: NodeId,
+    list_depth: usize,
+    in_unsupported_context: bool,
+    box_for_node: &[Option<BoxId>],
+    boxes: &mut [LayoutBox],
+    diagnostics: &mut Diagnostics,
+) {
+    let Some(dom_node) = dom.node(node) else {
+        return;
+    };
+    let tag = dom_node
+        .local_name()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let parent_style = styles.get(node.index()).and_then(Option::as_ref);
+    if parent_style.is_some_and(|style| matches!(style.display, Display::None)) {
+        return;
+    }
+    let is_list_container = matches!(tag.as_str(), "ol" | "ul");
+    let child_list_depth = list_depth + usize::from(is_list_container);
+    let node_unsupported = in_unsupported_context || list_unsupported_tag(&tag);
+    let mut counter: i64 = 1;
+    if tag == "ol" {
+        if let Some(start) = dom_node.attribute("start") {
+            match parse_list_integer(start) {
+                Some(value) if valid_list_integer(value) => counter = value,
+                Some(_) => list_fallback(
+                    diagnostics,
+                    dom,
+                    node,
+                    format!(
+                        "ol start attribute exceeds the supported list counter limit {MAX_LIST_COUNTER}; using 1"
+                    ),
+                ),
+                None => list_fallback(
+                    diagnostics,
+                    dom,
+                    node,
+                    format!("ol start attribute \"{start}\" is not an integer; using 1"),
+                ),
+            }
+        }
+        if dom_node.attribute("reversed").is_some() {
+            list_fallback(
+                diagnostics,
+                dom,
+                node,
+                "ol reversed attribute is not supported; numbering is forward",
+            );
+        }
+    }
+    let parent_is_block = parent_style.is_some_and(|style| matches!(style.display, Display::Block));
+    let mut item_count = 0usize;
+    let mut item_limit_reported = false;
+    let children: Vec<NodeId> = dom.children(node).to_vec();
+    for child in children {
+        let Some(child_node) = dom.node(child) else {
+            continue;
+        };
+        let Some(child_tag) = child_node.local_name().map(str::to_ascii_lowercase) else {
+            continue;
+        };
+        let child_style = styles.get(child.index()).and_then(Option::as_ref);
+        let child_display_none = child_style.is_some_and(|style| matches!(style.display, Display::None));
+        if child_tag == "li" {
+            item_count += 1;
+            let mut skip_item = child_display_none;
+            if !child_display_none && tag == "ol" {
+                if let Some(value_attr) = child_node.attribute("value") {
+                    match parse_list_integer(value_attr) {
+                        Some(value) if valid_list_integer(value) => counter = value,
+                        Some(_) => list_fallback(
+                            diagnostics,
+                            dom,
+                            child,
+                            format!(
+                                "li value attribute exceeds the supported list counter limit {MAX_LIST_COUNTER}; value ignored"
+                            ),
+                        ),
+                        None => list_fallback(
+                            diagnostics,
+                            dom,
+                            child,
+                            format!("li value attribute \"{value_attr}\" is not an integer; value ignored"),
+                        ),
+                    }
+                }
+            }
+            if item_count > MAX_LIST_ITEMS {
+                if !item_limit_reported {
+                    list_fallback(
+                        diagnostics,
+                        dom,
+                        child,
+                        format!(
+                            "list exceeded {MAX_LIST_ITEMS} items; remaining markers were skipped"
+                        ),
+                    );
+                    item_limit_reported = true;
+                }
+                skip_item = true;
+            }
+            if !valid_list_integer(counter) {
+                list_fallback(
+                    diagnostics,
+                    dom,
+                    child,
+                    format!(
+                        "list counter {counter} exceeds the supported limit {MAX_LIST_COUNTER}; marker skipped"
+                    ),
+                );
+                skip_item = true;
+            }
+            if !child_display_none && !skip_item {
+                if let Some(style) = child_style {
+                    if matches!(style.display, Display::Block) {
+                        if style.list_style_type.has_marker() {
+                            if style.position.is_out_of_flow() {
+                                list_fallback(
+                                    diagnostics,
+                                    dom,
+                                    child,
+                                    "list marker skipped: out-of-flow li is outside the supported subset",
+                                );
+                            } else if child_list_depth > MAX_LIST_DEPTH {
+                                list_fallback(
+                                    diagnostics,
+                                    dom,
+                                    child,
+                                    format!(
+                                        "list marker skipped: list nesting exceeded {MAX_LIST_DEPTH} levels"
+                                    ),
+                                );
+                            } else if node_unsupported {
+                                list_fallback(
+                                    diagnostics,
+                                    dom,
+                                    child,
+                                    "list marker skipped: table or replaced element context is outside the supported subset",
+                                );
+                            } else if !parent_is_block {
+                                list_fallback(
+                                    diagnostics,
+                                    dom,
+                                    child,
+                                    "list marker skipped: li is outside a normal block container",
+                                );
+                            } else if let Some(box_id) = box_for_node
+                                .get(child.index())
+                                .copied()
+                                .flatten()
+                            {
+                                if let Some(text) = format_list_marker(style.list_style_type, counter) {
+                                    if let Some(layout_box) = boxes.get_mut(box_id.index()) {
+                                        layout_box.marker = Some(ListMarker {
+                                            text,
+                                            position: style.list_style_position,
+                                            rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    } else if style.list_style_type.has_marker() {
+                        list_fallback(
+                            diagnostics,
+                            dom,
+                            child,
+                            format!(
+                                "list marker skipped: li display: {} is outside the supported block subset",
+                                display_keyword(style.display)
+                            ),
+                        );
+                    }
+                }
+            }
+            if !child_display_none {
+                counter = counter.saturating_add(1);
+                assign_list_markers_walk(
+                    dom,
+                    styles,
+                    child,
+                    child_list_depth,
+                    node_unsupported,
+                    box_for_node,
+                    boxes,
+                    diagnostics,
+                );
+            }
+            continue;
+        }
+        if child_display_none {
+            continue;
+        }
+        assign_list_markers_walk(
+            dom,
+            styles,
+            child,
+            child_list_depth,
+            node_unsupported,
+            box_for_node,
+            boxes,
+            diagnostics,
+        );
+    }
+}
+
+fn assign_list_markers(
+    dom: &Dom,
+    styles: &[Option<ComputedStyle>],
+    root: NodeId,
+    box_for_node: &[Option<BoxId>],
+    boxes: &mut [LayoutBox],
+    diagnostics: &mut Diagnostics,
+) {
+    assign_list_markers_walk(
+        dom,
+        styles,
+        root,
+        0,
+        false,
+        box_for_node,
+        boxes,
+        diagnostics,
+    );
 }
 
 fn build_box_tree(
@@ -5595,6 +6275,7 @@ fn build_box_tree(
         children: Vec::new(),
         text: None,
         fragments: Vec::new(),
+        marker: None,
     };
     let root = push_box(&mut boxes, &mut box_for_node, layout_box);
     let root_decorations = own_text_decoration(&root_style).into_iter().collect::<Vec<_>>();
@@ -5610,6 +6291,7 @@ fn build_box_tree(
         diagnostics,
         0,
     );
+    assign_list_markers(dom, styles, root_node, &box_for_node, &mut boxes, diagnostics);
     (boxes, box_for_node, Some(root))
 }
 
@@ -5636,6 +6318,7 @@ pub(crate) fn layout_document(
         static_positions: BTreeMap::new(),
         definite_heights,
         floats: Vec::new(),
+        pending_inside_marker: None,
         diagnostics: Diagnostics::default(),
     };
     engine.layout_root();
