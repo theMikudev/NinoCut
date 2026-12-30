@@ -1298,7 +1298,7 @@ fn html_frame_semantic_export_emits_list_style_css_markers_and_parity() {
         "box-sizing:border-box;display:block;overflow:visible;",
         "transform-origin:0 0;transform:matrix(",
         "opacity:1;visibility:visible;",
-        "font-family:\"Noto Sans\";",
+        "font-family:&quot;Noto Sans&quot;;",
         "font-size:20px;",
         "font-weight:400;",
         "font-style:normal;",
