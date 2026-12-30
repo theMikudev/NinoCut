@@ -883,7 +883,7 @@ mod tests {
         assert!(!warnings[0].message.contains("unsupported asset type `opus`"));
         assert!(!warnings[0].message.contains("unsupported asset type `m4a`"));
         assert!(warnings[0].message.contains(
-            "expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, MKV, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, OGA, OPUS, or M4A"
+            "expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, MKV, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, AC-3, E-AC-3, FLAC, OGG, OGA, OPUS, or M4A"
         ));
         let gif = assets.image(&AssetId::new("gif").unwrap()).unwrap();
         assert_eq!(gif.pixel(0, 0), Some([0, 0, 0, 255]));
