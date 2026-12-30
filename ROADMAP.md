@@ -1541,8 +1541,19 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   convert/frames/audio analyze/master/effect/capabilities, decode-only
   `.ac3`/`.ec3` targets rejected, editor/engine `audio_ac3`/`audio_eac3`
   assets, offline fixtures/tests/docs/skills/notice; no encoder/CRC/
-  dialnorm/dynamic-range/transient pre-noise), DTS, WavPack, Speex, FLAC in
-  additional containers, Vorbis >2-channel encode, HE-AAC v2/PS.
+  dialnorm/dynamic-range/transient pre-noise),
+  **raw WavPack decode-only implemented** (branch CI 52843068307;
+  `wavicle =0.1.0` decode-only, raw lossless `wvpk` v5 `0x402..=0x410`
+  mono/stereo incl. false/joint stereo, 16/24/32-bit integer and 32-bit
+  float with `ID_SAMPLE_RATE`, deterministic PCM16 conversion, bounds
+  256 MiB/64M PCM samples/1M blocks, typed unsupported for hybrid/lossy/
+  DSD/correction/>2ch/pre-4.0/8-bit, typed decode for malformed/truncated/
+  trailing/format-change/CRC/magnitude/sample-count errors; probe
+  `wavpack`, CLI probe/convert/frames/audio analyze/master/effect/
+  capabilities, decode-only `.wv` target rejection, editor/engine
+  `audio_wavpack` assets, offline fixtures/tests/docs/skills/notice), DTS,
+  Speex, FLAC in additional containers, Vorbis >2-channel encode,
+  HE-AAC v2/PS.
 - **Newly identified missing image codecs (codec search 2026-12-20):** **QOI
   implemented** (branch CI 50698162016; `decode_qoi`/`encode_qoi`, strict
   `qoif` header/all opcodes/end marker, deterministic lossless RGBA8,
@@ -1798,8 +1809,9 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
    **Ogg FLAC container implemented** (branch CI 50561199493); **FLAC-in-MP4/
    M4A implemented** (branch CI 50586598327); **ALAC-in-MP4/M4A
    implemented** (branch CI 51795046298); **raw AC-3/E-AC-3 decode-only
-   implemented** (branch CI 52659341865, `filmcraft-ac3 =0.9.0`); remaining
-   DTS/WavPack/Speex/FLAC-container/Vorbis >2ch/HE-AAC v2 audio containers
+   implemented** (branch CI 52659341865, `filmcraft-ac3 =0.9.0`); **raw
+   WavPack decode-only implemented** (branch CI 52843068307, `wavicle =0.1.0`);
+   remaining DTS/Speex/FLAC-container/Vorbis >2ch/HE-AAC v2 audio containers
    (codec crates with license checks and CI-generated lockfiles).
 3. **MPEG-TS implemented** (branch CI 50487473299; H.264/HEVC + AAC-LC/
    HE-AAC ADTS 188-byte TS mux/demux, probe label `mpegts`, CLI/`.ts` assets;
