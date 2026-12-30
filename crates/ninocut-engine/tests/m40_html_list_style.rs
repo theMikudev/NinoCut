@@ -223,10 +223,10 @@ fn render_forced(
     renderer: &SceneRenderer,
     scene: &Scene,
     host: &NodeId,
-    forced: ForcedStates,
+    forced: &ForcedStates,
 ) -> RenderedFrame {
     let mut states = HtmlStates::new();
-    states.insert(host.clone(), forced);
+    states.insert(host.clone(), forced.clone());
     renderer
         .render_with_states(
             scene,
@@ -870,9 +870,9 @@ fn forced_list_style_states_switch_marker_type_position_and_visibility_cpu_gpu()
     let (scene, host) = scene_with_html("list-forced-states", markup, size);
     let cpu = renderer();
     let default = render_cpu(&cpu, &scene);
-    let hovered = render_forced(&cpu, &scene, &host, hover.clone());
-    let focused = render_forced(&cpu, &scene, &host, focus);
-    let activated = render_forced(&cpu, &scene, &host, active);
+    let hovered = render_forced(&cpu, &scene, &host, &hover);
+    let focused = render_forced(&cpu, &scene, &host, &focus);
+    let activated = render_forced(&cpu, &scene, &host, &active);
     for frame in [&default, &hovered, &focused, &activated] {
         assert_no_list_diagnostics(frame);
         assert!(white_ink_count(&frame.frame, Rect::new(0.0, 0.0, 320.0, 70.0)) > 0);
