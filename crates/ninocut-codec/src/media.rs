@@ -167,6 +167,8 @@ fn probe_classified(container: ContainerFormat, bytes: &[u8]) -> Result<MediaInf
         ContainerFormat::Flv => crate::flv::probe_flv(bytes),
         ContainerFormat::Mp3 => crate::mp3::probe_mp3(bytes),
         ContainerFormat::AacAdts => crate::aac::probe_heaac_adts(bytes),
+        ContainerFormat::Ac3 => crate::ac3::probe_ac3(bytes),
+        ContainerFormat::Eac3 => crate::ac3::probe_eac3(bytes),
         ContainerFormat::Flac => crate::flac::probe_flac(bytes),
         ContainerFormat::Webm => crate::webm::probe_webm(bytes),
         ContainerFormat::IvfVp8 => crate::ivf::probe_ivf(
@@ -239,6 +241,8 @@ fn probe_input_limit(container: ContainerFormat) -> Option<(usize, String)> {
         MpegTs => (PROBE_LIMIT_256_MIB, format!("MPEG-TS input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
         Mp3 => (PROBE_LIMIT_256_MIB, format!("MP3 input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
         AacAdts => (PROBE_LIMIT_256_MIB, format!("HE-AAC ADTS input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Ac3 => (PROBE_LIMIT_256_MIB, format!("AC-3 input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
+        Eac3 => (PROBE_LIMIT_256_MIB, format!("E-AC-3 input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
         Flac => (PROBE_LIMIT_256_MIB, format!("FLAC input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
         Flv => (PROBE_LIMIT_512_MIB, format!("FLV input exceeds the {PROBE_LIMIT_512_MIB}-byte limit")),
         IvfVp8 | IvfAv1 => (PROBE_LIMIT_512_MIB, "IVF input exceeds the native 512 MiB size budget".to_string()),

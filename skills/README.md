@@ -9,8 +9,8 @@ Exactly eight skill folders ship, each with one `SKILL.md`:
 
 | Skill | Use |
 | --- | --- |
-| `editor-cli` | Authoritative manual + zero-trial playbook: first commands, copy-paste workflow, decision trees, exact error/exit-code table, sessions/discovery and `capabilities --json [COMMAND]` flags metadata, nodes including bulk `node import`/`node query` and per-node `node plugin-effect add/update/remove/list`, anchor/pivot, text/fonts/user `font import`/`font remove`/`font list`/`text measure`, paths, animation paths/easing/modifiers/`animation evaluate` and bulk imports, M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/Vorbis/music/mastering) + `codec hardware`, persistent plugin state/custom output, audio effect plugins (`audio.effect`/render flags), animated GIF/WebP assets, render formats/`--dry-run`/all-format split/`--mastering`/GPU parity, validation, contact sheets, errors/pitfalls/recipes, performance/cache/limiter |
-| `video-creation` | End-to-end edit workflow: project -> assets (animated GIF/WebP) -> nodes/text/user fonts -> animation/evaluate -> music/mastering -> validate -> dry-run/inspect -> strict render (split all formats, mastering) -> verify, with full M26 codecs |
+| `editor-cli` | Authoritative manual + zero-trial playbook: first commands, copy-paste workflow, decision trees, exact error/exit-code table, sessions/discovery and `capabilities --json [COMMAND]` flags metadata, nodes including bulk `node import`/`node query` and per-node `node plugin-effect add/update/remove/list`, anchor/pivot, text/fonts/user `font import`/`font remove`/`font list`/`text measure`, paths, animation paths/easing/modifiers/`animation evaluate` and bulk imports, M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/Vorbis/music/mastering) + `codec hardware` + raw AC-3/E-AC-3 decode-only v1, persistent plugin state/custom output, audio effect plugins (`audio.effect`/render flags), animated GIF/WebP assets, render formats/`--dry-run`/all-format split/`--mastering`/GPU parity, validation, contact sheets, errors/pitfalls/recipes, performance/cache/limiter |
+| `video-creation` | End-to-end edit workflow: project -> assets (animated GIF/WebP, raw AC-3/E-AC-3 decode-only v1) -> nodes/text/user fonts -> animation/evaluate -> music/mastering -> validate -> dry-run/inspect -> strict render (split all formats, mastering) -> verify, with full M26 codecs |
 | `rendering` | PNG/JPEG/MP4/WebM/GIF/WebP rendering, backends (full 2D GPU parity), quality/bitrate/encoding presets, strict warnings, linear normalization + dynamic mastering, all-format split workers, animated assets, fonts/user fonts/font list/text measure, performance/partial-region table, frame cache, limiter |
 | `html-scenes` | HTML/CSS authoring subset, forced interaction states, materialize, inert HTML frame export with parity metadata, M26 render/codec/GPU facts |
 | `motion-graphics` | Native 2D motion graphics: anchors, keyframes, easing aliases, channel modifiers, animation evaluation, stagger/duplicate/shift helpers, bulk animation JSON, M26 codec/assets/render/GPU facts, linear-light warning |
@@ -123,7 +123,16 @@ ninocut session stop --id <ID> --json
   single video track no audio; Theora 4:2:0 decode only; JPEG XL `.jxl` is
   decode-only v1 via pure-Rust `jxl-oxide` 0.12.6, keyframe 0 oriented
   straight-alpha RGBA8 only, with no encoder and no `.jxl` convert/render
-  output target).
+  output target; raw AC-3 `.ac3` (bsid 8..=10, 8-48 kHz) and E-AC-3 `.ec3`
+  (bsid 11..=16, 16-48 kHz, 1/2/3/6 blocks) are decode-only v1 via pure-Rust
+  `filmcraft-ac3` 0.9.0, all layouts mono through 5.1 in WAV/SMPTE order
+  without downmix, bounded to 256 MiB coded/64,000,000 PCM samples/1,000,000
+  frames; E-AC-3 decodes independent primary substream 0 only (dependent
+  substreams and further programs validated and skipped, 7.1 decodes as 5.1
+  core) and adaptive hybrid transform/enhanced coupling/stream type 3 are
+  typed unsupported; no CRC verification, dynamic-range/dialnorm compression,
+  transient pre-noise processing, or encoder, and `.ac3`/`.ec3` are not
+  `codec convert` targets).
 
 The installer copies these into `<install>/skills/`; each GitHub release also
 attaches the same `skills/` tree as `NinoCut-<version>-skills.zip` and the

@@ -126,3 +126,32 @@
 - Purpose: deterministic grayscale decode fixture with embedded colour
   metadata; decoded opaque RGBA8 expands the single channel equally, with
   (0,0)=(0,0,0,255) and (199,199)=(255,255,255,255).
+
+## `tone.ac3`
+
+- Source: original synthetic test audio generated for NinoCut offline with
+  FFmpeg 9.0 (`ffmpeg -hide_banner -v error -y -fflags +bitexact -flags:a +bitexact
+  -f lavfi -i "aevalsrc=exprs=0.3*sin(2*PI*440*t)|0.25*sin(2*PI*660*t):s=48000"
+  -t 0.1 -map_metadata -1 -c:a ac3 -b:a 192k -f ac3`). Contains no third-party
+  audio or copyrighted sample material and is committed as project test data
+  under the repository MIT license.
+- Format: raw AC-3 (syncword `0x0B77`, bsid 8, fscod 0, frmsizecod 20), 48,000 Hz
+  stereo (acmod 2, no LFE), 192 kbps, four 768-byte syncframes (six 256-sample
+  blocks each), 6,144 sample frames (128 ms).
+- SHA-256: EC4B3B917EC4568B6DB608228B8B2BA7C9D640476CE6648132D9096438A46637
+- Purpose: deterministic offline raw AC-3 decode, probe, and CLI convert fixture.
+
+## `tone.ec3`
+
+- Source: original synthetic test audio generated for NinoCut offline with
+  FFmpeg 9.0 (`ffmpeg -hide_banner -v error -y -fflags +bitexact -flags:a +bitexact
+  -f lavfi -i "aevalsrc=exprs=0.3*sin(2*PI*440*t)|0.25*sin(2*PI*660*t):s=48000"
+  -t 0.1 -map_metadata -1 -c:a eac3 -b:a 192k -f eac3`). Contains no third-party
+  audio or copyrighted sample material and is committed as project test data
+  under the repository MIT license.
+- Format: raw E-AC-3 (syncword `0x0B77`, bsid 16, strmtyp 0 independent primary
+  substream 0, fscod 0, numblkscod 3), 48,000 Hz stereo (acmod 2, no LFE),
+  192 kbps, four 768-byte syncframes (six 256-sample blocks each), 6,144 sample
+  frames (128 ms).
+- SHA-256: CE7ADA5D027491D6AB22EF5CEB4A3F42BB4F64AD05C44288DD3B8E094163B3E9
+- Purpose: deterministic offline raw E-AC-3 decode, probe, and CLI convert fixture.

@@ -48,6 +48,8 @@ pub enum ContainerFormat {
     Flv,
     Mp3,
     AacAdts,
+    Ac3,
+    Eac3,
     Flac,
     Webm,
     Matroska,
@@ -112,6 +114,10 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         }
     } else if crate::aac::looks_like_adts(prefix) {
         ContainerFormat::AacAdts
+    } else if crate::ac3::looks_like_eac3(prefix) {
+        ContainerFormat::Eac3
+    } else if crate::ac3::looks_like_ac3(prefix) {
+        ContainerFormat::Ac3
     } else if crate::mp3::looks_like_mp3(prefix) {
         ContainerFormat::Mp3
     } else if prefix.len() >= 8 && &prefix[4..8] == b"ftyp" {

@@ -226,7 +226,7 @@ fn asset_import_capability_lists_all_supported_extensions() {
         "tif", "tiff", "exr", "hdr", "pic", "icns", "avif", "heic", "heif",
         "qoi", "jxl", "pnm", "ppm", "pgm", "pbm", "pam", "psd", "glb", "gltf", "mp4",
         "mkv", "webm", "avi", "mov", "ogv", "ivf", "h264", "hevc", "h265",
-        "ts", "flv", "wav", "aiff", "aif", "aifc", "caf", "mp3", "flac", "ogg",
+        "ts", "flv", "wav", "aiff", "aif", "aifc", "caf", "mp3", "ac3", "ec3", "flac", "ogg",
         "oga", "opus", "m4a",
     ];
     assert_eq!(listed.as_slice(), expected.as_slice());

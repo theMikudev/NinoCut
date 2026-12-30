@@ -37,7 +37,7 @@ bounds/effective state at `--frame/--fps`, and `animation evaluate <node>
 --frame N` samples scene-node animation channels (not glTF internal clips).
 
 - Supported asset extensions overall are `png`, `gif`, `webp`, `jpg`, `jpeg`,
-  `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `oga`, `opus`;
+  `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`, `ac3`, `ec3`, `flac`, `ogg`, `oga`, `opus`;
   3D assets are `glb` and `gltf`. External buffers and images are constrained
   to the asset directory; path traversal and remote schemes are rejected.
   Missing external images are reported as diagnostics; missing buffers fail the
@@ -122,10 +122,11 @@ let scene = ninocut_3d::import("model.glb")?;
   `codec jpeg`, `codec ogg` (Opus/Vorbis/FLAC encode+decode; WAV decode `--stream INDEX` or `--serial U32`, payload `stream_count`), `codec mp3`
   (CBR/VBR+gapless), `codec flac` (extended 8/16/24/32-bit), `codec alac`
   (16/24-bit mono/stereo 8-192k; `.m4a`/`.mp4` ALAC-in-MP4/M4A), `codec webp`
-  (lossy/animated), `codec convert` (audio targets WAV/MP3/FLAC/AIFF/AIFC/CAF/Ogg Opus/Vorbis/FLAC
+  (lossy/animated), `codec convert` (audio inputs include raw AC-3/E-AC-3 decode-only v1; `.ac3`/`.ec3` targets rejected typed; audio targets WAV/MP3/FLAC/AIFF/AIFC/CAF/Ogg Opus/Vorbis/FLAC
   via `--codec`/HE-AAC `.aac`/FLAC-in-MP4/ALAC-in-MP4/Opus-in-MP4 via `--codec`; Opus `.m4a`/`.mp4 --codec opus` is 48 kHz 1-8ch `Opus`/`dOps`, labels `opus-m4a`/`opus-mp4`), `codec gif`, `codec probe` (format + `info` labels),
   `codec frames` (all new containers + all animated GIF/WebP frames; audio
-  only for containers with audio). `font list`, `text measure`, and `audio
+  only for containers with audio; raw AC-3/E-AC-3 are audio-only and rejected
+  typed). `font list`, `text measure`, and `audio
   instruments` are global non-mutating helpers; `font import`/`font remove`
   are global mutating. See `docs/codecs.md`.
 
