@@ -3341,7 +3341,10 @@ fn parse_list_style_type(components: &[Component], property: &str) -> Result<Pro
         return Err(ValueError::invalid(property, "expected a list-style-type keyword"));
     }
     if tokens.len() > 1 {
-        if tokens.iter().any(|token| matches!(token, Component::Function(_, _))) {
+        if tokens
+            .iter()
+            .any(|token| matches!(token, Component::Function(_, _) | Component::Url(_)))
+        {
             return Err(ValueError::unsupported(
                 property,
                 "list-style-type functions are outside the supported subset",
@@ -3373,6 +3376,10 @@ fn parse_list_style_type(components: &[Component], property: &str) -> Result<Pro
             property,
             format!("list-style-type: {name}() is outside the supported subset"),
         )),
+        Component::Url(_) => Err(ValueError::unsupported(
+            property,
+            "list-style-type: url() is outside the supported subset",
+        )),
         _ => Err(ValueError::invalid(property, "expected a list-style-type keyword")),
     }
 }
@@ -3386,7 +3393,10 @@ fn parse_list_style_position(
         return Err(ValueError::invalid(property, "expected a list-style-position keyword"));
     }
     if tokens.len() > 1 {
-        if tokens.iter().any(|token| matches!(token, Component::Function(_, _))) {
+        if tokens
+            .iter()
+            .any(|token| matches!(token, Component::Function(_, _) | Component::Url(_)))
+        {
             return Err(ValueError::unsupported(
                 property,
                 "list-style-position functions are outside the supported subset",
@@ -3418,6 +3428,10 @@ fn parse_list_style_position(
             property,
             format!("list-style-position: {name}() is outside the supported subset"),
         )),
+        Component::Url(_) => Err(ValueError::unsupported(
+            property,
+            "list-style-position: url() is outside the supported subset",
+        )),
         _ => Err(ValueError::invalid(property, "expected a single list-style-position keyword")),
     }
 }
@@ -3443,7 +3457,10 @@ fn parse_list_style_shorthand(
         let component = match single(&group) {
             Some(component) => component,
             None => {
-                if group.iter().any(|token| matches!(token, Component::Function(_, _))) {
+                if group
+                    .iter()
+                    .any(|token| matches!(token, Component::Function(_, _) | Component::Url(_)))
+                {
                     return Err(ValueError::unsupported(
                         property,
                         "list-style functions are outside the supported subset",
@@ -3515,6 +3532,12 @@ fn parse_list_style_shorthand(
                 return Err(ValueError::unsupported(
                     property,
                     format!("list-style: {name}() is outside the supported subset"),
+                ));
+            }
+            Component::Url(_) => {
+                return Err(ValueError::unsupported(
+                    property,
+                    "list-style: url() is outside the supported subset",
                 ));
             }
             _ => {

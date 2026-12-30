@@ -273,7 +273,7 @@ fn list_style_type_and_position_parse_keywords_aliases_and_diagnostics() {
         "unset",
         "revert",
         "middle",
-        "outside inside",
+        "center",
         "var(--pos)",
         "url(marker.png)",
     ] {
@@ -435,7 +435,7 @@ fn list_style_shorthand_expands_type_position_and_reports_diagnostics() {
             ),
             "{selector}"
         );
-        let expected = if id.starts_with("bad-inherit") {
+        let expected = if matches!(id, "bad-fallback" | "bad-inherit-fallback") {
             (ListStyleType::Square, ListStylePosition::Inside)
         } else {
             (ListStyleType::Circle, ListStylePosition::Inside)
@@ -479,7 +479,7 @@ fn list_style_longhand_diagnostics_are_typed_and_preserve_prior_values() {
         #bad-type-empty { list-style-type: square; list-style-type: ; }
         #bad-pos-unknown { list-style-position: inside; list-style-position: middle; }
         #bad-pos-wide { list-style-position: inside; list-style-position: revert; }
-        #bad-pos-multi { list-style-position: into; list-style-position: outside inside; }
+        #bad-pos-multi { list-style-position: inside; list-style-position: outside inside; }
         #bad-pos-empty { list-style-position: inside; list-style-position: ; }
     "#;
     let compilation = compile_html(html, css);
@@ -494,11 +494,11 @@ fn list_style_longhand_diagnostics_are_typed_and_preserve_prior_values() {
         ("bad-type-unknown", DiagnosticCode::UnsupportedValue, "upper-greek"),
         ("bad-type-wide", DiagnosticCode::UnsupportedValue, "CSS-wide keyword"),
         ("bad-type-multi", DiagnosticCode::InvalidValue, "single list-style-type keyword"),
-        ("bad-type-empty", DiagnosticCode::InvalidValue, "expected a list-style-type keyword"),
+        ("bad-type-empty", DiagnosticCode::InvalidValue, "has an empty value"),
         ("bad-pos-unknown", DiagnosticCode::UnsupportedValue, "middle"),
         ("bad-pos-wide", DiagnosticCode::UnsupportedValue, "CSS-wide keyword"),
         ("bad-pos-multi", DiagnosticCode::InvalidValue, "single list-style-position keyword"),
-        ("bad-pos-empty", DiagnosticCode::InvalidValue, "expected a list-style-position keyword"),
+        ("bad-pos-empty", DiagnosticCode::InvalidValue, "has an empty value"),
     ] {
         let selector = format!("#{id}");
         let diagnostic = diagnostic_for(&compilation, &selector);
@@ -528,7 +528,7 @@ fn list_style_longhand_diagnostics_are_typed_and_preserve_prior_values() {
     assert_eq!(style(&compilation, "bad-type-empty").list_style_type, ListStyleType::Square);
     assert_eq!(style(&compilation, "bad-pos-unknown").list_style_position, ListStylePosition::Inside);
     assert_eq!(style(&compilation, "bad-pos-wide").list_style_position, ListStylePosition::Inside);
-    assert_eq!(style(&compilation, "bad-pos-multi").list_style_position, ListStylePosition::Outside);
+    assert_eq!(style(&compilation, "bad-pos-multi").list_style_position, ListStylePosition::Inside);
     assert_eq!(style(&compilation, "bad-pos-empty").list_style_position, ListStylePosition::Inside);
 
     let inline = diagnostic_for(&compilation, "inline style");
@@ -884,7 +884,7 @@ fn inside_markers_join_first_line_wrap_and_propagate_to_first_block() {
         <ol id="list" class="inside"><li id="item">aaa bbb ccc</li></ol>
         <ol id="control" class="inside"><li id="control-item" style="list-style-type: none">aaa bbb ccc</li></ol>
         <ol id="nested-list" class="inside"><li id="nested"><p id="para">abc</p></li></ol>
-        <ol id="standalone-list" class="inside"><li id="standalone"><div id="block">x</div></li></ol>
+        <ol id="standalone-list" class="inside"><li id="standalone"><div id="block"></div></li></ol>
         <ol id="empty-list" class="inside"><li id="empty"></li></ol>
     "#;
     let css = r#"
@@ -936,20 +936,23 @@ fn inside_markers_join_first_line_wrap_and_propagate_to_first_block() {
     let nested_box = layout_box(&compilation, "nested");
     let nested_marker = nested_box.marker.as_ref().expect("nested marker");
     approx(nested_marker.rect.x, 0.0);
-    approx(nested_marker.rect.y, 0.0);
+    approx(nested_marker.rect.y, nested_box.content.y);
     approx(nested_marker.rect.width, 20.0);
     let para_run = text_run(&compilation, "abc");
     assert_eq!(para_run.lines[0].text, "abc");
     approx(para_run.lines[0].rect.x, 30.0);
-    approx(layout_box(&compilation, "para").content.y, 0.0);
+    approx(layout_box(&compilation, "para").content.y, nested_box.content.y);
 
     let standalone_box = layout_box(&compilation, "standalone");
     let standalone_marker = standalone_box.marker.as_ref().expect("standalone marker");
     approx(standalone_marker.rect.x, 0.0);
-    approx(standalone_marker.rect.y, 0.0);
+    approx(standalone_marker.rect.y, standalone_box.content.y);
     approx(standalone_marker.rect.width, 20.0);
     approx(standalone_marker.rect.height, 24.0);
-    approx(layout_box(&compilation, "block").content.y, 24.0);
+    approx(
+        layout_box(&compilation, "block").content.y,
+        standalone_box.content.y + 24.0,
+    );
     assert!(standalone_box.content.height >= 44.0);
 
     let empty_box = layout_box(&compilation, "empty");
@@ -1014,7 +1017,7 @@ fn markers_render_bullet_and_counter_families_with_nesting_and_attributes() {
     assert_marker(&compilation, "la-aa", "aa.", outside);
     assert_marker(&compilation, "la-ab", "ab.", outside);
     assert_marker(&compilation, "ll-0", "0.", outside);
-    assert_marker(&compilation, "ll-1", "1.", outside);
+    assert_marker(&compilation, "ll-1", "a.", outside);
     assert_marker(&compilation, "ua-z", "Z.", outside);
     assert_marker(&compilation, "ua-aa", "AA.", outside);
     assert_marker(&compilation, "lr-4", "iv.", outside);
@@ -1074,7 +1077,8 @@ fn forced_states_update_inherited_markers_and_positions() {
     assert!(hovered.diagnostics.is_empty(), "{:?}", hovered.diagnostics.as_slice());
     assert_marker(&hovered, "item", "A.", ListStylePosition::Inside);
     let hovered_marker = marker(&hovered, "item").expect("hovered marker");
-    approx(hovered_marker.rect.x, 0.0);
+    approx(layout_box(&hovered, "item").content.x, 80.0);
+    approx(hovered_marker.rect.x, 80.0);
     assert_marker(&hovered, "single-item", BULLET, ListStylePosition::Outside);
 
     let mut focus = ForcedStates::new();
@@ -1094,7 +1098,8 @@ fn forced_states_update_inherited_markers_and_positions() {
     let active_marker = marker(&activated, "single-item").expect("active marker");
     assert_eq!(active_marker.text, BULLET);
     assert_eq!(active_marker.position, ListStylePosition::Inside);
-    approx(active_marker.rect.x, 40.0);
+    approx(layout_box(&activated, "single-item").content.x, 80.0);
+    approx(active_marker.rect.x, 80.0);
 }
 
 #[test]

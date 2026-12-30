@@ -552,7 +552,7 @@ pub enum TextOverflow {
 /// counter strings. Unsupported CSS list-style-type keywords are diagnosed as
 /// values outside the subset and never reach computed style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum ListStyleType {
     /// No marker; `li` does not generate a marker box.
     None,
@@ -604,7 +604,7 @@ impl ListStyleType {
 
 /// Computed `list-style-position` value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum ListStylePosition {
     /// Marker sits in the gutter before the principal content box.
     #[default]
