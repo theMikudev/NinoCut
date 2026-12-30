@@ -105,12 +105,6 @@ fn approx(actual: f32, expected: f32) {
     );
 }
 
-fn approx_tol(actual: f32, expected: f32, tolerance: f32, label: &str) {
-    assert!(
-        (actual - expected).abs() <= tolerance,
-        "{label}: expected {expected}, got {actual} (tolerance {tolerance})"
-    );
-}
 
 fn parse_type(input: &str, context: ValueContext) -> ListStyleType {
     match parse_declared_value(PropertyId::ListStyleType, input, context) {

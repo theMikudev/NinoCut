@@ -6024,203 +6024,248 @@ fn assign_list_markers_walk(
     boxes: &mut [LayoutBox],
     diagnostics: &mut Diagnostics,
 ) {
-    let Some(dom_node) = dom.node(node) else {
-        return;
-    };
-    let tag = dom_node
-        .local_name()
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    let parent_style = styles.get(node.index()).and_then(Option::as_ref);
-    if parent_style.is_some_and(|style| matches!(style.display, Display::None)) {
-        return;
+    struct WalkFrame {
+        tag: String,
+        child_list_depth: usize,
+        node_unsupported: bool,
+        parent_is_block: bool,
+        children: Vec<NodeId>,
+        next_child: usize,
+        counter: i64,
+        item_count: usize,
+        item_limit_reported: bool,
     }
-    let is_list_container = matches!(tag.as_str(), "ol" | "ul");
-    let child_list_depth = list_depth + usize::from(is_list_container);
-    let node_unsupported = in_unsupported_context || list_unsupported_tag(&tag);
-    let mut counter: i64 = 1;
-    if tag == "ol" {
-        if let Some(start) = dom_node.attribute("start") {
-            match parse_list_integer(start) {
-                Some(value) if valid_list_integer(value) => counter = value,
-                Some(_) => list_fallback(
-                    diagnostics,
-                    dom,
-                    node,
-                    format!(
-                        "ol start attribute exceeds the supported list counter limit {MAX_LIST_COUNTER}; using 1"
-                    ),
-                ),
-                None => list_fallback(
-                    diagnostics,
-                    dom,
-                    node,
-                    format!("ol start attribute \"{start}\" is not an integer; using 1"),
-                ),
-            }
+
+    fn make_frame(
+        dom: &Dom,
+        styles: &[Option<ComputedStyle>],
+        node: NodeId,
+        list_depth: usize,
+        in_unsupported_context: bool,
+        diagnostics: &mut Diagnostics,
+    ) -> Option<WalkFrame> {
+        let dom_node = dom.node(node)?;
+        let tag = dom_node
+            .local_name()
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        let node_style = styles.get(node.index()).and_then(Option::as_ref);
+        if node_style.is_some_and(|style| matches!(style.display, Display::None)) {
+            return None;
         }
-        if dom_node.attribute("reversed").is_some() {
-            list_fallback(
-                diagnostics,
-                dom,
-                node,
-                "ol reversed attribute is not supported; numbering is forward",
-            );
-        }
-    }
-    let parent_is_block = parent_style.is_some_and(|style| matches!(style.display, Display::Block));
-    let mut item_count = 0usize;
-    let mut item_limit_reported = false;
-    let children: Vec<NodeId> = dom.children(node).to_vec();
-    for child in children {
-        let Some(child_node) = dom.node(child) else {
-            continue;
-        };
-        let Some(child_tag) = child_node.local_name().map(str::to_ascii_lowercase) else {
-            continue;
-        };
-        let child_style = styles.get(child.index()).and_then(Option::as_ref);
-        let child_display_none = child_style.is_some_and(|style| matches!(style.display, Display::None));
-        if child_tag == "li" {
-            item_count += 1;
-            let mut skip_item = child_display_none;
-            if !child_display_none && tag == "ol" {
-                if let Some(value_attr) = child_node.attribute("value") {
-                    match parse_list_integer(value_attr) {
-                        Some(value) if valid_list_integer(value) => counter = value,
-                        Some(_) => list_fallback(
-                            diagnostics,
-                            dom,
-                            child,
-                            format!(
-                                "li value attribute exceeds the supported list counter limit {MAX_LIST_COUNTER}; value ignored"
-                            ),
-                        ),
-                        None => list_fallback(
-                            diagnostics,
-                            dom,
-                            child,
-                            format!("li value attribute \"{value_attr}\" is not an integer; value ignored"),
-                        ),
-                    }
-                }
-            }
-            if item_count > MAX_LIST_ITEMS {
-                if !item_limit_reported {
-                    list_fallback(
+        let is_list_container = matches!(tag.as_str(), "ol" | "ul");
+        let child_list_depth = list_depth + usize::from(is_list_container);
+        let node_unsupported = in_unsupported_context || list_unsupported_tag(&tag);
+        let mut counter: i64 = 1;
+        if tag == "ol" {
+            if let Some(start) = dom_node.attribute("start") {
+                match parse_list_integer(start) {
+                    Some(value) if valid_list_integer(value) => counter = value,
+                    Some(_) => list_fallback(
                         diagnostics,
                         dom,
-                        child,
+                        node,
                         format!(
-                            "list exceeded {MAX_LIST_ITEMS} items; remaining markers were skipped"
+                            "ol start attribute exceeds the supported list counter limit {MAX_LIST_COUNTER}; using 1"
                         ),
-                    );
-                    item_limit_reported = true;
+                    ),
+                    None => list_fallback(
+                        diagnostics,
+                        dom,
+                        node,
+                        format!("ol start attribute \"{start}\" is not an integer; using 1"),
+                    ),
                 }
-                skip_item = true;
             }
-            if !valid_list_integer(counter) {
+            if dom_node.attribute("reversed").is_some() {
                 list_fallback(
                     diagnostics,
                     dom,
-                    child,
-                    format!(
-                        "list counter {counter} exceeds the supported limit {MAX_LIST_COUNTER}; marker skipped"
-                    ),
+                    node,
+                    "ol reversed attribute is not supported; numbering is forward",
                 );
-                skip_item = true;
             }
-            if !child_display_none && !skip_item {
-                if let Some(style) = child_style {
-                    if matches!(style.display, Display::Block) {
-                        if style.list_style_type.has_marker() {
-                            if style.position.is_out_of_flow() {
-                                list_fallback(
-                                    diagnostics,
-                                    dom,
-                                    child,
-                                    "list marker skipped: out-of-flow li is outside the supported subset",
-                                );
-                            } else if child_list_depth > MAX_LIST_DEPTH {
-                                list_fallback(
-                                    diagnostics,
-                                    dom,
-                                    child,
-                                    format!(
-                                        "list marker skipped: list nesting exceeded {MAX_LIST_DEPTH} levels"
-                                    ),
-                                );
-                            } else if node_unsupported {
-                                list_fallback(
-                                    diagnostics,
-                                    dom,
-                                    child,
-                                    "list marker skipped: table or replaced element context is outside the supported subset",
-                                );
-                            } else if !parent_is_block {
-                                list_fallback(
-                                    diagnostics,
-                                    dom,
-                                    child,
-                                    "list marker skipped: li is outside a normal block container",
-                                );
-                            } else if let Some(box_id) = box_for_node
-                                .get(child.index())
-                                .copied()
-                                .flatten()
-                            {
-                                if let Some(text) = format_list_marker(style.list_style_type, counter) {
-                                    if let Some(layout_box) = boxes.get_mut(box_id.index()) {
-                                        layout_box.marker = Some(ListMarker {
-                                            text,
-                                            position: style.list_style_position,
-                                            rect: Rect::new(0.0, 0.0, 0.0, 0.0),
-                                        });
-                                    }
-                                }
-                            }
+        }
+        let parent_is_block =
+            node_style.is_some_and(|style| matches!(style.display, Display::Block));
+        Some(WalkFrame {
+            tag,
+            child_list_depth,
+            node_unsupported,
+            parent_is_block,
+            children: dom.children(node).to_vec(),
+            next_child: 0,
+            counter,
+            item_count: 0,
+            item_limit_reported: false,
+        })
+    }
+
+    let mut stack: Vec<WalkFrame> = Vec::new();
+    if let Some(frame) = make_frame(
+        dom,
+        styles,
+        node,
+        list_depth,
+        in_unsupported_context,
+        diagnostics,
+    ) {
+        stack.push(frame);
+    }
+    loop {
+        let mut push_child: Option<(NodeId, usize, bool)> = None;
+        {
+            let Some(frame) = stack.last_mut() else {
+                break;
+            };
+            if frame.next_child >= frame.children.len() {
+                stack.pop();
+                continue;
+            }
+            let child = frame.children[frame.next_child];
+            frame.next_child += 1;
+            let Some(child_node) = dom.node(child) else {
+                continue;
+            };
+            let Some(child_tag) = child_node
+                .local_name()
+                .map(str::to_ascii_lowercase)
+            else {
+                continue;
+            };
+            let child_style = styles.get(child.index()).and_then(Option::as_ref);
+            let child_display_none =
+                child_style.is_some_and(|style| matches!(style.display, Display::None));
+            if child_tag == "li" {
+                frame.item_count += 1;
+                let mut skip_item = child_display_none;
+                if !child_display_none && frame.tag == "ol" {
+                    if let Some(value_attr) = child_node.attribute("value") {
+                        match parse_list_integer(value_attr) {
+                            Some(value) if valid_list_integer(value) => frame.counter = value,
+                            Some(_) => list_fallback(
+                                diagnostics,
+                                dom,
+                                child,
+                                format!(
+                                    "li value attribute exceeds the supported list counter limit {MAX_LIST_COUNTER}; value ignored"
+                                ),
+                            ),
+                            None => list_fallback(
+                                diagnostics,
+                                dom,
+                                child,
+                                format!(
+                                    "li value attribute \"{value_attr}\" is not an integer; value ignored"
+                                ),
+                            ),
                         }
-                    } else if style.list_style_type.has_marker() {
+                    }
+                }
+                if frame.item_count > MAX_LIST_ITEMS {
+                    if !frame.item_limit_reported {
                         list_fallback(
                             diagnostics,
                             dom,
                             child,
                             format!(
-                                "list marker skipped: li display: {} is outside the supported block subset",
-                                display_keyword(style.display)
+                                "list exceeded {MAX_LIST_ITEMS} items; remaining markers were skipped"
                             ),
                         );
+                        frame.item_limit_reported = true;
+                    }
+                    skip_item = true;
+                }
+                if !valid_list_integer(frame.counter) {
+                    list_fallback(
+                        diagnostics,
+                        dom,
+                        child,
+                        format!(
+                            "list counter {} exceeds the supported limit {MAX_LIST_COUNTER}; marker skipped",
+                            frame.counter
+                        ),
+                    );
+                    skip_item = true;
+                }
+                if !child_display_none && !skip_item {
+                    if let Some(style) = child_style {
+                        if matches!(style.display, Display::Block) {
+                            if style.list_style_type.has_marker() {
+                                if style.position.is_out_of_flow() {
+                                    list_fallback(
+                                        diagnostics,
+                                        dom,
+                                        child,
+                                        "list marker skipped: out-of-flow li is outside the supported subset",
+                                    );
+                                } else if frame.child_list_depth > MAX_LIST_DEPTH {
+                                    list_fallback(
+                                        diagnostics,
+                                        dom,
+                                        child,
+                                        format!(
+                                            "list marker skipped: list nesting exceeded {MAX_LIST_DEPTH} levels"
+                                        ),
+                                    );
+                                } else if frame.node_unsupported {
+                                    list_fallback(
+                                        diagnostics,
+                                        dom,
+                                        child,
+                                        "list marker skipped: table or replaced element context is outside the supported subset",
+                                    );
+                                } else if !frame.parent_is_block {
+                                    list_fallback(
+                                        diagnostics,
+                                        dom,
+                                        child,
+                                        "list marker skipped: li is outside a normal block container",
+                                    );
+                                } else if let Some(box_id) = box_for_node
+                                    .get(child.index())
+                                    .copied()
+                                    .flatten()
+                                {
+                                    if let Some(text) =
+                                        format_list_marker(style.list_style_type, frame.counter)
+                                    {
+                                        if let Some(layout_box) = boxes.get_mut(box_id.index()) {
+                                            layout_box.marker = Some(ListMarker {
+                                                text,
+                                                position: style.list_style_position,
+                                                rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        } else if style.list_style_type.has_marker() {
+                            list_fallback(
+                                diagnostics,
+                                dom,
+                                child,
+                                format!(
+                                    "list marker skipped: li display: {} is outside the supported block subset",
+                                    display_keyword(style.display)
+                                ),
+                            );
+                        }
                     }
                 }
+                if !child_display_none {
+                    frame.counter = frame.counter.saturating_add(1);
+                    push_child = Some((child, frame.child_list_depth, frame.node_unsupported));
+                }
+            } else if !child_display_none {
+                push_child = Some((child, frame.child_list_depth, frame.node_unsupported));
             }
-            if !child_display_none {
-                counter = counter.saturating_add(1);
-                assign_list_markers_walk(
-                    dom,
-                    styles,
-                    child,
-                    child_list_depth,
-                    node_unsupported,
-                    box_for_node,
-                    boxes,
-                    diagnostics,
-                );
+        }
+        if let Some((child, depth, unsupported)) = push_child {
+            if let Some(frame) = make_frame(dom, styles, child, depth, unsupported, diagnostics) {
+                stack.push(frame);
             }
-            continue;
         }
-        if child_display_none {
-            continue;
-        }
-        assign_list_markers_walk(
-            dom,
-            styles,
-            child,
-            child_list_depth,
-            node_unsupported,
-            box_for_node,
-            boxes,
-            diagnostics,
-        );
     }
 }
 
