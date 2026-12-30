@@ -1752,6 +1752,9 @@ pub struct ComputedStyle {
     /// boxes and flex/grid items).
     #[serde(default)]
     pub z_index: ZIndex,
+    /// Flex/grid item order (not inherited; initial `0`).
+    #[serde(default)]
+    pub order: i32,
     /// Float (not inherited; initial `none`).
     #[serde(default)]
     pub float: Float,
@@ -1953,6 +1956,7 @@ impl ComputedStyle {
             display: Display::Inline,
             visibility: Visibility::Visible,
             z_index: ZIndex::Auto,
+            order: 0,
             float: Float::None,
             clear: Clear::None,
             position: Position::Static,

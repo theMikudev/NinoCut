@@ -189,10 +189,11 @@ fn walk_boxes(
         }
     }
 
-    for child in &layout_box.children {
+    let ordered = html_bridge::ordered_layout_children(compilation, layout_box);
+    for child in ordered.iter().copied() {
         walk_boxes(
             compilation,
-            *child,
+            child,
             text_renderer,
             active_plan,
             world,
@@ -244,6 +245,9 @@ fn emit_element(
     css.push("visibility", visibility_css(style.visibility));
     if let ZIndex::Integer(value) = style.z_index {
         css.push("z-index", &value.to_string());
+    }
+    if style.order != 0 {
+        css.push("order", &style.order.to_string());
     }
     if style.float != Float::None {
         css.push("float", style.float.as_str());

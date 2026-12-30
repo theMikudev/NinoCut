@@ -760,6 +760,14 @@ pivot:
   flex/grid items, create a stacking context, and order participating boxes at
   the nearest stacking context; see the CSS z-index v1 note below. See the
   `html-scenes` skill.
+  Non-inherited `order` v1 (initial `0`) accepts a single signed decimal
+  integer within the `i32` range; empty, malformed, floating-point, exponent,
+  unit, percentage, multiple-token, and out-of-range values report
+  `html_invalid_value`, while CSS-wide keywords, functions, and unknown
+  identifiers report `html_unsupported_value`, both falling back to the
+  previous declaration or initial `0`. It reorders in-flow direct children of
+  flex/grid containers; see the CSS order v1 note below. See the `html-scenes`
+  skill.
   Non-inherited `text-overflow` v1 (initial `clip`) accepts case-insensitive
   `clip` or `ellipsis`; malformed and multiple-token non-keyword values report
   `html_invalid_value`, while two-keyword values, CSS-wide keywords,
@@ -1145,6 +1153,37 @@ pivot:
   isolation, will-change, and extra stacking contexts from transform,
   filter, contain, or other properties (beyond the existing opacity paint
   group boundary) are not modeled. See the `html-scenes` skill.
+  CSS order v1 supports the non-inherited `order` property (initial `0`) with a
+  single signed decimal integer within the `i32` range (`0`, `-1`, `+2`;
+  `-2147483648..=2147483647`). Empty, malformed, floating-point, exponent,
+  unit, percentage, multiple-token, and out-of-range values report
+  `html_invalid_value`; CSS-wide keywords (`inherit`/`initial`/`unset`/
+  `revert`/`revert-layer`), functions, and unknown identifiers report
+  `html_unsupported_value`; both fall back to the previous declaration or
+  initial `0`, and supported values never emit `html_unsupported_property`.
+  Duplicate declarations, `!important`, specificity, `var()`, and forced states
+  use the existing cascade. `order` applies only to in-flow direct children of
+  normal-flow `display: flex` and `display: grid` containers; unpositioned
+  non-flex/grid boxes and out-of-flow (`position: absolute`/`fixed`) children
+  ignore it, and absent `order`/explicit `order: 0` output stays
+  pixel-identical. Flex layout stably sorts items by `(order, DOM index)`
+  before `flex-direction` reversal, so positions, wrapping, alignment, gap,
+  intrinsic sizing, paint order, and materialization use the order-modified
+  sequence. Grid auto-placement uses the order-modified document order while
+  explicitly placed items keep their grid area; paint/materialization follow
+  the same order-modified sequence. `z-index` stacking precedence is
+  unchanged, with ties keeping deterministic order-modified sequence order.
+  Nested flex/grid containers apply `order` independently to their own direct
+  children. Materialization reorders direct child element groups of flex/grid
+  containers by the same order-modified sequence (nested containers keep their
+  own child groups; z-index buckets still take precedence), matching the
+  rendered layout without an extra materialization warning or order parity
+  feature. HTML frame semantic export emits computed non-zero `order` CSS on
+  flattened elements and omits `0`, traversing children in order-modified
+  sequence, without adding an order parity feature. Limits: direct in-flow
+  flex/grid children only; dense grid auto-flow, `grid-auto-flow: column`
+  (parsed with a layout warning and laid out with row flow), and subgrid are
+  outside v1. See the `html-scenes` skill.
   CSS borders v1 supports `border`, per-side `border-top/right/bottom/left`,
   `border-width/style/color` shorthands and longhands with `solid`,
   `dashed`, `dotted`, `none`, and `hidden` (`hidden` behaves as `none`;

@@ -1,5 +1,6 @@
 //! Bridge from the HTML/CSS layout tree to native display-list layers.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -881,15 +882,12 @@ fn materialize_box(
     }
 
     // Deterministic native node order: negative integer z-index participants
-    // first (ascending), then flow content in document order, then zero and
-    // positive integer participants (ascending), matching static paint order
-    // among direct siblings. Ties keep document order.
-    let mut children: Vec<(usize, BoxId)> = layout_box
-        .children
-        .iter()
-        .copied()
-        .enumerate()
-        .collect();
+    // first (ascending), then flow content in order-modified document order,
+    // then zero and positive integer participants (ascending), matching
+    // static paint order among direct siblings. Ties keep the order-modified
+    // child sequence.
+    let ordered = ordered_layout_children(compilation, layout_box);
+    let mut children: Vec<(usize, BoxId)> = ordered.iter().copied().enumerate().collect();
     children.sort_by_key(|(index, child)| materialize_z_order_key(compilation, *child, *index));
     for (_, child) in children {
         materialize_box(
@@ -1969,6 +1967,64 @@ pub(crate) fn effective_z_index(compilation: &Compilation, layout_box: &LayoutBo
     is_item.then_some(value)
 }
 
+/// Whether a direct child box participates in its flex/grid parent's
+/// `order`-modified sequence (in-flow element item only).
+fn is_order_item(compilation: &Compilation, box_id: BoxId) -> bool {
+    let Some(layout_box) = compilation.layout.get(box_id) else {
+        return false;
+    };
+    if layout_box.kind != BoxKind::Element {
+        return false;
+    }
+    compilation
+        .style(layout_box.dom)
+        .is_some_and(|style| !style.position.is_out_of_flow())
+}
+
+/// Direct children of a layout box in order-modified sequence.
+///
+/// For a `Display::Flex` or `Display::Grid` container, its direct in-flow
+/// element children are stably sorted by `(order, DOM index)` and written
+/// back into the same child slots. Non-flex/grid containers and ineligible
+/// children (text and out-of-flow boxes) keep their original layout order and
+/// slots, so `order` is a no-op there.
+pub(crate) fn ordered_layout_children<'a>(
+    compilation: &Compilation,
+    layout_box: &'a LayoutBox,
+) -> Cow<'a, [BoxId]> {
+    let children = layout_box.children.as_slice();
+    let is_container = layout_box.kind == BoxKind::Element
+        && compilation
+            .style(layout_box.dom)
+            .is_some_and(|style| matches!(style.display, Display::Flex | Display::Grid));
+    if !is_container || children.len() < 2 {
+        return Cow::Borrowed(children);
+    }
+    let mut eligible: Vec<(usize, i32, usize)> = Vec::new();
+    for (index, child) in children.iter().copied().enumerate() {
+        if !is_order_item(compilation, child) {
+            continue;
+        }
+        let Some(child_box) = compilation.layout.get(child) else {
+            continue;
+        };
+        let Some(style) = compilation.style(child_box.dom) else {
+            continue;
+        };
+        eligible.push((index, style.order, child_box.dom.index()));
+    }
+    if eligible.len() < 2 || eligible.iter().all(|(_, order, _)| *order == 0) {
+        return Cow::Borrowed(children);
+    }
+    let mut sorted = eligible.clone();
+    sorted.sort_by_key(|(_, order, dom_index)| (*order, *dom_index));
+    let mut out = children.to_vec();
+    for (slot, source) in eligible.iter().zip(sorted.iter()) {
+        out[slot.0] = children[source.0];
+    }
+    Cow::Owned(out)
+}
+
 /// Paint the root HTML box as its own stacking context.
 #[allow(clippy::too_many_arguments)]
 fn paint_box(
@@ -2089,10 +2145,11 @@ fn paint_context_box(
         );
     }
     let mut bucket = ZBucket::default();
-    for child in &layout_box.children {
+    let ordered = ordered_layout_children(compilation, layout_box);
+    for child in ordered.iter().copied() {
         paint_box_member(
             compilation,
-            *child,
+            child,
             active_plan,
             origin,
             world,
@@ -2264,10 +2321,11 @@ fn paint_box_member(
             warnings,
         );
     }
-    for child in &layout_box.children {
+    let ordered = ordered_layout_children(compilation, layout_box);
+    for child in ordered.iter().copied() {
         paint_box_member(
             compilation,
-            *child,
+            child,
             active_plan,
             origin,
             world,

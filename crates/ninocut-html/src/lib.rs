@@ -65,6 +65,35 @@
 //!   intrinsic heights are estimated for auto sizing.
 //! * CSS Grid: fixed/percent/fr/auto tracks, \`repeat(<n>, ...)\`, row/column
 //!   gaps, explicit line and \`span\` placement, row-flow auto placement.
+//! * CSS \`order\` v1: non-inherited \`order\` (initial \`0\`) accepts a single
+//!   signed decimal integer within the \`i32\` range (\`0\`, \`-1\`, \`+2\`;
+//!   \`-2147483648..=2147483647\`). Empty, malformed, floating-point, exponent,
+//!   unit, percentage, multiple-token, and out-of-range values report
+//!   \`invalid_value\`; CSS-wide keywords
+//!   (\`inherit\`/\`initial\`/\`unset\`/\`revert\`/\`revert-layer\`), functions, and
+//!   unknown identifiers report \`unsupported_value\`; both fall back to the
+//!   previous declaration or initial \`0\`, and supported values never report
+//!   \`unsupported_property\`. Duplicate declarations, \`!important\`,
+//!   specificity, \`var()\`, and forced states use the existing cascade, and the
+//!   value is exposed as \`ComputedStyle::order\`. It applies only to in-flow
+//!   direct children of normal-flow \`Display::Flex\` and \`Display::Grid\`
+//!   containers; non-flex/grid and out-of-flow (\`absolute\`/\`fixed\`) boxes
+//!   ignore it, and absent \`order\`/explicit \`order: 0\` output stays
+//!   pixel-identical. Flex layout stably sorts items by \`(order, DOM index)\`
+//!   before \`flex-direction\` reversal, so positions, wrapping, alignment,
+//!   gap, intrinsic sizing, paint order, and materialization use the
+//!   order-modified sequence; grid auto-placement uses the order-modified
+//!   document order while explicitly placed items keep their grid area, and
+//!   paint/materialization follow the same order-modified sequence. \`z-index\`
+//!   stacking precedence is unchanged, with ties keeping deterministic
+//!   order-modified sequence order. Materialized direct child groups and
+//!   appended paint order use the order-modified sequence (nested containers
+//!   independently), with no extra warning or order parity feature. HTML frame
+//!   semantic export emits computed non-zero \`order\` CSS on flattened
+//!   elements (omitting \`0\`) and traverses children in order-modified
+//!   sequence. Limits: direct in-flow flex/grid children only; dense grid
+//!   auto-flow, \`grid-auto-flow: column\` (parsed with a layout warning, row
+//!   flow used), and subgrid are outside v1.
 //! * Typography: font family/size/weight/style, line height, inherited
 //!   `letter-spacing`/`word-spacing`/`text-indent`, text alignment and transform;
 //!   shapes come from the measurer, no font files are loaded here. Font sizes

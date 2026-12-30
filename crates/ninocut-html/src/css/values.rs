@@ -38,6 +38,7 @@ pub enum PropertyId {
     Display,
     Visibility,
     ZIndex,
+    Order,
     Float,
     Clear,
     Position,
@@ -154,6 +155,7 @@ impl PropertyId {
             Self::Display => "display",
             Self::Visibility => "visibility",
             Self::ZIndex => "z-index",
+            Self::Order => "order",
             Self::Float => "float",
             Self::Clear => "clear",
             Self::Position => "position",
@@ -270,6 +272,7 @@ impl PropertyId {
             "display" => Self::Display,
             "visibility" => Self::Visibility,
             "z-index" => Self::ZIndex,
+            "order" => Self::Order,
             "float" => Self::Float,
             "clear" => Self::Clear,
             "position" => Self::Position,
@@ -456,6 +459,7 @@ pub enum PropertyValue {
     Display(Display),
     Visibility(Visibility),
     ZIndex(ZIndex),
+    Order(i32),
     Float(Float),
     Clear(Clear),
     Position(Position),
@@ -824,6 +828,65 @@ fn parse_z_index(components: &[Component], property: &str) -> Result<PropertyVal
         _ => Err(ValueError::invalid(
             property,
             "expected auto or a signed integer for z-index",
+        )),
+    }
+}
+
+fn parse_order(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let tokens = trim(components);
+    if tokens.is_empty() {
+        return Err(ValueError::invalid(
+            property,
+            "expected a signed integer for order",
+        ));
+    }
+    if split_whitespace(components).len() > 1 {
+        return Err(ValueError::invalid(
+            property,
+            "order accepts a single signed integer",
+        ));
+    }
+    let component = match single(tokens) {
+        Some(component) => component,
+        None => {
+            return Err(ValueError::invalid(
+                property,
+                "expected a signed integer for order",
+            ))
+        }
+    };
+    match component {
+        Component::Number(_, _) => match strict_integer(component) {
+            Some(value) => Ok(PropertyValue::Order(value)),
+            None => Err(ValueError::invalid(
+                property,
+                "order requires a signed integer within the i32 range",
+            )),
+        },
+        Component::Ident(value) => {
+            let keyword = value.to_ascii_lowercase();
+            if is_css_wide_keyword(&keyword) {
+                return Err(ValueError::unsupported(
+                    property,
+                    format!("order: {value} CSS-wide keyword is outside the supported subset"),
+                ));
+            }
+            Err(ValueError::unsupported(
+                property,
+                format!("order: {value} is outside the supported subset"),
+            ))
+        }
+        Component::Function(name, _) => Err(ValueError::unsupported(
+            property,
+            format!("order: {name}() is outside the supported subset"),
+        )),
+        Component::Percentage(_) | Component::Dimension(_, _) => Err(ValueError::invalid(
+            property,
+            "order does not accept percentages or units",
+        )),
+        _ => Err(ValueError::invalid(
+            property,
+            "expected a signed integer for order",
         )),
     }
 }
@@ -4056,6 +4119,7 @@ pub(crate) fn parse_property(
         PropertyId::Display => parse_display(components, name),
         PropertyId::Visibility => parse_visibility(components, name),
         PropertyId::ZIndex => parse_z_index(components, name),
+        PropertyId::Order => parse_order(components, name),
         PropertyId::Float => parse_float(components, name),
         PropertyId::Clear => parse_clear(components, name),
         PropertyId::Position => parse_position(components, name),

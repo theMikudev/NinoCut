@@ -2840,6 +2840,8 @@ impl<'a> Engine<'a> {
             }
             items.push(child);
         }
+        // Stable order-modified document order before flex-direction reversal.
+        items.sort_by_key(|item| self.computed_style(*item).map_or(0, |style| style.order));
         if items.is_empty() {
             return 0.0;
         }
@@ -3324,6 +3326,8 @@ impl<'a> Engine<'a> {
             }
             items.push(child);
         }
+        // Stable order-modified document order for placement and painting.
+        items.sort_by_key(|item| self.computed_style(*item).map_or(0, |style| style.order));
         let mut columns = style.grid_template_columns.clone();
         if columns.is_empty() {
             columns.push(TrackSize::Auto);
