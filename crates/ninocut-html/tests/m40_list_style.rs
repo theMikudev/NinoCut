@@ -512,7 +512,10 @@ fn list_style_longhand_diagnostics_are_typed_and_preserve_prior_values() {
         let expected_element = if id.ends_with("-empty") {
             None
         } else {
-            compilation.dom.path(element(&compilation, id))
+            compilation
+                .dom
+                .path(element(&compilation, id))
+                .map(|path| path.as_str().to_owned())
         };
         assert_eq!(
             diagnostic.element.as_deref(),
