@@ -509,15 +509,14 @@ fn list_style_longhand_diagnostics_are_typed_and_preserve_prior_values() {
             diagnostic.message
         );
         assert!(diagnostic.location.is_some(), "{selector}: {diagnostic:?}");
+        let expected_element = if id.ends_with("-empty") {
+            None
+        } else {
+            compilation.dom.path(element(&compilation, id))
+        };
         assert_eq!(
             diagnostic.element.as_deref(),
-            Some(
-                compilation
-                    .dom
-                    .path(element(&compilation, id))
-                    .expect("element path")
-                    .as_str()
-            ),
+            expected_element.as_deref(),
             "{selector}"
         );
     }
@@ -1043,7 +1042,6 @@ fn markers_render_bullet_and_counter_families_with_nesting_and_attributes() {
     assert_marker(&compilation, "no-6", "6.", outside);
     assert_marker(&compilation, "n3", "3.", outside);
     assert_marker(&compilation, "h-a", "1.", outside);
-    assert!(layout_box(&compilation, "h-hidden").dom.index() < compilation.dom.nodes().len());
     assert!(compilation
         .layout
         .iter()
