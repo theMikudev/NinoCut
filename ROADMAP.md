@@ -1530,9 +1530,19 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   rejected; probe `audio_codec: opus`, `codec convert --codec opus`
   `.m4a`/`.mp4` labels `opus-m4a`/`opus-mp4`, capabilities, timeline/asset
   `.m4a` audio and decode routing; bounds 256 MiB/64M PCM samples/1M MP4
-  samples; audio-only, no video+Opus MP4/edit lists/multi-track), AC-3/E-AC-3,
-  DTS, WavPack, Speex, FLAC in additional containers, Vorbis >2-channel
-  encode, HE-AAC v2/PS.
+  samples; audio-only, no video+Opus MP4/edit lists/multi-track),
+  **raw AC-3 / E-AC-3 decode-only implemented** (branch CI 52659341865;
+  `filmcraft-ac3 =0.9.0`, strict raw `0x0B77` AC-3 bsid 8..=10 / E-AC-3
+  bsid 11..=16 frame validation, deterministic PCM16 1..=6 channels mono-5.1
+  no downmix, AC-3 8-48 kHz / E-AC-3 16-48 kHz with 1/2/3/6 blocks, E-AC-3
+  primary substream 0 only (7.1 decodes as 5.1 core), typed errors for
+  unsupported/malformed/truncated/format-change/trailing data; bounds
+  256 MiB coded/64M PCM samples/1M frames; probe `ac3`/`eac3`, CLI probe/
+  convert/frames/audio analyze/master/effect/capabilities, decode-only
+  `.ac3`/`.ec3` targets rejected, editor/engine `audio_ac3`/`audio_eac3`
+  assets, offline fixtures/tests/docs/skills/notice; no encoder/CRC/
+  dialnorm/dynamic-range/transient pre-noise), DTS, WavPack, Speex, FLAC in
+  additional containers, Vorbis >2-channel encode, HE-AAC v2/PS.
 - **Newly identified missing image codecs (codec search 2026-12-20):** **QOI
   implemented** (branch CI 50698162016; `decode_qoi`/`encode_qoi`, strict
   `qoif` header/all opcodes/end marker, deterministic lossless RGBA8,
@@ -1787,9 +1797,10 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
    JPEG 16-bit; **KTX2 implemented** (branch CI 50642913274);
    **Ogg FLAC container implemented** (branch CI 50561199493); **FLAC-in-MP4/
    M4A implemented** (branch CI 50586598327); **ALAC-in-MP4/M4A
-   implemented** (branch CI 51795046298); remaining
-   AC-3 containers (codec crates with license checks and CI-generated
-   lockfiles).
+   implemented** (branch CI 51795046298); **raw AC-3/E-AC-3 decode-only
+   implemented** (branch CI 52659341865, `filmcraft-ac3 =0.9.0`); remaining
+   DTS/WavPack/Speex/FLAC-container/Vorbis >2ch/HE-AAC v2 audio containers
+   (codec crates with license checks and CI-generated lockfiles).
 3. **MPEG-TS implemented** (branch CI 50487473299; H.264/HEVC + AAC-LC/
    HE-AAC ADTS 188-byte TS mux/demux, probe label `mpegts`, CLI/`.ts` assets;
    `.m2ts` and PCM-in-TS remain unsupported); remaining: MPEG-2 video, MPEG-4
