@@ -5,7 +5,7 @@ Native, pure-Rust codec primitives for NinoCut (ADR 0010, extended by ADR
 lossless/lossy/animated WebP, JPEG stills (including CMYK/YCCK/L12/L16
 decode), MJPEG AVI/MP4, H.264/AAC-LC/PCM MP4, VP9/Opus WebM, VP8/AV1 IVF,
 HEVC Annex-B, ProRes MOV, Ogg Theora, PCM/float WAV, AIFF/AIFC, CAF lpcm, MP3 CBR/VBR with gapless LAME
-trimming, raw AC-3/E-AC-3 decode-only v1, FLAC 8/16/24-bit 1-8 channels 8-192 kHz, FLAC-in-MP4/M4A, deterministic ALAC 16/24-bit mono/stereo 8-192 kHz, ALAC-in-MP4/M4A, DDS/KTX2/TGA/ICO stills, HE-AAC v1 ADTS, and Ogg
+trimming, raw AC-3/E-AC-3 decode-only v1, raw WavPack decode-only v1, FLAC 8/16/24-bit 1-8 channels 8-192 kHz, FLAC-in-MP4/M4A, deterministic ALAC 16/24-bit mono/stereo 8-192 kHz, ALAC-in-MP4/M4A, DDS/KTX2/TGA/ICO stills, HE-AAC v1 ADTS, and Ogg
 (Opus 1-8ch encode/decode, Vorbis mono/stereo encode + 1-8ch decode,
 multi-logical-stream API) plus native media probing without FFmpeg. Full
 format matrix, limits, CLI commands, render outputs, and asset support are
@@ -149,6 +149,16 @@ documented in `docs/codecs.md`.
   are typed `unsupported`); no CRC verification, dynamic-range/dialnorm
   compression, transient pre-noise processing, or encoder; <=256 MiB coded,
   <=64M PCM samples, <=1M frames.
+- Raw WavPack (`.wv`, block version `0x402..=0x410`) decode-only lossless v1
+  via pure-Rust `wavicle` 0.1.0: mono/stereo, 16/24/32-bit integer PCM and
+  32-bit float (false/joint stereo and `ID_SAMPLE_RATE` rates), deterministic
+  PCM16 (16-bit exact, 24-bit `>>8`, 32-bit `>>16`, float `round(x*32768)`
+  clamped, non-finite rejected), strict block/sub-block/contiguity/CRC/
+  magnitude/declared-total validation; hybrid/lossy, DSD, `.wvc`/shaping
+  metadata, >2 channels, pre-4.0 versions, 8-bit integer, and non-32-bit
+  float are typed `unsupported`; malformed/truncated/overrun/no-audio/trailing
+  input is typed `decode`; no encoder; <=256 MiB coded, <=64M PCM samples,
+  <=1M blocks.
 - FLAC legacy wrapper (PCM16 mono/stereo 8-96 kHz) and extended `FlacAudio`
   API (8/16/24-bit, 1-8 channels, 8000..=192000 Hz exact lossless,
   `encode_flac_extended`/`decode_flac_extended`; <=256 MiB coded, <=32M PCM
@@ -189,7 +199,7 @@ documented in `docs/codecs.md`.
   dimensions, rational frame rate, frame count, duration, audio metadata, and
   video/audio codec labels; container formats include PNG/PNG sequence,
   GIF, WebP, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, WAV/RF64, AIFF/AIFC, CAF, AVI,
-  MP4, MP3, AAC-ADTS, AC-3, E-AC-3, FLAC, Ogg, Ogg Theora, WebM, Matroska, IVF VP8/AV1, HEVC, ProRes.
+  MP4, MP3, AAC-ADTS, AC-3, E-AC-3, WavPack, FLAC, Ogg, Ogg Theora, WebM, Matroska, IVF VP8/AV1, HEVC, ProRes.
 - Canonical PCM16 WAV encode/decode (1-8 interleaved channels) and WAV
   probing; extended WAV decode supports PCM 8/16/24/32-bit, IEEE float32/64
   (tag 3), WAVE_FORMAT_EXTENSIBLE (PCM/float GUID, validated channel mask),
@@ -210,7 +220,10 @@ documented in `docs/codecs.md`.
   (`sowt`/`lpcm` v2), compressed/encrypted audio entries, and multiple
   video/audio tracks.
 - Vorbis encoding beyond mono/stereo; HE-AAC beyond v1 ADTS mono/stereo;
-  MP3 beyond mono/stereo; AC-3/E-AC-3 encoding (decode-only v1), E-AC-3
+  MP3 beyond mono/stereo; AC-3/E-AC-3 encoding (decode-only v1), raw WavPack
+  encoding (decode-only v1; no hybrid/lossy, DSD, `.wvc` correction/shaping
+  metadata, >2 channels, pre-4.0 versions, 8-bit integer, or non-32-bit
+  float), E-AC-3
   dependent substreams/further programs (primary substream 0 only), E-AC-3
   adaptive hybrid transform/enhanced coupling/stream type 3, and CRC/
   dynamic-range/dialnorm/transient pre-noise processing; FLAC beyond 8/16/24-bit 1-8ch 8-192 kHz; ALAC
@@ -226,5 +239,5 @@ fake success. Dependencies are bundleable pure-Rust crates (plus the pure-Rust
 `rusty_h264`, `rusty_aac`, `oxideav-aac`, `rusty_vp9`, `rusty-opus`,
 `vp8-encoder`, `vp8-decoder`, `rav1e`, `rav1d`, `effectcraft-hevcenc`,
 `filmcraft-hevc`, `filmcraft-prores`, `filmcraft-ac3` 0.9.0 (MIT OR
-Apache-2.0), `oxideav-theora`, `tiff` (MIT),
+Apache-2.0), `wavicle` 0.1.0 (MIT OR Apache-2.0), `oxideav-theora`, `tiff` (MIT),
 `exr` (BSD-3-Clause; notices in `docs/third-party/`).

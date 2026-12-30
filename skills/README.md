@@ -9,8 +9,8 @@ Exactly eight skill folders ship, each with one `SKILL.md`:
 
 | Skill | Use |
 | --- | --- |
-| `editor-cli` | Authoritative manual + zero-trial playbook: first commands, copy-paste workflow, decision trees, exact error/exit-code table, sessions/discovery and `capabilities --json [COMMAND]` flags metadata, nodes including bulk `node import`/`node query` and per-node `node plugin-effect add/update/remove/list`, anchor/pivot, text/fonts/user `font import`/`font remove`/`font list`/`text measure`, paths, animation paths/easing/modifiers/`animation evaluate` and bulk imports, M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/Vorbis/music/mastering) + `codec hardware` + raw AC-3/E-AC-3 decode-only v1, persistent plugin state/custom output, audio effect plugins (`audio.effect`/render flags), animated GIF/WebP assets, render formats/`--dry-run`/all-format split/`--mastering`/GPU parity, validation, contact sheets, errors/pitfalls/recipes, performance/cache/limiter |
-| `video-creation` | End-to-end edit workflow: project -> assets (animated GIF/WebP, raw AC-3/E-AC-3 decode-only v1) -> nodes/text/user fonts -> animation/evaluate -> music/mastering -> validate -> dry-run/inspect -> strict render (split all formats, mastering) -> verify, with full M26 codecs |
+| `editor-cli` | Authoritative manual + zero-trial playbook: first commands, copy-paste workflow, decision trees, exact error/exit-code table, sessions/discovery and `capabilities --json [COMMAND]` flags metadata, nodes including bulk `node import`/`node query` and per-node `node plugin-effect add/update/remove/list`, anchor/pivot, text/fonts/user `font import`/`font remove`/`font list`/`text measure`, paths, animation paths/easing/modifiers/`animation evaluate` and bulk imports, M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/Vorbis/music/mastering) + `codec hardware` + raw AC-3/E-AC-3 decode-only v1, raw WavPack decode-only v1, persistent plugin state/custom output, audio effect plugins (`audio.effect`/render flags), animated GIF/WebP assets, render formats/`--dry-run`/all-format split/`--mastering`/GPU parity, validation, contact sheets, errors/pitfalls/recipes, performance/cache/limiter |
+| `video-creation` | End-to-end edit workflow: project -> assets (animated GIF/WebP, raw AC-3/E-AC-3 decode-only v1, raw WavPack decode-only v1) -> nodes/text/user fonts -> animation/evaluate -> music/mastering -> validate -> dry-run/inspect -> strict render (split all formats, mastering) -> verify, with full M26 codecs |
 | `rendering` | PNG/JPEG/MP4/WebM/GIF/WebP rendering, backends (full 2D GPU parity), quality/bitrate/encoding presets, strict warnings, linear normalization + dynamic mastering, all-format split workers, animated assets, fonts/user fonts/font list/text measure, performance/partial-region table, frame cache, limiter |
 | `html-scenes` | HTML/CSS authoring subset, forced interaction states, materialize, inert HTML frame export with parity metadata, M26 render/codec/GPU facts |
 | `motion-graphics` | Native 2D motion graphics: anchors, keyframes, easing aliases, channel modifiers, animation evaluation, stagger/duplicate/shift helpers, bulk animation JSON, M26 codec/assets/render/GPU facts, linear-light warning |
@@ -132,7 +132,14 @@ ninocut session stop --id <ID> --json
   core) and adaptive hybrid transform/enhanced coupling/stream type 3 are
   typed unsupported; no CRC verification, dynamic-range/dialnorm compression,
   transient pre-noise processing, or encoder, and `.ac3`/`.ec3` are not
-  `codec convert` targets).
+  `codec convert` targets; raw WavPack `.wv` (block versions `0x402..=0x410`,
+  mono/stereo, 16/24/32-bit integer PCM and 32-bit float) is decode-only v1
+  via pure-Rust `wavicle` 0.1.0, deterministic PCM16, bounded to 256 MiB
+  coded/64,000,000 PCM samples/1,000,000 blocks, with hybrid/lossy, DSD,
+  `.wvc`/shaping metadata, >2 channels, pre-4.0 versions, 8-bit integer, and
+  non-32-bit float typed unsupported, malformed/truncated/overrun/no-audio/
+  trailing input typed decode, no encoder, and `.wv` not a `codec convert`
+  target).
 
 The installer copies these into `<install>/skills/`; each GitHub release also
 attaches the same `skills/` tree as `NinoCut-<version>-skills.zip` and the

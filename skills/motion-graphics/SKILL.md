@@ -310,14 +310,17 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
 ## Media and codec facts (M24-M26)
 
 - Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `avif`, `heic`, `heif`, `qoi`, `pnm`, `ppm`, `pgm`, `pbm`, `pam`, `psd`, `pcx`, `pict`, `pct`, `dpx`, `cin`, `emf`, `wmf`, `xwd`, `ras`, `sun`, `sgi`, `rgb`, `bw`, `rgba`, `glb`, `gltf`,
-  `mp4`, `webm`, `avi`, `wav`, `mp3`, `ac3`, `ec3`, `flac`, `ogg`, `oga`, `opus`, `m4a`. PNG/JPEG/HEIC/HEIF and
+  `mp4`, `webm`, `avi`, `wav`, `mp3`, `ac3`, `ec3`, `wv`, `flac`, `ogg`, `oga`, `opus`, `m4a`. PNG/JPEG/HEIC/HEIF and
   single-frame GIF/WebP are still; multi-frame GIF/WebP store all
   frames/delays/loop metadata, select frames deterministically at playhead
   time (image nodes) or clip source time (timeline image clips), hold the last
   frame after finite loops, and include frames/timing in the asset cache hash.
-  MP3/FLAC/Ogg Opus/Vorbis/FLAC, FLAC/ALAC/Opus-in-MP4/M4A, and raw AC-3/E-AC-3
+  MP3/FLAC/Ogg Opus/Vorbis/FLAC, FLAC/ALAC/Opus-in-MP4/M4A, raw AC-3/E-AC-3
   (decode-only v1; kinds `audio_ac3`/`audio_eac3`, mono through 5.1 WAV/SMPTE
-  order, E-AC-3 primary substream 0 only, no encoder) are audio assets for timeline mixing and `audio
+  order, E-AC-3 primary substream 0 only, no encoder), and raw WavPack `.wv`
+  (decode-only lossless v1 via pure-Rust `wavicle` 0.1.0; kind `audio_wavpack`,
+  block versions 0x402..=0x410, mono/stereo, 16/24/32-bit integer PCM and
+  32-bit float to deterministic PCM16, no encoder) are audio assets for timeline mixing and `audio
   analyze`.
 - Render formats: `.mp4` (H.264/AAC or PCM, HEVC with `--video-codec hevc`,
   or AV1 with `--video-codec av1` plus AAC-LC/HE-AAC), `.png` (one frame), `.jpg`/
@@ -359,7 +362,7 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   1M MP4 samples; no video+Opus MP4 mux), Vorbis/FLAC
   decode 1-8ch (multiplexed CLI decode selects first logical stream; FLAC
   decode preserves PCM bit depth); HE-AAC v1 ADTS/M4A/MP4 (`codec heaac`, `--bitrate` 8..=192
-  default 96; no gapless edit-list trim); MP3 CBR/VBR with gapless LAME trim; raw AC-3/E-AC-3 decode-only v1 (no encoder; `codec convert` rejects `.ac3`/`.ec3` targets typed; caps 256 MiB coded/64M PCM/1M frames; E-AC-3 primary substream 0 only, AHT/enhanced coupling/stream type 3 typed unsupported); FLAC extended 8/16/24/32-bit
+  default 96; no gapless edit-list trim); MP3 CBR/VBR with gapless LAME trim; raw AC-3/E-AC-3 decode-only v1 (no encoder; `codec convert` rejects `.ac3`/`.ec3` targets typed; caps 256 MiB coded/64M PCM/1M frames; E-AC-3 primary substream 0 only, AHT/enhanced coupling/stream type 3 typed unsupported); raw WavPack `.wv` decode-only lossless v1 via pure-Rust `wavicle` 0.1.0 (no encoder; `codec convert` rejects `.wv` targets typed; caps 256 MiB coded/64M PCM/1M blocks; block versions 0x402..=0x410, mono/stereo, 16/24/32-bit integer PCM and 32-bit float, deterministic PCM16, strict block/CRC validation; hybrid/lossy/DSD/.wvc/>2 channels/pre-4.0/8-bit/non-32-bit float typed unsupported); FLAC extended 8/16/24/32-bit
   1-8ch 8-192 kHz. Codec CLI: `codec capabilities` and `codec hardware`
   (global; hardware reports available:false, no fake acceleration),
   `codec jpeg`, `codec ogg`, `codec convert`, `codec gif`, `codec webp`,

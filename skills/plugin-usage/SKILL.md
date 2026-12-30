@@ -444,7 +444,7 @@ ninocut audio effect input.wav output.wav --plugin com.example.audiogain `
 ```
 
 Decodes supported audio/media input (WAV/RF64 incl. float/extensible, AIFF/AIFC,
-CAF lpcm, MP3, raw AC-3/E-AC-3 (decode-only v1; E-AC-3 primary substream 0 only; no CRC/dialnorm/pre-noise/encoder)/FLAC incl. 32-bit/Ogg Opus+Vorbis+FLAC/HE-AAC ADTS/M4A/MP4 +
+CAF lpcm, MP3, raw AC-3/E-AC-3 and raw WavPack (decode-only v1; E-AC-3 primary substream 0 only; WavPack via pure-Rust `wavicle` 0.1.0, mono/stereo 16/24/32-bit integer and 32-bit float to deterministic PCM16; no CRC/dialnorm/pre-noise/encoder)/FLAC incl. 32-bit/Ogg Opus+Vorbis+FLAC/HE-AAC ADTS/M4A/MP4 +
 FLAC/ALAC/Opus-in-MP4/M4A + AVI/WebM/Matroska audio streams) to interleaved f32 at source
 rate/channels (1-8 ch, 8000-192000 Hz, <=16,000,000 samples), loads the enabled
 v3 audio plugin (`effect.media="audio"`), compiles params/preset at frame 0,
@@ -488,7 +488,7 @@ for multiplexed Ogg, mutually exclusive, payload `stream_count`), `codec mp3` (C
 containers + animated GIF/WebP frames). Codec formats, limits, and asset
 support (`png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`, `glb`, `gltf`,
 `mp4`, `webm`, `avi`, `mov`, `ogv`, `ivf`, `h264`, `hevc`, `h265`, `ts`, `flv`, `wav`,
-`aiff`, `aif`, `aifc`, `caf`, `mp3`, `ac3`, `ec3`, `flac`, `ogg`, `oga`, `opus`, `m4a`; multi-frame GIF/WebP animate deterministically in image nodes/clips; `.m4a` audio assets decode HE-AAC/FLAC/ALAC/Opus-in-MP4/M4A; raw `.ac3`/`.ec3` audio assets decode AC-3/E-AC-3 decode-only v1 via pure-Rust `filmcraft-ac3` 0.9.0, mono through 5.1 WAV/SMPTE order without downmix, 256 MiB coded/64M PCM/1M frames, AHT/enhanced coupling/stream type 3 typed unsupported, no encoder)
+`aiff`, `aif`, `aifc`, `caf`, `mp3`, `ac3`, `ec3`, `wv`, `flac`, `ogg`, `oga`, `opus`, `m4a`; multi-frame GIF/WebP animate deterministically in image nodes/clips; `.m4a` audio assets decode HE-AAC/FLAC/ALAC/Opus-in-MP4/M4A; raw `.ac3`/`.ec3` audio assets decode AC-3/E-AC-3 decode-only v1 via pure-Rust `filmcraft-ac3` 0.9.0, mono through 5.1 WAV/SMPTE order without downmix, 256 MiB coded/64M PCM/1M frames, AHT/enhanced coupling/stream type 3 typed unsupported, no encoder; raw `.wv` audio assets decode WavPack decode-only lossless v1 via pure-Rust `wavicle` 0.1.0, block versions 0x402..=0x410, mono/stereo, 16/24/32-bit integer PCM and 32-bit float to deterministic PCM16, 256 MiB coded/64M PCM/1M blocks, hybrid/lossy/DSD/.wvc/>2 channels/pre-4.0/8-bit/non-32-bit float typed unsupported, no encoder)
 are documented in `docs/codecs.md`. Global non-mutating commands include
 `font list`, `text measure`, `codec capabilities`, `codec hardware`, and
 `audio instruments`; `font import`/`font remove` are global mutating.

@@ -3,7 +3,7 @@ name = "ninocut-codec"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Native codec primitives for NinoCut (PNG/APNG, JPEG, GIF, WebP, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, MJPEG/H.264/AAC MP4, VP9/Opus WebM, AVI, PCM WAV/AIFF/AIFC, Ogg Opus/Vorbis, MP3, raw AC-3/E-AC-3, and FLAC)."
+description = "Native codec primitives for NinoCut (PNG/APNG, JPEG, GIF, WebP, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, MJPEG/H.264/AAC MP4, VP9/Opus WebM, AVI, PCM WAV/AIFF/AIFC, Ogg Opus/Vorbis, MP3, raw AC-3/E-AC-3, raw WavPack, and FLAC)."
 publish = false
 
 [dependencies]
@@ -21,6 +21,7 @@ rav1e = { version = "=0.8.1", default-features = false }
 rav1d = { version = "=1.1.0", default-features = false, features = ["bitdepth_8"] }
 effectcraft-hevcenc = "=0.9.2"
 filmcraft-ac3 = "=0.9.0"
+wavicle = { version = "=0.1.0", default-features = false, features = ["decode"] }
 filmcraft-hevc = { version = "=0.9.0", default-features = false }
 filmcraft-prores = { version = "=0.9.0", default-features = false }
 oxideav-core = "=0.1.44"

@@ -24,7 +24,7 @@
 //! M4A/MP4 ISO BMFF (`alac` sample entry + `alac` magic cookie, mono/stereo
 //! 16/24-bit, 8-192 kHz), HE-AAC v1
 //! ADTS/M4A/MP4 encode/decode, raw AC-3/E-AC-3 decode-only (Dolby Digital /
-//! Dolby Digital Plus), MP3
+//! Dolby Digital Plus), raw WavPack (.wv) lossless decode-only v1, MP3
 //! CBR/VBR encode with gapless LAME-tag trimming, 8/16/24/32-bit 1-8 channel
 //! FLAC, 8/16/24/32-bit AIFF/AIFC PCM (big-endian and AIFC `sowt`), CAF lpcm
 //! (integer 8/16/24/32-bit and IEEE float32/float64, big/little endian),
@@ -150,6 +150,7 @@ mod tiff;
 mod vp8;
 mod vp9;
 mod wav;
+mod wavpack;
 mod webm;
 mod webp;
 mod wmf;
@@ -198,6 +199,9 @@ pub use avi::{
 pub use aac::{decode_heaac_adts, encode_heaac_adts};
 pub use ac3::{
     MAX_AC3_CODED_BYTES, MAX_AC3_FRAMES, MAX_AC3_PCM_SAMPLES, decode_ac3, decode_eac3,
+};
+pub use wavpack::{
+    MAX_WAVPACK_BLOCKS, MAX_WAVPACK_CODED_BYTES, MAX_WAVPACK_PCM_SAMPLES, decode_wavpack,
 };
 pub use flac::{
     FlacAudio, decode_flac, decode_flac_extended, encode_flac, encode_flac_extended,
