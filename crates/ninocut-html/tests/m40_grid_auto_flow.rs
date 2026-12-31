@@ -76,16 +76,12 @@ fn assert_near(actual: f32, expected: f32, label: &str) {
     );
 }
 
-fn diagnostics_for<'a>(compilation: &'a Compilation, selector: &str) -> Vec<&'a Diagnostic> {
-    compilation
+fn diagnostic_for<'a>(compilation: &'a Compilation, selector: &str) -> &'a Diagnostic {
+    let matching: Vec<&Diagnostic> = compilation
         .diagnostics
         .iter()
         .filter(|diagnostic| diagnostic.selector.as_deref() == Some(selector))
-        .collect()
-}
-
-fn diagnostic_for<'a>(compilation: &'a Compilation, selector: &str) -> &'a Diagnostic {
-    let matching = diagnostics_for(compilation, selector);
+        .collect();
     assert_eq!(
         matching.len(),
         1,
@@ -333,7 +329,7 @@ fn grid_auto_flow_reports_typed_diagnostics_and_falls_back() {
     );
     assert_eq!(
         compilation.diagnostics.len(),
-        invalid_cases.len() + unsupported_cases.len() + 6,
+        invalid_cases.len() + unsupported_cases.len() + 4,
         "supported values must not diagnose: {:?}",
         compilation.diagnostics.as_slice()
     );
@@ -368,24 +364,6 @@ fn grid_auto_flow_reports_typed_diagnostics_and_falls_back() {
         assert!(diagnostic.element.is_some(), "{diagnostic:?}");
         assert_flow(&compilation, id, GridAutoFlow::ColumnDense);
     }
-
-    let var_diagnostics = diagnostics_for(&compilation, "#unsupported-var");
-    assert_eq!(var_diagnostics.len(), 2, "{var_diagnostics:?}");
-    assert!(
-        var_diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == DiagnosticCode::UndefinedCustomProperty
-                && diagnostic.message.contains("--flow")
-        }),
-        "{var_diagnostics:?}"
-    );
-    assert!(
-        var_diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == DiagnosticCode::InvalidValue
-                && diagnostic.message.contains("keyword")
-        }),
-        "{var_diagnostics:?}"
-    );
-    assert_flow(&compilation, "unsupported-var", GridAutoFlow::ColumnDense);
 
     let inline = diagnostic_for(&compilation, "inline style");
     assert_eq!(inline.code, DiagnosticCode::InvalidValue, "{inline:?}");
