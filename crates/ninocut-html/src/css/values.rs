@@ -12,7 +12,8 @@ use crate::style::{
     BackgroundPositionComponent, BackgroundRepeat, BackgroundRepeatAxis, BackgroundSize,
     BorderStyle, BoxShadow, BoxSizing, Clear, Dimension, Display, Easing, FlexDirection, Float,
     FlexWrap, FontStyle, GradientStop, GridAutoFlow, GridLine, GridPlacement, IterationCount,
-    JustifyContent, LineHeight, LinearGradient, ListStylePosition, ListStyleType, OutlineStyle,
+    JustifyContent, JustifyItems, JustifySelf, LineHeight, LinearGradient, ListStylePosition,
+    ListStyleType, OutlineStyle,
     Overflow, OverflowWrap, Position, RadialGradient, RadialShape, Radius, TextAlign,
     TextDecorationLine, TextDecorationStyle, TextDecorationThickness, TextOverflow, TextTransform,
     TextShadow, TextUnderlineOffset, TrackSize, TransformOp, VerticalAlign, Visibility, WhiteSpace,
@@ -118,6 +119,8 @@ pub enum PropertyId {
     AlignItems,
     AlignContent,
     AlignSelf,
+    JustifyItems,
+    JustifySelf,
     FlexGrow,
     FlexShrink,
     FlexBasis,
@@ -237,6 +240,8 @@ impl PropertyId {
             Self::AlignItems => "align-items",
             Self::AlignContent => "align-content",
             Self::AlignSelf => "align-self",
+            Self::JustifyItems => "justify-items",
+            Self::JustifySelf => "justify-self",
             Self::FlexGrow => "flex-grow",
             Self::FlexShrink => "flex-shrink",
             Self::FlexBasis => "flex-basis",
@@ -356,6 +361,8 @@ impl PropertyId {
             "align-items" => Self::AlignItems,
             "align-content" => Self::AlignContent,
             "align-self" => Self::AlignSelf,
+            "justify-items" => Self::JustifyItems,
+            "justify-self" => Self::JustifySelf,
             "flex-grow" => Self::FlexGrow,
             "flex-shrink" => Self::FlexShrink,
             "flex-basis" => Self::FlexBasis,
@@ -418,6 +425,8 @@ pub(crate) enum Shorthand {
     Transition,
     Animation,
     ListStyle,
+    PlaceItems,
+    PlaceSelf,
 }
 
 /// Map a shorthand name.
@@ -448,6 +457,8 @@ pub(crate) fn shorthand(name: &str) -> Option<Shorthand> {
         "transition" => Some(Shorthand::Transition),
         "animation" => Some(Shorthand::Animation),
         "list-style" => Some(Shorthand::ListStyle),
+        "place-items" => Some(Shorthand::PlaceItems),
+        "place-self" => Some(Shorthand::PlaceSelf),
         _ => None,
     }
 }
@@ -516,6 +527,8 @@ pub enum PropertyValue {
     AlignItems(AlignItems),
     AlignContent(AlignContent),
     AlignSelf(AlignSelf),
+    JustifyItems(JustifyItems),
+    JustifySelf(JustifySelf),
     Number(f32),
     TrackList(Vec<TrackSize>),
     GridAutoFlow(GridAutoFlow),
@@ -916,6 +929,18 @@ fn keyword_value(components: &[Component]) -> Option<&str> {
         Some(Component::Ident(value)) => Some(value.as_str()),
         _ => None,
     }
+}
+
+fn expected_keyword_error(property: &str) -> ValueError {
+    let article = if matches!(property, "align-items" | "align-self") {
+        "an"
+    } else {
+        "a"
+    };
+    ValueError::invalid(
+        property,
+        format!("expected {article} {property} keyword"),
+    )
 }
 
 fn parse_box_sizing(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
@@ -4062,15 +4087,19 @@ fn parse_justify(components: &[Component], property: &str) -> Result<PropertyVal
 }
 
 fn parse_align_items(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    align_items_value(components, property).map(PropertyValue::AlignItems)
+}
+
+fn align_items_value(components: &[Component], property: &str) -> Result<AlignItems, ValueError> {
     match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
         Some(value) => match value.as_str() {
-            "stretch" => Ok(PropertyValue::AlignItems(AlignItems::Stretch)),
-            "flex-start" | "start" => Ok(PropertyValue::AlignItems(AlignItems::FlexStart)),
-            "flex-end" | "end" => Ok(PropertyValue::AlignItems(AlignItems::FlexEnd)),
-            "center" => Ok(PropertyValue::AlignItems(AlignItems::Center)),
-            other => Err(ValueError::unsupported(property, format!("align-items: {other}"))),
+            "normal" | "stretch" => Ok(AlignItems::Stretch),
+            "flex-start" | "start" => Ok(AlignItems::FlexStart),
+            "flex-end" | "end" => Ok(AlignItems::FlexEnd),
+            "center" => Ok(AlignItems::Center),
+            other => Err(ValueError::unsupported(property, format!("{property}: {other}"))),
         },
-        None => Err(ValueError::invalid(property, "expected an align-items keyword")),
+        None => Err(expected_keyword_error(property)),
     }
 }
 
@@ -4093,16 +4122,61 @@ fn parse_align_content(components: &[Component], property: &str) -> Result<Prope
 }
 
 fn parse_align_self(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    align_self_value(components, property).map(PropertyValue::AlignSelf)
+}
+
+fn align_self_value(components: &[Component], property: &str) -> Result<AlignSelf, ValueError> {
     match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
         Some(value) => match value.as_str() {
-            "auto" => Ok(PropertyValue::AlignSelf(AlignSelf::Auto)),
-            "stretch" => Ok(PropertyValue::AlignSelf(AlignSelf::Stretch)),
-            "flex-start" | "start" => Ok(PropertyValue::AlignSelf(AlignSelf::FlexStart)),
-            "flex-end" | "end" => Ok(PropertyValue::AlignSelf(AlignSelf::FlexEnd)),
-            "center" => Ok(PropertyValue::AlignSelf(AlignSelf::Center)),
-            other => Err(ValueError::unsupported(property, format!("align-self: {other}"))),
+            "auto" => Ok(AlignSelf::Auto),
+            "normal" | "stretch" => Ok(AlignSelf::Stretch),
+            "flex-start" | "start" => Ok(AlignSelf::FlexStart),
+            "flex-end" | "end" => Ok(AlignSelf::FlexEnd),
+            "center" => Ok(AlignSelf::Center),
+            other => Err(ValueError::unsupported(property, format!("{property}: {other}"))),
         },
-        None => Err(ValueError::invalid(property, "expected an align-self keyword")),
+        None => Err(expected_keyword_error(property)),
+    }
+}
+
+fn parse_justify_items(
+    components: &[Component],
+    property: &str,
+) -> Result<PropertyValue, ValueError> {
+    justify_items_value(components, property).map(PropertyValue::JustifyItems)
+}
+
+fn justify_items_value(
+    components: &[Component],
+    property: &str,
+) -> Result<JustifyItems, ValueError> {
+    match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
+        Some(value) => match value.as_str() {
+            "normal" | "stretch" => Ok(JustifyItems::Stretch),
+            "flex-start" | "start" | "left" => Ok(JustifyItems::FlexStart),
+            "flex-end" | "end" | "right" => Ok(JustifyItems::FlexEnd),
+            "center" => Ok(JustifyItems::Center),
+            other => Err(ValueError::unsupported(property, format!("{property}: {other}"))),
+        },
+        None => Err(expected_keyword_error(property)),
+    }
+}
+
+fn parse_justify_self(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    justify_self_value(components, property).map(PropertyValue::JustifySelf)
+}
+
+fn justify_self_value(components: &[Component], property: &str) -> Result<JustifySelf, ValueError> {
+    match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
+        Some(value) => match value.as_str() {
+            "auto" => Ok(JustifySelf::Auto),
+            "normal" | "stretch" => Ok(JustifySelf::Stretch),
+            "flex-start" | "start" | "left" => Ok(JustifySelf::FlexStart),
+            "flex-end" | "end" | "right" => Ok(JustifySelf::FlexEnd),
+            "center" => Ok(JustifySelf::Center),
+            other => Err(ValueError::unsupported(property, format!("{property}: {other}"))),
+        },
+        None => Err(expected_keyword_error(property)),
     }
 }
 
@@ -4312,6 +4386,8 @@ pub(crate) fn parse_property(
         PropertyId::AlignItems => parse_align_items(components, name),
         PropertyId::AlignContent => parse_align_content(components, name),
         PropertyId::AlignSelf => parse_align_self(components, name),
+        PropertyId::JustifyItems => parse_justify_items(components, name),
+        PropertyId::JustifySelf => parse_justify_self(components, name),
         PropertyId::FlexGrow => Ok(PropertyValue::Number(parse_non_negative_number(components, name)?)),
         PropertyId::FlexShrink => Ok(PropertyValue::Number(parse_non_negative_number(components, name)?)),
         PropertyId::FlexBasis => {
@@ -5685,6 +5761,67 @@ pub(crate) fn expand_shorthand(
         Shorthand::Transition => parse_transition_shorthand(components, "transition"),
         Shorthand::Animation => parse_animation_shorthand(components, "animation"),
         Shorthand::ListStyle => parse_list_style_shorthand(components, "list-style"),
+        Shorthand::PlaceItems => {
+            let groups = split_whitespace(components);
+            let (align, justify) = match groups.as_slice() {
+                [align_group] => {
+                    let align = align_items_value(align_group, "place-items")?;
+                    let justify = match align {
+                        AlignItems::Stretch => JustifyItems::Stretch,
+                        AlignItems::FlexStart => JustifyItems::FlexStart,
+                        AlignItems::FlexEnd => JustifyItems::FlexEnd,
+                        AlignItems::Center => JustifyItems::Center,
+                    };
+                    (align, justify)
+                }
+                [align_group, justify_group] => {
+                    let align = align_items_value(align_group, "place-items")?;
+                    let justify = justify_items_value(justify_group, "place-items")?;
+                    (align, justify)
+                }
+                _ => {
+                    return Err(ValueError::invalid(
+                        "place-items",
+                        "expected one or two keywords",
+                    ))
+                }
+            };
+            Ok(vec![
+                (PropertyId::AlignItems, PropertyValue::AlignItems(align)),
+                (PropertyId::JustifyItems, PropertyValue::JustifyItems(justify)),
+            ])
+        }
+        Shorthand::PlaceSelf => {
+            let groups = split_whitespace(components);
+            let (align, justify) = match groups.as_slice() {
+                [align_group] => {
+                    let align = align_self_value(align_group, "place-self")?;
+                    let justify = match align {
+                        AlignSelf::Auto => JustifySelf::Auto,
+                        AlignSelf::Stretch => JustifySelf::Stretch,
+                        AlignSelf::FlexStart => JustifySelf::FlexStart,
+                        AlignSelf::FlexEnd => JustifySelf::FlexEnd,
+                        AlignSelf::Center => JustifySelf::Center,
+                    };
+                    (align, justify)
+                }
+                [align_group, justify_group] => {
+                    let align = align_self_value(align_group, "place-self")?;
+                    let justify = justify_self_value(justify_group, "place-self")?;
+                    (align, justify)
+                }
+                _ => {
+                    return Err(ValueError::invalid(
+                        "place-self",
+                        "expected one or two keywords",
+                    ))
+                }
+            };
+            Ok(vec![
+                (PropertyId::AlignSelf, PropertyValue::AlignSelf(align)),
+                (PropertyId::JustifySelf, PropertyValue::JustifySelf(justify)),
+            ])
+        }
     }
 }
 

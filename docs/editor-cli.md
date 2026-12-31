@@ -1309,7 +1309,69 @@ pivot:
   semantic HTML frame export flattened transforms/order, and CPU/GPU parity use
   the resulting positions/sizes with no new grid warning or grid parity
   feature; semantic export emits no `justify-content`/`align-content` CSS.
-  Limits: item alignment properties and auto-column stretching for
+  Limits: auto-column stretching for `justify-content: stretch` is not
+  modeled. See the `html-scenes` skill.
+  **CSS grid item alignment v1:** non-inherited `justify-items` (initial
+  `stretch`; `ComputedStyle::justify_items`,
+  `JustifyItems::{Stretch, FlexStart, FlexEnd, Center}`) and `justify-self`
+  (initial `auto`; `ComputedStyle::justify_self`,
+  `JustifySelf::{Auto, Stretch, FlexStart, FlexEnd, Center}`); existing
+  `align-items`/`align-self` (initial `stretch`/`auto`) gain
+  case-insensitive `normal` (mapped to `Stretch`) and apply to grid items as
+  well as flex (flex behavior unchanged). `justify-items` accepts
+  case-insensitive single keywords
+  `normal`/`stretch`/`flex-start`/`start`/`left`/`flex-end`/`end`/`right`/`center`;
+  `justify-self` also accepts `auto`; `align-items`/`align-self` accept
+  `normal`/`stretch`/`flex-start`/`start`/`flex-end`/`end`/`center`
+  (`left`/`right` are rejected). `place-items` and `place-self` shorthands
+  accept one or two whitespace-separated keywords: first is the align value
+  (`align-items`/`align-self`), second is the justify value
+  (`justify-items`/`justify-self`); one keyword sets both to the same value
+  (a single `left`/`right` is rejected by the align component parser). Empty
+  longhand, multi-token longhand, comma, non-keyword, length, function, and
+  `calc()` values emit `html_invalid_value`
+  (`"expected a justify-items keyword"`/`"expected a justify-self keyword"`/`"expected an align-items keyword"`/`"expected an align-self keyword"`;
+  empty or more than two shorthand keywords emit
+  `"expected one or two keywords"`); single unknown keywords and CSS-wide
+  keywords (`inherit`/`initial`/`unset`/`revert`/`revert-layer`) emit
+  `html_unsupported_value` (`"{property}: {value}"`); all errors fall back
+  to the previous declaration(s) or initial values, shorthand errors apply
+  neither longhand and emit one diagnostic for the shorthand, and supported
+  values never emit `html_unsupported_property`. Duplicate declarations,
+  `!important`, specificity, `var()`, inline styles, and forced states use
+  the existing cascade; missing serialized `justify_items`/`justify_self`
+  fields default to initial values. Grid layout aligns direct in-flow items
+  on both axes: inline uses `justify-self` unless `auto`, then container
+  `justify-items`; block uses `align-self` unless `auto`, then container
+  `align-items`. `stretch` (default/`normal`) keeps the existing
+  stretch-to-cell behavior when the corresponding size is auto
+  (pixel-identical default output) and leaves a definite size (including
+  `%`/`calc()`) unmodified at the cell start; `flex-start`/`start` (and
+  `left` for justify-*) starts the margin box at the cell start without
+  stretching — auto inline width uses fit-content
+  `max(min-content, min(max-content, available content width))` clamped by
+  min/max width (so text wraps at the fit-content width) and auto block
+  height uses content height; `flex-end`/`end` (`right` for justify-*)
+  flushes the margin box to the cell end; `center` centers the margin box;
+  margins, padding, and borders are included in margin-box placement and
+  relative/absolute descendants and static positions shift with the aligned
+  subtree. Spanned items use the full spanned track sum plus gaps and
+  content-alignment spacing; explicit/implicit tracks, all
+  auto-flow/order/dense modes, nested grids/flex, forced states,
+  materialization, semantic HTML frame export transforms, and CPU/GPU parity
+  use the resulting geometry with no new grid diagnostics or parity feature,
+  and semantic export emits no item alignment CSS. Non-grid containers and
+  out-of-flow children ignore item alignment (computed values still
+  exposed). Alignment applies after intrinsic auto-track sizing; auto rows
+  still size from the item's intrinsic content height at container content
+  width (a non-stretch item that wraps narrower inside a fixed column may
+  not expand an auto row), and auto-width non-stretch hints resolve
+  percentages against the cell width. Limits:
+  baseline/`first baseline`/`last baseline`, `self-start`/`self-end`,
+  safe/unsafe and `space-*` item keywords, full grid auto-margin resolution
+  (inline auto margins keep existing layout distribution with border width
+  omitted; block auto margins are not resolved), grid row stretching with
+  auto container height, subgrid, and auto-column stretching for
   `justify-content: stretch` are not modeled. See the `html-scenes` skill.
   CSS order v1 supports the non-inherited `order` property (initial `0`) with a
   single signed decimal integer within the `i32` range (`0`, `-1`, `+2`;

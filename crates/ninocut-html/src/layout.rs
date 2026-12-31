@@ -10,7 +10,8 @@ use crate::diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use crate::dom::{Dom, NodeId, SceneId};
 use crate::style::{
     AlignContent, AlignItems, AlignSelf, BoxSizing, Clear, ComputedStyle, Dimension, Display,
-    FlexWrap, Float, GridAutoFlow, GridPlacement, JustifyContent, ListStylePosition, ListStyleType,
+    FlexWrap, Float, GridAutoFlow, GridPlacement, JustifyContent, JustifyItems, JustifySelf,
+    ListStylePosition, ListStyleType,
     OverflowWrap, Position, TextAlign, TextDecoration, TextTransform, TextStyle, TrackSize,
     VerticalAlign, WhiteSpace, WordBreak,
 };
@@ -4148,6 +4149,22 @@ impl<'a> Engine<'a> {
 
         for (item, column, span, row, row_span) in placed {
             let item_style = self.style_of(item);
+            let justify = match item_style.justify_self {
+                JustifySelf::Auto => style.justify_items,
+                JustifySelf::Stretch => JustifyItems::Stretch,
+                JustifySelf::FlexStart => JustifyItems::FlexStart,
+                JustifySelf::FlexEnd => JustifyItems::FlexEnd,
+                JustifySelf::Center => JustifyItems::Center,
+            };
+            let align = match item_style.align_self {
+                AlignSelf::Auto => style.align_items,
+                AlignSelf::Stretch => AlignItems::Stretch,
+                AlignSelf::FlexStart => AlignItems::FlexStart,
+                AlignSelf::FlexEnd => AlignItems::FlexEnd,
+                AlignSelf::Center => AlignItems::Center,
+            };
+            let inline_stretch = matches!(justify, JustifyItems::Stretch);
+            let block_stretch = matches!(align, AlignItems::Stretch);
             let margins = used_margins(&item_style, content_width);
             let padding = used_padding(&item_style, content_width);
             let border = border_widths(&item_style);
@@ -4165,12 +4182,37 @@ impl<'a> Engine<'a> {
                 + (gap_y + row_between) * row_span.saturating_sub(1) as f32;
             let extra_h = padding.horizontal_f32() + border.horizontal_f32();
             let extra_v = padding.vertical_f32() + border.vertical_f32();
-            let hint_width = if resolve(&item_style.width, content_width).is_none() {
-                Some((cell_width - margins.horizontal_f32() - extra_h).max(0.0))
+            let width_auto = resolve(&item_style.width, content_width).is_none();
+            let height_auto =
+                resolve(&item_style.height, available_height.unwrap_or(0.0)).is_none();
+            let hint_width = if width_auto {
+                if inline_stretch {
+                    Some((cell_width - margins.horizontal_f32() - extra_h).max(0.0))
+                } else {
+                    let base_width = cell_width.max(1.0);
+                    let actual_margins = used_margins(&item_style, base_width);
+                    let actual_padding = used_padding(&item_style, base_width);
+                    let actual_border = border_widths(&item_style);
+                    let available_content = (cell_width
+                        - actual_margins.horizontal_f32()
+                        - actual_padding.horizontal_f32()
+                        - actual_border.horizontal_f32())
+                    .max(0.0);
+                    let min_content = self.intrinsic_width(item, base_width, depth + 1).max(0.0);
+                    let max_content =
+                        self.max_content_width(item, base_width, depth + 1).max(0.0);
+                    let fitted = min_content.max(max_content.min(available_content));
+                    Some(clamp_dimension(
+                        fitted,
+                        &item_style.min_width,
+                        &item_style.max_width,
+                        base_width,
+                    ))
+                }
             } else {
                 None
             };
-            let hint_height = if resolve(&item_style.height, available_height.unwrap_or(0.0)).is_none() {
+            let hint_height = if block_stretch && height_auto {
                 Some((cell_height - margins.vertical_f32() - extra_v).max(0.0))
             } else {
                 None
@@ -4189,6 +4231,35 @@ impl<'a> Engine<'a> {
                 false,
                 depth + 1,
             );
+            let Some(margin_box) = self
+                .boxes
+                .get(item.index())
+                .map(LayoutBox::margin_box)
+            else {
+                continue;
+            };
+            let dx = if inline_stretch {
+                0.0
+            } else {
+                match justify {
+                    JustifyItems::FlexStart | JustifyItems::Stretch => 0.0,
+                    JustifyItems::FlexEnd => cell_width - margin_box.width,
+                    JustifyItems::Center => (cell_width - margin_box.width) / 2.0,
+                }
+            };
+            let dy = if block_stretch {
+                0.0
+            } else {
+                match align {
+                    AlignItems::FlexStart | AlignItems::Stretch => 0.0,
+                    AlignItems::FlexEnd => cell_height - margin_box.height,
+                    AlignItems::Center => (cell_height - margin_box.height) / 2.0,
+                }
+            };
+            if dx != 0.0 || dy != 0.0 {
+                self.shift_subtree(item, dx, dy);
+                self.shift_static_positions_subtree(item, dx, dy);
+            }
         }
 
         row_heights.iter().sum::<f32>()
@@ -5833,6 +5904,24 @@ impl<'a> Engine<'a> {
                     marker.rect.x += dx;
                     marker.rect.y += dy;
                 }
+                for child in &layout_box.children {
+                    stack.push(*child);
+                }
+            }
+        }
+    }
+
+    fn shift_static_positions_subtree(&mut self, id: BoxId, dx: f32, dy: f32) {
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        let mut stack = vec![id];
+        while let Some(current) = stack.pop() {
+            if let Some(position) = self.static_positions.get_mut(&current) {
+                position.0 += dx;
+                position.1 += dy;
+            }
+            if let Some(layout_box) = self.boxes.get(current.index()) {
                 for child in &layout_box.children {
                     stack.push(*child);
                 }
