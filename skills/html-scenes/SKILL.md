@@ -802,13 +802,13 @@ M19 engine features are integrated as follows:
   limits/validation; RGBA16F intermediates, ~6-8 code values from CPU on fixed
   adapter) and partial dirty rendering supports effects/masks/clips/groups.
   Codec helpers: `codec capabilities` and `codec hardware` (global; hardware
-  available:false), `codec vp8|av1|hevc|prores|theora`, `codec heaac`,
+  available:false), `codec vp8|av1|hevc|prores|dnx|theora`, `codec heaac`,
   `codec jpeg`, `codec ogg` (Opus/Vorbis/FLAC encode+decode), `codec mp3`
   (CBR/VBR+gapless), `codec flac` (extended 8/16/24/32-bit), `codec alac`
   (16/24-bit mono/stereo 8-192k; `.m4a`/`.mp4` ALAC-in-MP4/M4A), `codec webp`
   (lossy/animated), `codec convert` (WAV/RF64/AIFF/AIFC/CAF/MP3/AC-3/E-AC-3/raw WavPack `.wv` via pure-Rust `wavicle` 0.1.0 decode-only v1 with `.ac3`/`.ec3`/`.wv` targets rejected typed/FLAC/Ogg Opus+Vorbis+FLAC/HE-AAC/FLAC-in-MP4/ALAC-in-MP4/Opus-in-MP4 via `--codec opus` for `.m4a`/`.mp4`),
   `codec gif`, `codec probe` (format + `info` labels including ivf-vp8,
-  ivf-av1, hevc, prores, ogg-theora, aac-adts, ac3, eac3, wavpack), `codec frames` (all new
+  ivf-av1, hevc, prores, dnx, ogg-theora, aac-adts, ac3, eac3, wavpack), `codec frames` (all new
   containers + all animated GIF/WebP frames; `--audio WAV` only containers
   with audio; raw AC-3/E-AC-3 and raw WavPack rejected typed audio-only). `font list`/`text measure`/`audio instruments` are global
   non-mutating; `font import`/`font remove` global mutating; `audio compose`

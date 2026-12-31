@@ -73,6 +73,7 @@ or succeeding with empty output.
 | H.264 Annex-B | Pure-Rust H.264 Constrained Baseline 8-bit 4:2:0 Annex-B elementary stream (SPS/PPS prepended, VUI timing, odd-dimension SEI) | Pure-Rust H.264 Annex-B decode | `codec h264` (.h264 output), `codec frames`, `codec probe`, engine video asset decode | - (raw write via `codec h264` .h264 output) | `h264` (video) |
 | HEVC Annex-B / MP4 | Pure-Rust HEVC Main-profile 8-bit 4:2:0 Annex-B elementary stream or `hvc1`/`hev1` MP4 with out-of-band `hvcC` (VPS/SPS/PPS) and optional PCM16/AAC-LC/HE-AAC v1 audio | Pure-Rust HEVC Annex-B or MP4 decode (reconstructs Annex-B from `hvcC` + length-prefixed samples) | `codec hevc`, `codec frames`, `codec probe`, engine video asset decode | `.hevc` (silent HEVC Annex-B), `.mp4` with `--video-codec hevc` | `hevc`, `h265`, `mp4` (video) |
 | ProRes MOV | QuickTime MOV with one ProRes video track (Proxy/LT/422/422HQ/4444/4444XQ; 4444 profiles preserve alpha) and optional one PCM16 little-endian audio track (`soun`, 1-8 channels, 8000..=192000 Hz) | ProRes MOV video track to RGBA8 and optional PCM16 audio to `AudioBuffer` (extended API) | `codec prores` (`--audio WAV`), `codec frames` (`--audio WAV`), `codec probe`, `codec convert` (audio), `audio analyze`, engine video/timeline audio decode | `.mov` (ProRes 422 HQ, optional PCM16 audio) | `mov` (video; asset kind `video_mov`) |
+| DNx MOV | QuickTime MOV with one `AVdn` DNxHD/DNxHR video track (encoder profiles `lb`/`sq`/`hq` 8-bit 4:2:2, `hqx` 10-bit 4:2:2, `444` 10-bit 4:4:4 RGB; opaque) and optional one PCM16 little-endian audio track (`soun`, 1-8 channels, 8000..=192000 Hz) | `AVdn`/`AVdh` DNx MOV video track decoded to straight-alpha RGBA8 (all `filmcraft-dnx` DNxHD/DNxHR CIDs 1235..=1260 and 1270..=1274: 8/10/12-bit 4:2:0/4:2:2/4:4:4, YCbCr/RGB, field-coded interlaced, alpha; BT.709 or BT.2020 matrix) and optional PCM16 audio to `AudioBuffer` | `codec dnx` (`--audio WAV`), `codec frames` (`--audio WAV`), `codec probe`, `codec convert` (audio), `audio analyze`, engine video/timeline audio decode | - (render `.mov` remains ProRes 422 HQ; DNx MOV is written by `codec dnx`) | `mov` (video; asset kind `video_mov`) |
 | Ogg Theora | Ogg Theora `.ogv`, 8-bit 4:2:0 (opaque) | Ogg Theora 4:2:0 to RGBA8; other pixel formats typed unsupported | `codec theora`, `codec frames`, `codec probe`, engine video asset decode | `.ogv` (silent Ogg Theora) | `ogv` (video) |
 
 Other containers are reported by `codec probe` as `unknown` and rejected by
@@ -369,8 +370,9 @@ Unknown Ogg codecs return typed `unsupported`.
   exceed 256 MiB and return `unsupported`. Malformed/truncated input and DFD
   or level-index inconsistencies are `decode`; bounded to 16,384 px per side,
   64 Mi pixels, and 256 MiB input/output.
-- **Alpha:** VP8, AV1 IVF/WebM/MP4, H.264, HEVC, Ogg Theora, and ProRes 422 profiles
-  ignore alpha (opaque output). AVIF preserves alpha through an optional
+- **Alpha:** VP8, AV1 IVF/WebM/MP4, H.264, HEVC, Ogg Theora, ProRes 422 profiles,
+  and DNx encode ignore alpha (opaque output); DNx decode preserves alpha from
+  DNx frames that carry it (input alpha in `codec dnx` is dropped). AVIF preserves alpha through an optional
   full-range monochrome AV1 alpha auxiliary item and ignores alpha when all
   pixels are opaque. HEIF/HEIC is opaque only: encode rejects non-opaque
   alpha and decode rejects alpha auxiliary items (native HEVC monochrome
@@ -431,7 +433,13 @@ Unknown Ogg codecs return typed `unsupported`.
   version 2 up to 192000 Hz, 1-8 channels at 8000..=192000 Hz, <=64,000,000
   sample frames, <=256 MiB PCM, no edit lists; no AAC/ALAC/other compressed
   or encrypted audio, no multiple video/audio tracks, no edit lists; CLI
-  render/audio analyze audio analysis is mono/stereo). Render output supports
+  render/audio analyze audio analysis is mono/stereo). DNx MOV has one
+  `AVdn` DNx video track plus optional PCM16 `soun` audio with the same
+  channel/rate/limit rules and no edit lists; encode profiles are `lb`/`sq`/`hq`/
+  `hqx`/`444` (4:2:2 profiles require even width; `444` accepts any width),
+  decode accepts `AVdn`/`AVdh` and all DNxHD/DNxHR CIDs supported by
+  `filmcraft-dnx` (8/10/12-bit, 4:2:0/4:2:2/4:4:4, YCbCr/RGB, field-coded
+  interlaced, alpha; BT.709 or BT.2020 matrix). Render output supports
   `.mov` (ProRes 422 HQ with optional PCM16 audio via `--audio WAV`,
   `--audio-codec auto|pcm`; silent without audio), `.ogv` (Theora), `.ivf`
   (VP8 default or AV1 with `--video-codec av1`), `.webm` (VP9 default or AV1
@@ -1026,6 +1034,45 @@ bounded pages/bytes):
   entries; optional audio <=64,000,000 sample frames and <=256 MiB PCM (total
   movie <=1 GiB). At most one ProRes video track and one PCM16 audio track.
   Deterministic; the profile's nominal Apple bitrate controls quality.
+- **DNx MOV** (`encode_dnx_mov`/`decode_dnx_mov`,
+  extended `encode_dnx_mov_with_audio`/`decode_dnx_mov_with_audio`):
+  pure-Rust `filmcraft-dnx` 0.9.0 (SMPTE ST 2019-1 VC-3) with a bounded
+  QuickTime `.mov` muxer/demuxer (`ftyp` `qt  `, `moov` with
+  `mvhd/trak/tkhd/mdia/mdhd/hdlr/minf/stbl`, `mdat`; `stsd` sample entry
+  `AVdn` with `fiel` progressive and `colr` `nclc` BT.709 extensions;
+  decoding also accepts `AVdh`). Encode profiles and CIDs:
+
+  | CLI/profile name | CID | Bit depth / chroma |
+  | --- | --- | --- |
+  | `lb` (`DNxHR LB`) | 1274 | 8-bit 4:2:2, opaque |
+  | `sq` (`DNxHR SQ`) | 1273 | 8-bit 4:2:2, opaque |
+  | `hq` (`DNxHR HQ`, CLI default) | 1272 | 8-bit 4:2:2, opaque |
+  | `hqx` (`DNxHR HQX`) | 1271 | 10-bit 4:2:2, opaque |
+  | `444` (`DNxHR 444`) | 1270 | 10-bit 4:4:4 RGB, opaque |
+
+  Encoding converts RGBA8 to BT.709 limited-range Y'CbCr for 4:2:2 profiles
+  (chroma averaged over each horizontal pair) and full-range 10-bit RGB for
+  `444`; 4:2:2 profiles require an even width, `444` accepts any width.
+  Decoding supports every DNxHD/DNxHR compression ID handled by
+  `filmcraft-dnx` (DNxHD CIDs 1235..=1260 and DNxHR CIDs 1270..=1274:
+  8/10/12-bit 4:2:0/4:2:2/4:4:4 YCbCr and RGB, field-coded interlaced
+  samples, and straight alpha), with deterministic single-threaded decode and
+  round-to-nearest conversion to straight-alpha RGBA8 using the frame's
+  BT.709 or BT.2020 matrix (constant-luminance BT.2020 uses the
+  non-constant-luminance matrix; out-of-band defaults to BT.709). CBR samples
+  are validated for exact size (truncated/trailing bytes are typed `decode`);
+  probes report `video_codec: "dnxhd"` for CIDs 1235..=1260, `"dnxhr"` for
+  1270..=1274, and `"dnx"` otherwise. Audio uses the same optional `soun`
+  PCM16 little-endian interleaved track as ProRes MOV: `sowt` v0 up to
+  65535 Hz, `lpcm` v2 above 65535 Hz up to 192000 Hz, 1-8 channels at
+  8000..=192000 Hz, fixed `stsz` sample size `2*channels` bytes, one audio
+  chunk after video samples, no edit lists. At most one DNx video track and
+  one PCM16 audio track. Limits: 100000 video frames, 16384 px per side,
+  1 GiB movie, 8 GiB decoded RGBA (shared native video budget), 100000 MOV
+  boxes, 1000000 entries, audio <=64,000,000 sample frames and <=256 MiB
+  PCM; rejects multiple audio/video tracks, compressed/encrypted/other audio
+  entries typed `unsupported`, malformed/truncated tables/bounds typed
+  `decode`. Deterministic; no field-coded encode.
 - **Ogg Theora** (`encode_theora_ogv`/`decode_theora_ogv`): pure-Rust
   `oxideav-theora` with a dedicated bounded Ogg muxer/demuxer (CRC32,
   lacing/continuation, granule positions, BOS/EOS, fixed serial `0x4E494E4F`).
@@ -1111,15 +1158,16 @@ bounded pages/bytes):
   deterministic onMetaData write/read-skip, no subtitles or encryption, and
   FLV is not a render output.
 
-All new video containers report `MediaInfo`: VP8/AV1 IVF, HEVC, ProRes, and Ogg
-Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
-`duration_ms`, `has_video: true`, and video codec labels `vp8`, `av1`,
-`hevc`, `prores`, `theora`; silent ProRes/Theora/IVF report
-`has_audio: false`. ProRes MOV with an audio track reports `has_audio: true`,
-`audio_codec: "pcm"`, `audio_sample_rate`, `audio_channels`,
-`audio_bits_per_sample: 16`, `audio_sample_frames`, `audio_duration_ms`,
-and `duration_ms` = max(video, audio). FLV reports H.264 video and
-optional AAC-LC/HE-AAC v1 audio metadata.
+All new video containers report `MediaInfo`: VP8/AV1 IVF, HEVC, ProRes, DNx,
+and Ogg Theora probe width, height, reduced rational `frame_rate`,
+`frame_count`, `duration_ms`, `has_video: true`, and video codec labels
+`vp8`, `av1`, `hevc`, `prores`, `dnxhd`/`dnxhr`/`dnx`, `theora`; silent
+ProRes/DNx/Theora/IVF report `has_audio: false`. ProRes and DNx MOV with an
+audio track report `has_audio: true`, `audio_codec: "pcm"`,
+`audio_sample_rate`, `audio_channels`, `audio_bits_per_sample: 16`,
+`audio_sample_frames`, `audio_duration_ms`, and `duration_ms` =
+max(video, audio). FLV reports H.264 video and optional AAC-LC/HE-AAC v1
+audio metadata.
 
 ## Image codec details
 
@@ -1756,6 +1804,7 @@ optional AAC-LC/HE-AAC v1 audio metadata.
 | MPEG-TS | Input <=256 MiB; packets <=6,000,000; PES <=64 MiB; elementary stream <=256 MiB; <=1,000,000 ADTS frames; output <=1 GiB; H.264/HEVC video limits above; AAC-LC 16..=192 kbps; HE-AAC v1 8..=192 kbps mono/stereo | 188-byte packets; PAT/PMT CRC32, PCR in video adaptation fields, PES PTS 90 kHz, one access unit and one ADTS frame per PES; strict sync/adaptation/continuity/PES validation; typed `decode` for malformed/truncated, `unsupported` for scrambling/limits/no supported streams; deterministic |
 | FLV | Input <=512 MiB; mux output <=256 MiB; tags <=1,000,000; tag payload <=24-bit max (16,777,215 bytes); onMetaData <=1 MiB; <=100,000 video frames; <=1,000,000 audio frames; <=2,000,000 NALs; timestamps <=7 days (604,800,000 ms); H.264 limits above; AAC-LC 1-6 channels 16..=192 kbps; HE-AAC v1 mono/stereo 8..=192 kbps | Strict FLV v1 header/flags/data offset/PreviousTagSize0; tag headers/stream id 0/PreviousTagSize; 24+8-bit timestamps monotonic per track; AMF0 onMetaData validation (encrypted/unsupported script rejected); AVC sequence header before NALUs, composition time 0, AVCC NAL lengths, optional end-of-sequence; AAC AudioSpecificConfig AAC-LC/HE-AAC v1 only (PS/v2 unsupported); no edit list (decoded AAC includes priming/flush frames); deterministic; typed decode/unsupported errors |
 | ProRes MOV | <=100,000 video frames; side <=16,384; <=1 GiB movie bitstream; decoded RGBA <=8 GiB (`MAX_NATIVE_DECODED_BYTES`); <=100,000 boxes; <=1,000,000 entries; optional PCM16 audio <=64,000,000 sample frames and <=256 MiB PCM, 1-8 channels, 8000..=192000 Hz | Single QuickTime ProRes video track plus optional single PCM16 little-endian `soun` audio track (`sowt` v0 <=65535 Hz or `lpcm` v2 <=192000 Hz; `stsz` fixed `2*channels` bytes, `stts/stsc/stco`, no edit lists); 6 profiles/fourccs; 10-bit 4:2:2 (422 profiles, opaque) or 4:4:4 (4444/4444XQ with alpha); BT.709 limited; rejects multiple audio/video tracks, compressed/encrypted/other audio entries typed `unsupported`, malformed tables/bounds typed `decode`; deterministic |
+| DNx MOV | Same MOV limits as ProRes MOV (<=100,000 frames, side <=16,384, <=1 GiB movie, <=8 GiB decoded RGBA, <=100,000 boxes, <=1,000,000 entries; optional PCM16 audio <=64,000,000 sample frames/<=256 MiB PCM, 1-8 channels, 8000..=192000 Hz) | `AVdn` encode (profiles `lb`/`sq`/`hq` 8-bit 4:2:2, `hqx` 10-bit 4:2:2, `444` 10-bit 4:4:4 RGB; 4:2:2 requires even width) and `AVdn`/`AVdh` decode (all `filmcraft-dnx` CIDs 1235..=1260/1270..=1274, 8/10/12-bit 4:2:0/4:2:2/4:4:4/RGB, field-coded interlaced, alpha, BT.709/BT.2020); exact-size CBR sample validation (truncated/trailing rejected), optional PCM16 `sowt`/`lpcm` audio, no edit lists; malformed tables/bounds typed `decode`, unsupported profiles/audio/limits typed `unsupported`; deterministic |
 | Ogg Theora | <=100,000 frames; side <=16,384; <=1 GiB stream; decoded RGBA <=8 GiB (`MAX_NATIVE_DECODED_BYTES`); <=2,000,000 pages; <=100,064 packets | Ogg `.ogv` fixed serial; 8-bit 4:2:0 BT.709; alpha ignored; quality 1..=100; keyint 30; 4:2:0 decode only; odd picture sizes in 16-aligned coded frames; deterministic |
 | Ogg Opus / Vorbis | Ogg input/output <=256 MiB; pages <=2,000,000; packets <=1,000,000; packet <=64 MiB; PCM <=64,000,000 samples; duration <=3600 s | Version 0, CRC-32 0x04C11DB7 init 0 no xorout, lacing, continued packets, BOS/EOS, granule positions; Opus encode 48 kHz 1-8 ch, quality 0..=100 (CLI 1..=100), pre-skip 120, mapping family 0/1, fixed serial, deterministic; Opus decode family 0/1 1-8 ch incl. nonstandard family-1 multistream, pre-skip/EOS trim; Vorbis encode mono/stereo 8-192 kHz quality 0..=100 (CLI 1..=100), fixed serial, gapless; Vorbis decode 1-8 ch, f32 `round(x*32768)` clamp, Symphonia gapless + EOS; `decode_ogg*` single-stream only, multi-stream API by serial; unknown codecs `unsupported`; bad CRC/truncation/missing EOS `decode` |
 | Ogg FLAC | Ogg input/output <=256 MiB; pages <=2,000,000; packets <=1,000,000; packet <=64 MiB; FLAC coded bytes <=256 MiB; PCM <=32,000,000 samples (FLAC decoder cap; Ogg allows 64,000,000); duration <=3600 s; 8/16/24/32-bit; 1-8 channels; 8-192 kHz (legacy wrapper PCM16 mono/stereo 8-96 kHz) | Mapping version 1.0 (`0x7F "FLAC"` major 1 minor 0, header-packet count, `"fLaC"`, STREAMINFO; 79-byte BOS page; `VORBIS_COMMENT` first metadata packet; one native FLAC frame per Ogg packet); cumulative sample granules; page sequence/CRC/BOS/EOS via shared Ogg parser; validates metadata block types/lengths and STREAMINFO/totals/frame CRCs/frame sequence/granule; bounded unknown metadata skipped; legacy/extended FLAC profiles reuse existing FLAC encoder/decoder; deterministic; malformed mapping/version/frame/CRC/truncation/granule mismatch `decode`, unsupported mapping version or FLAC profile/limits `unsupported`; no cover-art/application semantics; in-memory API only |
@@ -1908,12 +1957,12 @@ png  gif  webp  jpg  jpeg  bmp  dds  ktx2  tga  ico  cur  xbm  xpm  pcx  pict  p
   size. HTML frame export selects the same timed frame. HTML markup URL images
   remain unsupported.
 - `glb`, `gltf`: 3D mesh assets.
-- `mp4`, `mkv` (Matroska; asset kind `video_mkv`), `webm`, `avi`, `mov` (ProRes, including optional PCM16 timeline audio via `decode_prores_mov_with_audio`), `ogv` (Theora), `ivf` (VP8/AV1),
+- `mp4`, `mkv` (Matroska; asset kind `video_mkv`), `webm`, `avi`, `mov` (ProRes or DNx MOV, detected from `stsd`; optional PCM16 timeline audio via `decode_prores_mov_with_audio`/`decode_dnx_mov_with_audio`), `ogv` (Theora), `ivf` (VP8/AV1),
   `h264` (H.264 Annex-B), `hevc`/`h265` (HEVC Annex-B), `ts` (MPEG-TS, asset
   kind `video_mpegts`), `flv` (FLV, asset kind `video_flv`): video assets for `video` nodes and timeline video
   clips (native decode limits apply); `.mp4` assets decode MJPEG, H.264,
   HEVC, and AV1 (`av01`/`av1C`) video tracks through `decode_native_mp4`. CLI input extensions, probing
-  (`prores`, `ogg-theora`, `ivf-vp8`, `ivf-av1`, `h264`, `hevc`, `mpegts`, `flv`),
+  (`prores`, `dnx`, `ogg-theora`, `ivf-vp8`, `ivf-av1`, `h264`, `hevc`, `mpegts`, `flv`),
   and decoding cover these formats deterministically.
 - `wav`, `mp3`, `flac`, `aiff`, `aif`, `aifc`, `caf`, `ac3`, `ec3`, `wv`, `ogg`, `oga`, `opus`, `m4a`: audio assets
   for timeline audio mixing, `timeline audio`, and `audio analyze`. Ogg assets
@@ -1927,7 +1976,7 @@ png  gif  webp  jpg  jpeg  bmp  dds  ktx2  tga  ico  cur  xbm  xpm  pcx  pict  p
   PCM and 32-bit float) decode-only; WAV decode also accepts IEEE float,
   WAVE_FORMAT_EXTENSIBLE, and RF64/ds64; and
   `audio analyze`/`audio effect` accept decoded audio streams from MP4, AVI,
-  WebM, Matroska, and ProRes MOV containers (and HE-AAC ADTS/M4A/MP4, FLAC-in-MP4/M4A,
+  WebM, Matroska, ProRes MOV, and DNx MOV containers (and HE-AAC ADTS/M4A/MP4, FLAC-in-MP4/M4A,
   ALAC-in-MP4/M4A, or Opus-in-MP4/M4A as audio files). `.m4a` assets report kind `audio_m4a` and decode as FLAC,
   ALAC, Opus, or HE-AAC M4A; `.mp4` keeps kind `video_mp4` (audio-only FLAC/ALAC/Opus-in-MP4 also
   decodes as timeline audio via `decode_flac_m4a_extended`/`decode_alac_m4a_extended`/`decode_opus_m4a`). FLV audio tracks
@@ -1952,11 +2001,11 @@ ninocut codec hardware --json
 
 # probe magic bytes/container; labels include png, png-sequence, gif, webp, jpeg,
 # bmp, dds, ktx2, tga, ico, cur, xbm, xpm, pcx, pict, dpx, cineon, emf, wmf, xwd, sunraster, sgi, tiff, exr, hdr, icns, avif, heif, qoi, jxl, jpeg2000, netpbm, psd, wav, aiff, aifc, caf, ac3, eac3, wavpack, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora,
-# webm, matroska, ivf-vp8, ivf-av1, h264, hevc, mpegts, flv, prores, unknown
+# webm, matroska, ivf-vp8, ivf-av1, h264, hevc, mpegts, flv, prores, dnx, unknown
 ninocut codec probe .\media.ogv --session-id <ID> --json
 
 # PNG sequence -> native video elementary/container formats (fps rational, default 30;
-# quality 1..=100 default 80; ProRes profile default 422hq)
+# quality 1..=100 default 80; ProRes profile default 422hq; DNx profile default hq)
 ninocut codec vp8 .\frames .\out.ivf --fps 30 --quality 80 --session-id <ID> --json
 ninocut codec av1 .\frames .\out.ivf --fps 30 --quality 80 --session-id <ID> --json
 ninocut codec av1 .\frames .\out-av1.webm --fps 30 --quality 80 --session-id <ID> --json
@@ -1970,6 +2019,8 @@ ninocut codec h264 .\frames .\out.flv --fps 30 --quality 80 --audio .\sound.wav 
 ninocut render start --session-id <ID> --output out.mp4 --video-codec hevc --backend cpu --json
 ninocut codec prores .\frames .\out.mov --fps 30 --profile 422hq --session-id <ID> --json
 ninocut codec prores .\frames .\out-audio.mov --fps 30 --profile 422hq --audio .\sound.wav --session-id <ID> --json
+ninocut codec dnx .\frames .\out-dnx.mov --fps 30 --profile hq --session-id <ID> --json
+ninocut codec dnx .\frames .\out-dnx-audio.mov --fps 30 --profile 444 --audio .\sound.wav --session-id <ID> --json
 ninocut codec frames .\out-audio.mov .\decoded --audio .\out.wav --session-id <ID> --json
 ninocut codec theora .\frames .\out.ogv --fps 30 --quality 80 --session-id <ID> --json
 
@@ -2074,7 +2125,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   `image_compression` (PSD `raw`/`rle`, PCX `raw`/`rle`, Sun Raster `raw`/`rle`, SGI RGB `raw`/`rle`, XWD `raw`, PICT `raw`/`packbits`; null for other
   formats), and optional
   `video_codec`/`audio_codec` labels (`video_codec`: png/gif/webp/jpeg/bmp/
-  dds/ktx2/tga/ico/cur/xbm/xpm/pcx/pict/dpx/cineon/emf/wmf/xwd/sunraster/sgi/tiff/exr/hdr/icns/avif/heif/qoi/jxl/jpeg2000/netpbm/psd/mjpeg/h264/vp9/vp8/av1/hevc/prores/theora;
+  dds/ktx2/tga/ico/cur/xbm/xpm/pcx/pict/dpx/cineon/emf/wmf/xwd/sunraster/sgi/tiff/exr/hdr/icns/avif/heif/qoi/jxl/jpeg2000/netpbm/psd/mjpeg/h264/vp9/vp8/av1/hevc/prores/dnxhd/dnxhr/dnx/theora;
   DDS adds additive `video_bits_per_pixel`, `video_pixel_format`, and `image_compression`;
   KTX2 adds `video_bits_per_pixel`, `video_pixel_format`, and `image_compression`; `audio_codec`:
   pcm/float/mp3/flac/alac/aac/opus/vorbis/ac3/eac3/wavpack). Fields are absent or null when they cannot be derived;
@@ -2334,11 +2385,21 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   to 30; `--quality 1..=100` defaults to 80 for VP8/AV1/HEVC/Theora; ProRes
   takes `--profile proxy|lt|standard|422|422hq|4444|4444xq` (default
   `422hq`; 4444 profiles preserve alpha). PCM audio flags are accepted for
-  MP4 and ProRes MOV outputs; `.hevc`/`.h264` raw and silent formats reject
-  them typed. `codec prores --audio WAV` muxes PCM16 audio; `--audio-codec`
-  must be `pcm`/`auto`, and `--audio-bitrate` is rejected typed. Payloads report
+  MP4 and ProRes/DNx MOV outputs; `.hevc`/`.h264` raw and silent formats reject
+  them typed. `codec prores --audio WAV` and `codec dnx --audio WAV` mux PCM16
+  audio; `--audio-codec` must be `pcm`/`auto`, and `--audio-bitrate` is
+  rejected typed. Payloads report
   input/output paths, frame/dimension/fps metadata, quality/profile where used,
   codec/container labels, audio metadata where used, and output bytes.
+- `codec dnx <png-dir> <output.mov> [--fps RATE default 30] [--profile lb|sq|hq|hqx|444 default hq] [--audio WAV] [--audio-codec pcm] [--audio-bitrate KBPS]`:
+  encodes a QuickTime DNx MOV with one `AVdn` video track (4:2:2 profiles
+  require even width; `444` accepts any width; alpha is dropped opaque) and,
+  when `--audio` is supplied, one PCM16 little-endian `soun` track (`sowt` v0
+  up to 65535 Hz or `lpcm` v2 up to 192000 Hz; 1-8 channels 8000..=192000 Hz;
+  no edit lists). `--audio-codec` accepts only pcm/auto and `--audio-bitrate`
+  is rejected typed; output extension must be `.mov`. Payload reports
+  `profile`, frame dimensions/count/fps, container/codec labels, and audio
+  metadata when present.
 - `codec heaac <input> <output> [--bitrate KBPS default 96, 8..=192]`: WAV ->
   HE-AAC v1 ADTS `.aac` or M4A `.m4a`, or `.aac`/`.m4a`/`.mp4` -> WAV
   decode; payload reports `profile: "heaac_v1"` (`container: "m4a"` for
@@ -2448,7 +2509,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   when used, and output bytes.
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
   H.264 Annex-B (`.h264`), HEVC Annex-B (`.hevc`/`.h265`), MPEG-TS (`.ts`),
-  FLV (`.flv`), ProRes MOV, Ogg Theora (`.ogv`), animated
+  FLV (`.flv`), ProRes MOV, DNx MOV, Ogg Theora (`.ogv`), animated
   GIF/WebP (all frames), JPEG/PNG/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb/.bw/.rgba)/XWD (.xwd)/PICT (.pict/.pct)/DPX (.dpx)/Cineon (.cin)/EMF (.emf)/WMF (.wmf)/TIFF/OpenEXR/HDR/ICNS/AVIF/HEIC/HEIF/QOI/JPEG XL/Netpbm/PSD (one frame; 16-bit PNG stills are normalized to RGBA8 PNG output via the high byte),
   AVI/MP4/MPEG-TS/FLV/WebM/Matroska (H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC) to a numbered PNG sequence. MP4
   covers MJPEG, H.264 (`avc1`), HEVC (`hvc1`/`hev1`), and AV1
@@ -2456,8 +2517,8 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   tracks in the PCM16 wrapper profile plus `Opus` audio tracks
   (audio-only FLAC/ALAC/Opus-in-MP4/M4A has no video frames; use `codec convert`,
   `codec flac`, `codec alac`, or `codec convert --codec opus` for audio-only MP4/M4A). `--audio WAV` extracts audio from
-  containers with audio (MP4/MPEG-TS/FLV/AVI/WebM/Matroska/ProRes MOV; ADTS AAC-LC/HE-AAC v1
-  from MPEG-TS and raw AAC-LC/HE-AAC v1 from FLV; PCM16 from ProRes MOV); audio-only Ogg and silent video/image inputs reject `--audio`
+  containers with audio (MP4/MPEG-TS/FLV/AVI/WebM/Matroska/ProRes MOV/DNx MOV; ADTS AAC-LC/HE-AAC v1
+  from MPEG-TS and raw AAC-LC/HE-AAC v1 from FLV; PCM16 from ProRes/DNx MOV); audio-only Ogg and silent video/image inputs reject `--audio`
   with a typed `not_found`/`invalid_argument` error; raw AC-3/E-AC-3/WavPack inputs
   are rejected by `codec frames` with typed `invalid_argument` (audio-only,
   use `codec convert` to WAV to decode).
@@ -2465,7 +2526,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   (`MAX_NATIVE_MEDIA_BYTES`) and read completely into memory. Video frames are
   decoded and retained in memory as RGBA8 (4 bytes per pixel) before the PNG
   sequence is written, bounded by `MAX_NATIVE_DECODED_BYTES` = 8 GiB total
-  decoded RGBA across H.264/HEVC/VP8/AV1/VP9/AVI/ProRes/Theora/WebM paths
+  decoded RGBA across H.264/HEVC/VP8/AV1/VP9/AVI/ProRes/DNx/Theora/WebM paths
   (plus the codec's own frame/side caps: 100000 frames, 16384 px per side).
   For example, 356 full-HD frames at 1920x1080 are 2,952,806,400 bytes
   (~2.75 GiB), which fits the 8 GiB budget (so self-verification of NinoCut's

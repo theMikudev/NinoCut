@@ -127,6 +127,7 @@ mod jpeg2000;
 mod jxl;
 mod ktx2;
 mod matroska;
+mod dnx;
 mod media;
 mod mp3;
 mod mp4;
@@ -302,6 +303,10 @@ pub use png_codec::{
     MAX_PNG_DIMENSION, MAX_PNG_INPUT_BYTES, MAX_PNG_INTERMEDIATE_BYTES, MAX_PNG_OUTPUT_BYTES,
     MAX_PNG_PIXELS, Png16Frame, decode_apng, decode_png, decode_png16, decode_png_hdr,
     encode_png, encode_png16, encode_png_hdr, read_png_sequence, write_png_sequence,
+};
+pub use dnx::{
+    DnxProfile, decode_dnx_mov, decode_dnx_mov_with_audio, encode_dnx_mov,
+    encode_dnx_mov_with_audio,
 };
 pub use probe::{probe_path, ContainerFormat};
 pub use prores::{

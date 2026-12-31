@@ -231,7 +231,7 @@ ninocut project export-html --session-id <ID> --frame 45 --fps 30 --backend cpu 
 
 Codec/asset inspection: `codec probe` recognizes png, png-sequence, gif,
 webp, jpeg, avif, heif, qoi, jxl, jpeg2000, netpbm, psd, cur, xbm, xpm, pcx, pict, dpx, cineon, emf, wmf, xwd, sunraster, sgi, wav, avi, mp4, mkv, mp3, flac, ac3, eac3, wavpack, aac-adts, ogg, ogg-theora, webm,
-matroska, ivf-vp8, ivf-av1, hevc, prores, and unknown (unknown files are
+matroska, ivf-vp8, ivf-av1, hevc, prores, dnx, and unknown (unknown files are
 reported as `unknown` by probe), and adds an additive `info` object with
 container, width/height, frame rate/count, duration, has_video/has_audio,
 PNG additive `image_bits_per_channel` (1/2/4/8/16) and `image_color_type`
@@ -245,9 +245,11 @@ sample frames/duration; FLAC-in-MP4/M4A reports container `mp4`,
 and sample frames/durations; ALAC-in-MP4/M4A reports `audio_codec: "alac"`,
 `audio_bits_per_sample` (16/24) and sample frames/durations; Opus-in-MP4/M4A
 reports `audio_codec: "opus"`, rate 48000, no `audio_bits_per_sample` and
-pre-skip-trimmed sample frames/duration; ProRes MOV with optional PCM16 audio reports
+pre-skip-trimmed sample frames/duration; ProRes MOV and DNx MOV with optional PCM16 audio report
 `audio_codec: "pcm"`, sample rate/channels, `audio_bits_per_sample: 16`,
-audio sample frames/duration and `duration_ms` = max(video, audio)),
+audio sample frames/duration and `duration_ms` = max(video, audio); DNx
+video_codec is `dnxhd` for DNxHD CIDs 1235..=1260, `dnxhr` for DNxHR CIDs
+1270..=1274, else `dnx`),
 audio_profile
 (`aac_lc`/`heaac_v1`/`heaac_v2`; HE-AAC v2/PS decode is unsupported while
 probe still classifies the ASC), and optional video_codec/audio_codec labels
@@ -255,23 +257,24 @@ probe still classifies the ASC), and optional video_codec/audio_codec labels
 non-null info with video_codec hevc, dimensions, fps, frame count, and codec
 fields. `codec capabilities`
 (global, no session) reports supported formats including VP8/AV1/HEVC/ProRes/
+DNxHD/DNxHR MOV (profiles lb/sq/hq/hqx/444, optional PCM16 audio)/
 Theora/HE-AAC/WebP lossy+animated/JPEG CMYK+L16/Ogg Opus+Vorbis+FLAC encode+decode/
 FLAC-in-MP4/M4A (`flac-mp4`) encode+decode/ALAC-in-MP4/M4A (`alac-mp4`) encode+decode/Opus-in-MP4/M4A (`opus-mp4`) encode+decode/MP3 CBR+VBR/raw AC-3+E-AC-3 decode-only v1 (`ac3`/`eac3`; no encoder; 256 MiB coded/64M PCM/1M frames; E-AC-3 primary substream 0 only, AHT/enhanced coupling/stream type 3 typed unsupported)/raw WavPack decode-only v1 (`wavpack`; no encoder; pure-Rust `wavicle` 0.1.0, 256 MiB coded/64M PCM/1M blocks, block versions 0x402..=0x410, mono/stereo, 16/24/32-bit integer PCM and 32-bit float to deterministic PCM16, hybrid/lossy/DSD/.wvc/>2 channels/pre-4.0/8-bit/non-32-bit float typed unsupported)/extended FLAC/ALAC 16/24-bit, encode/decode availability, limits,
 `render_outputs`, and `hardware_acceleration`; `codec hardware --json`
 reports `available:false`, `supported:false`, reason, and `software_codecs`.
 `codec frames` decodes all new video containers (IVF VP8/AV1, HEVC Annex-B,
-ProRes MOV, Ogg Theora, AVI/MP4/WebM/Matroska MKV H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC) and animated GIF/WebP (all
+ProRes MOV, DNx MOV, Ogg Theora, AVI/MP4/WebM/Matroska MKV H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC) and animated GIF/WebP (all
 frames) plus JPEG/PNG to PNG sequences for inspection (JPEG -> one frame;
 16-bit PNG input stills are normalized to RGBA8 8-bit PNG frames via the high byte;
 audio-only Ogg typed error; raw AC-3/E-AC-3 and raw WavPack are audio-only and rejected typed `invalid_argument`; `--audio WAV` only containers with audio,
-including ProRes MOV PCM16 audio extraction).
+including ProRes/DNx MOV PCM16 audio extraction). DNx decode accepts AVdn/AVdh CIDs 1235..=1260 and 1270..=1274 (8/10/12-bit 4:2:0/4:2:2/4:4:4/RGB, field-coded interlaced, alpha, BT.709/BT.2020) with exact-size CBR validation; CBR truncated/trailing samples are typed decode errors.
 Asset extensions include png, gif, webp, jpg, jpeg, avif, heic, heif, jxl, jp2, j2k, j2c, jph, glb, gltf, mp4, webm,
 avi, mov, ogv, ivf, h264, hevc, ts, aiff, aif, aifc, caf, wav, mp3, ac3, ec3, wv, flac, ogg, opus, m4a; multi-frame GIF/WebP store all frames/timing
 and animate on image nodes/timeline clips; CAF lpcm, WAV (including float/extensible/RF64), AIFF/AIFC, MP3, raw AC-3/E-AC-3 and raw WavPack (decode-only v1; kinds `audio_ac3`/`audio_eac3`/`audio_wavpack`, E-AC-3 primary substream 0 only, WavPack `.wv` via pure-Rust `wavicle` 0.1.0, mono/stereo 16/24/32-bit integer and 32-bit float to deterministic PCM16, no encoder)/FLAC/Ogg Opus/Vorbis/FLAC, FLAC/ALAC/Opus-in-MP4/M4A as
 timeline/analysis audio; `audio analyze` also accepts extended FLAC,
-HE-AAC ADTS/M4A/MP4, FLAC/ALAC/Opus-in-MP4/M4A, and ProRes MOV PCM16 audio. Render outputs can be `.mp4` (H.264/AAC-LC/HE-AAC v1/PCM,
+HE-AAC ADTS/M4A/MP4, FLAC/ALAC/Opus-in-MP4/M4A, and ProRes/DNx MOV PCM16 audio. Render outputs can be `.mp4` (H.264/AAC-LC/HE-AAC v1/PCM,
 HEVC with `--video-codec hevc`, or AV1 with `--video-codec av1` plus AAC-LC/HE-AAC), `.mkv` (Matroska H.264/HEVC/AV1/VP9 + optional AAC-LC/HE-AAC v1/Opus/FLAC), `.mov` (ProRes
-422 HQ with optional PCM16 audio via `--audio WAV --audio-codec auto|pcm`; silent without audio), `.png` (one
+422 HQ with optional PCM16 audio via `--audio WAV --audio-codec auto|pcm`; silent without audio; DNx MOV is created by `codec dnx` and decodes as a `.mov` asset), `.png` (one
 frame), `.jpg`/`.jpeg` (one JPEG still frame), `.webm` (VP9/Opus default or
 AV1/Opus with `--video-codec av1`, or silent), `.gif` (animated, silent), or
 `.webp` (single-frame lossless);
@@ -281,7 +284,7 @@ frame-count error), `--mastering` works for MP4/WebM/MKV/MOV with audio. Use
 empty on a valid plan; invalid combinations fail typed, no writes) and read
 `format`/`video_codec`/`audio_codec` (plus `audio.mastering` when enabled)
 in render summaries. Codec helpers (session-scoped atomic)
-`codec vp8|av1|hevc|prores|theora|heaac|jpeg|ogg|mp3|flac|webp|gif|convert`
+`codec vp8|av1|hevc|prores|dnx|theora|heaac|jpeg|ogg|mp3|flac|webp|gif|convert`
 produce outputs for inspection; `font list --contains TEXT`, `text measure
 ...`, and `audio instruments` (global non-mutating) inspect fonts, text layout,
 and built-in music instruments without rendering.

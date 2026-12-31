@@ -1,6 +1,6 @@
 ---
 name: ninocut-video-creation
-description: End-to-end NinoCut workflow to create, author, bulk import, measure text/fonts, import user fonts, animate/evaluate, compose music/master audio, apply audio effect plugins, render (MP4/WebM/PNG/JPEG/GIF/WebP/MOV/OGV/IVF/HEVC) with v3 custom-sized effect plugin output/bounds, all-format split, and dynamic mastering, inspect, and iterate a video project with the headless JSON CLI, including full M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/hardware framework) and raw AC-3/E-AC-3 and raw WavPack decode-only v1, dry-run plans, validation, contact sheets, and strict rendering.
+description: End-to-end NinoCut workflow to create, author, bulk import, measure text/fonts, import user fonts, animate/evaluate, compose music/master audio, apply audio effect plugins, render (MP4/WebM/PNG/JPEG/GIF/WebP/MOV/OGV/IVF/HEVC) with v3 custom-sized effect plugin output/bounds, all-format split, and dynamic mastering, inspect, and iterate a video project with the headless JSON CLI, including full M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/hardware framework), M35 DNxHD/DNxHR MOV (`codec dnx`), and raw AC-3/E-AC-3 and raw WavPack decode-only v1, dry-run plans, validation, contact sheets, and strict rendering.
 ---
 
 # NinoCut Video Creation
@@ -113,6 +113,8 @@ ninocut codec hevc .\frames .\out.ts --fps 30 --audio .\sound.wav --audio-codec 
 ninocut codec h264 .\frames .\out.flv --fps 30 --audio .\sound.wav --audio-codec aac --session-id <ID> --json
 ninocut codec mkv .\frames .\out.mkv --video-codec h264 --audio .\sound.wav --audio-codec aac --session-id <ID> --json
 ninocut codec prores .\frames .\out.mov --profile 422hq --session-id <ID> --json
+ninocut codec dnx .\frames .\out-dnx.mov --profile hq --session-id <ID> --json
+ninocut codec dnx .\frames .\out-dnx-audio.mov --profile 444 --audio .\sound.wav --session-id <ID> --json
 ninocut codec theora .\frames .\out.ogv --fps 30 --session-id <ID> --json
 ninocut codec convert .\frame.png .\frame.webp --session-id <ID> --json
 ninocut codec convert .\sound.wav .\sound-vorbis.ogg --codec vorbis --quality 80 --session-id <ID> --json
@@ -330,6 +332,8 @@ ninocut render start --session-id <ID> --output frame.webp --frame 30 --backend 
 ninocut render start --session-id <ID> --output frame.jpg --frame 30 --video-quality 85 --backend cpu --json
 
 # M28 render formats: ProRes MOV (optional PCM16 audio), Ogg Theora, VP8/AV1 IVF, HEVC Annex-B
+# M35 DNx MOV: encode with `codec dnx` (render .mov stays ProRes), then use as a .mov video asset
+ninocut codec dnx .\frames .\out-dnx.mov --profile hq --audio .\track.wav --audio-codec pcm --session-id <ID> --json
 ninocut render start --session-id <ID> --output out.mov --frames 0:300 --fps 30 --audio track.wav --audio-codec pcm --backend cpu --json
 ninocut render start --session-id <ID> --output out.ogv --frames 0:300 --fps 30 --backend cpu --json
 ninocut render start --session-id <ID> --output out.ivf --frames 0:300 --fps 30 --video-codec av1 --backend cpu --json
@@ -367,7 +371,7 @@ ninocut capture --session-id <ID> --frame 30 --output .\captures --backend cpu -
   `.gif` (animated GIF loop infinite, silent), `.webp` (single-frame
   lossless, silent), `.mov` (ProRes 422 HQ with optional PCM16 audio via
   `--audio WAV --audio-codec auto|pcm`; other audio codecs/`--audio-bitrate`
-  rejected typed; silent without audio), `.ogv` (silent Ogg
+  rejected typed; silent without audio; DNx MOV is written by `codec dnx`, not render), `.ogv` (silent Ogg
   Theora), `.ivf` (silent VP8 default or AV1 with `--video-codec av1`), and
   `.hevc` (silent HEVC Annex-B). `--split N` (2-32) works for all formats;
   single-frame PNG/JPEG/WebP fail typed frame-count error with N>=2. Silent

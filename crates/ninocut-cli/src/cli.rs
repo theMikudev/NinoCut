@@ -771,6 +771,42 @@ pub enum CodecCommand {
         audio_bitrate: Option<u32>,
     },
 
+    /// Encode a PNG sequence as a QuickTime DNxHD/DNxHR MOV with optional PCM16 audio.
+    Dnx {
+        /// Directory containing frame-000000.png, ...
+        input: PathBuf,
+
+        /// Destination MOV file (must end in .mov).
+        output: PathBuf,
+
+        /// Frame rate as an integer or fraction.
+        #[arg(long, default_value = "30", value_name = "RATE")]
+        fps: String,
+
+        /// DNxHR profile: lb, sq, hq, hqx, or 444.
+        #[arg(
+            long,
+            default_value = "hq",
+            value_name = "PROFILE",
+            value_parser = clap::builder::PossibleValuesParser::new([
+                "lb", "sq", "hq", "hqx", "444"
+            ])
+        )]
+        profile: String,
+
+        /// Optional PCM16 WAV soundtrack to mux as a PCM16 little-endian audio track (sowt/lpcm).
+        #[arg(long, value_name = "FILE")]
+        audio: Option<PathBuf>,
+
+        /// Audio codec for --audio: pcm only (default pcm; other codecs are rejected).
+        #[arg(long, value_name = "CODEC")]
+        audio_codec: Option<String>,
+
+        /// Audio bitrate in kbps; rejected for DNx MOV PCM audio.
+        #[arg(long, value_name = "KBPS")]
+        audio_bitrate: Option<u32>,
+    },
+
     /// Encode a PNG sequence as a native Matroska (.mkv) with H.264, HEVC, AV1, or VP9 video and optional AAC-LC, HE-AAC v1, Opus, or FLAC audio.
     Mkv {
         /// Directory containing frame-000000.png, ...
@@ -958,13 +994,13 @@ pub enum CodecCommand {
 
     /// Decode a native video/image container into a numbered PNG sequence.
     Frames {
-        /// Source AVI, MP4, MPEG-TS, FLV, WebM, Matroska, IVF, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, GIF, WebP, PNG (including 16-bit PNG normalized to RGBA8), JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT (.pict/.pct), Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, QOI, JPEG XL, JPEG 2000, Netpbm, PSD, or HEIC/HEIF file.
+        /// Source AVI, MP4, MPEG-TS, FLV, WebM, Matroska, IVF, H.264 Annex-B, HEVC Annex-B, ProRes MOV, DNx MOV, Ogg Theora, GIF, WebP, PNG (including 16-bit PNG normalized to RGBA8), JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT (.pict/.pct), Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, QOI, JPEG XL, JPEG 2000, Netpbm, PSD, or HEIC/HEIF file.
         input: PathBuf,
 
         /// Destination frame directory.
         output: PathBuf,
 
-        /// Optional destination WAV for audio from containers with audio (MP4/MPEG-TS/FLV/AVI/WebM/Matroska/ProRes MOV only).
+        /// Optional destination WAV for audio from containers with audio (MP4/MPEG-TS/FLV/AVI/WebM/Matroska/ProRes MOV/DNx MOV only).
         #[arg(long, value_name = "FILE")]
         audio: Option<PathBuf>,
     },
@@ -1044,7 +1080,7 @@ pub enum CodecCommand {
 
     /// Convert a still image or audio file; output extension selects the target format.
     Convert {
-        /// Source media file (image: PNG/JPEG/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/PICT/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb/.bw/.rgba)/XWD (.xwd)/DPX (.dpx)/Cineon (.cin)/EMF (.emf)/WMF (.wmf)/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF/HEIC/HEIF/QOI/JPEG XL/JPEG 2000/Netpbm (PBM/PGM/PPM/PAM/PNM)/PSD/WebP/GIF first frame; audio: WAV/RF64/AIFF/AIFC/CAF/MP3/AC-3/E-AC-3/WavPack/FLAC/Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4/MPEG-TS/FLV/ProRes MOV audio track).
+        /// Source media file (image: PNG/JPEG/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/PICT/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb/.bw/.rgba)/XWD (.xwd)/DPX (.dpx)/Cineon (.cin)/EMF (.emf)/WMF (.wmf)/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF/HEIC/HEIF/QOI/JPEG XL/JPEG 2000/Netpbm (PBM/PGM/PPM/PAM/PNM)/PSD/WebP/GIF first frame; audio: WAV/RF64/AIFF/AIFC/CAF/MP3/AC-3/E-AC-3/WavPack/FLAC/Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4/MPEG-TS/FLV/ProRes MOV/DNx MOV audio track).
         input: PathBuf,
 
         /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.pcx/.pict/.pct/.ras/.sun/.sgi/.rgb/.xwd/.dpx/.cin/.emf/.wmf/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.jp2/.j2k/.j2c/.ppm/.pnm/.psd; audio: .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 where .m4a/.mp4 FLAC-in-MP4 require --codec flac, ALAC-in-MP4 requires --codec alac, Opus-in-MP4 requires --codec opus, and plain .m4a stays HE-AAC v1). JPEG XL (.jxl), JPEG 2000 HTJ2K (.jph), raw AC-3 (.ac3), raw E-AC-3 (.ec3), and raw WavPack (.wv) inputs are decode-only and .jxl/.jph/.ac3/.ec3/.wv are not convert targets.
@@ -1158,6 +1194,7 @@ impl CodecCommand {
             Self::Av1 { .. } => "codec.av1",
             Self::Hevc { .. } => "codec.hevc",
             Self::Prores { .. } => "codec.prores",
+            Self::Dnx { .. } => "codec.dnx",
             Self::Theora { .. } => "codec.theora",
             Self::Heaac { .. } => "codec.heaac",
             Self::H264 { .. } => "codec.h264",

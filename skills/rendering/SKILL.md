@@ -86,7 +86,7 @@ rationals; `--width`/`--height` override dimensions (one given keeps aspect).
 | `.mkv` | range or single frame | Matroska: H.264 (default), HEVC, AV1, or VP9 (`--video-codec h264|hevc|av1|vp9`) with optional AAC-LC/HE-AAC v1/Opus/FLAC audio (`--audio-codec auto|aac|heaac|opus|flac`) or silent | `--split` allowed (2-32); audio/audio-effect/normalize/mastering/encoding controls apply; `--audio-bitrate` rejected for FLAC; resolved mapping reported in `encoding` |
 | `.gif` | range or single frame | Animated GIF, loop infinite, silent | Rejects explicit audio/audio-effect/mastering/bitrate/target-lufs flags; `--split` allowed (2-32); alpha threshold 128, quantized palette, <=4096 frames |
 | `.webp` | exactly one frame | Lossless WebP still, silent | Single frame only; rejects audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split N` fails typed frame-count error |
-| `.mov` | range or single frame | ProRes 422 HQ MOV with optional PCM16 audio via `--audio WAV` and `--audio-codec auto|pcm`; silent without audio | `--split` allowed (2-32); audio/audio-effect/normalize/mastering controls apply; `--audio-codec` other than auto/pcm and `--audio-bitrate` rejected typed `invalid_argument`; CLI audio analysis mono/stereo 8000..=192000 Hz |
+| `.mov` | range or single frame | ProRes 422 HQ MOV with optional PCM16 audio via `--audio WAV` and `--audio-codec auto|pcm`; silent without audio | `--split` allowed (2-32); audio/audio-effect/normalize/mastering controls apply; `--audio-codec` other than auto/pcm and `--audio-bitrate` rejected typed `invalid_argument`; CLI audio analysis mono/stereo 8000..=192000 Hz. Render `.mov` remains ProRes; DNx MOV is encoded with `codec dnx` and decodes as a `.mov` video asset |
 | `.ogv` | range or single frame | Silent Ogg Theora | Rejects audio/audio-effect/mastering flags; `--split` allowed (2-32); 8-bit 4:2:0 opaque |
 | `.ivf` | range or single frame | Silent VP8 IVF by default; AV1 with `--video-codec av1` | `--video-codec auto|vp8|av1` (vp8 only for `.ivf`; av1 for `.ivf`/`.webm`/`.mp4`/`.mkv`; other combinations typed `invalid_argument`); rejects audio flags; `--split` allowed |
 | `.hevc` | range or single frame | Silent HEVC Main 8-bit 4:2:0 Annex-B | Rejects audio flags; `--split` allowed (2-32) |
@@ -104,7 +104,7 @@ sample_rate, fuel_used}`; with `--mastering`, `audio.mastering` carries
 `max_gain_reduction_db`, `average_gain_reduction_db`,
 `limiter_max_reduction_db`, `target_reached`, `clipped_samples`, `config`).
 Silent outputs have no audio codec/audio block. `format`/`video_codec` labels
-are `mov`/`prores`, `ogv`/`theora`, `ivf`/`vp8|av1`, `webm`/`vp9|av1`,
+are `mov`/`prores` (or `dnxhd`/`dnxhr`/`dnx` when probing a DNx MOV), `ogv`/`theora`, `ivf`/`vp8|av1`, `webm`/`vp9|av1`,
 `mp4`/`h264|hevc|av1`, `hevc`/`hevc`. For WebM, treat the `encoding` block as the authoritative
 mapping of requested audio bitrate/preset/quality to the actual VP9/AV1 and
 Opus encoding settings.
@@ -358,7 +358,8 @@ while WebM uses native VP9 by default or AV1 with `--video-codec av1`
 supports H.264 by default, HEVC with `--video-codec hevc`, or AV1 with
 `--video-codec av1` (av01 + av1C + colr, optional AAC-LC/HE-AAC). `.mov` is ProRes
 422 HQ with optional PCM16 audio (`--audio WAV --audio-codec auto|pcm`;
-silent without audio), `.ogv` silent Ogg Theora, `.ivf` silent VP8/AV1 (VP8
+silent without audio; DNx MOV is written by `codec dnx`, not render),
+`.ogv` silent Ogg Theora, `.ivf` silent VP8/AV1 (VP8
 default, `--video-codec av1`), and `.hevc` silent HEVC Annex-B. MP3/FLAC/Ogg
 and raw AC-3/E-AC-3/WavPack (decode-only v1) audio are asset/codec formats; MP4/WebM/MKV/MOV are the audio-bearing render
 formats.
@@ -617,6 +618,8 @@ ninocut codec vp8 .\frames .\out.ivf --fps 30 --quality 80 --session-id <ID> --j
 ninocut codec av1 .\frames .\out.av1.ivf --fps 30 --quality 80 --session-id <ID> --json
 ninocut codec hevc .\frames .\out.hevc --fps 30 --quality 80 --session-id <ID> --json
 ninocut codec prores .\frames .\out.mov --fps 30 --profile 422hq --session-id <ID> --json
+ninocut codec dnx .\frames .\out-dnx.mov --fps 30 --profile hq --session-id <ID> --json
+ninocut codec dnx .\frames .\out-dnx-audio.mov --fps 30 --profile 444 --audio .\sound.wav --session-id <ID> --json
 ninocut codec theora .\frames .\out.ogv --fps 30 --quality 80 --session-id <ID> --json
 ninocut codec heaac .\sound.wav .\sound.aac --bitrate 96 --session-id <ID> --json
 ninocut codec ogg .\sound.wav .\sound.ogg --quality 80 --session-id <ID> --json
@@ -652,12 +655,18 @@ ninocut codec frames .\out.hevc .\frames-out --session-id <ID> --json
 ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
 ```
 
-- `codec vp8|av1|hevc|prores|theora <png-dir> <out>`: `--fps RATE` default
+- `codec vp8|av1|hevc|prores|dnx|theora <png-dir> <out>`: `--fps RATE` default
   30; `--quality 1..=100` default 80 (VP8/AV1/HEVC/Theora); ProRes `--profile
   proxy|lt|standard|422|422hq|4444|4444xq` default 422hq (4444 preserves
-  alpha); optional `--audio WAV` adds one PCM16 little-endian audio track
+  alpha); DNx `--profile lb|sq|hq|hqx|444` default hq (`.mov` `AVdn` output;
+  4:2:2 profiles lb/sq/hq/hqx require even width and 444 accepts any width;
+  alpha dropped opaque; CBR exact-size samples; <=100000 frames/16384 side/
+  1 GiB movie; no field-coded/VBR encode; decode accepts AVdn/AVdh DNxHD
+  CIDs 1235..=1260 and DNxHR CIDs 1270..=1274, 8/10/12-bit
+  4:2:0/4:2:2/4:4:4/RGB, field-coded interlaced, alpha, BT.709/BT.2020);
+  optional `--audio WAV` adds one PCM16 little-endian audio track
   (`--audio-codec pcm`/`auto` only, `--audio-bitrate` rejected; 1-8 ch,
-  8000..=192000 Hz, no edit lists). `codec hevc` targets `.hevc` Annex-B,
+  8000..=192000 Hz, no edit lists) for ProRes and DNx MOV. `codec hevc` targets `.hevc` Annex-B,
   `.mp4` (`hvc1`/`hvcC` with optional `--audio WAV --audio-codec
   aac|heaac|pcm --audio-bitrate`), or `.ts` MPEG-TS (`codec h264` also targets
   `.ts` and `.flv`; optional `--audio WAV --audio-codec aac|heaac --audio-bitrate`,
@@ -806,7 +815,7 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   `--codec` only Ogg (`opus`/`vorbis`/`flac`) and FLAC/ALAC/Opus-in-MP4 (`.m4a`/`.mp4` with `flac`, `alac`, or `opus`); inapplicable flags fail typed; payload labels include
   `aac-he`, `jpeg2000`, `aiff`, `aifc`, `ac3`, `eac3`, `wavpack`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `cur`, `xbm`, `xpm`, `pcx`, `pict`, `dpx`, `cineon`, `emf`, `wmf`, `xwd`, `sunraster`, `sgi`, `tiff`, `exr`, `hdr`, `icns`, `ogg-vorbis`, `ogg-opus`, `ogg-flac`, `flac-m4a`/`flac-mp4`, `alac-m4a`/`alac-mp4`, `opus-m4a`/`opus-mp4`.
 - `codec probe` recognizes PNG/PNG-sequence/GIF/WebP/JPEG/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/PICT/DPX/Cineon/EMF/WMF/XWD/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb/.bw/.rgba)/TIFF/EXR/HDR/ICNS/AVIF/HEIF/QOI/JPEG XL/JPEG 2000/Netpbm/PSD/WAV/AVI/MP4/MP3/
-  FLAC/AC-3/E-AC-3/WavPack/AAC-ADTS/Ogg/Ogg Theora/WebM/Matroska/IVF-VP8/IVF-AV1/HEVC/ProRes and
+  FLAC/AC-3/E-AC-3/WavPack/AAC-ADTS/Ogg/Ogg Theora/WebM/Matroska/IVF-VP8/IVF-AV1/HEVC/ProRes/DNx and
   adds `info` (container, dimensions, frame rate/count, duration,
   has_video/has_audio, PNG additive `image_bits_per_channel`/`image_color_type`,
   DDS additive `video_bits_per_pixel`/`video_pixel_format`/`image_compression`, KTX2 additive

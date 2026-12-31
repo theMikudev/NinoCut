@@ -118,7 +118,7 @@ let scene = ninocut_3d::import("model.glb")?;
   Codec commands: `codec capabilities` and `codec hardware` (global;
   deterministic pure-Rust hardware framework probe available:false in CI with
   backends/extension point, optional dispatch software fallback, no fake
-  support), `codec vp8|av1|hevc|prores|theora`, `codec heaac`,
+  support), `codec vp8|av1|hevc|prores|dnx|theora`, `codec heaac`,
   `codec jpeg`, `codec ogg` (Opus/Vorbis/FLAC encode+decode; WAV decode `--stream INDEX` or `--serial U32`, payload `stream_count`), `codec mp3`
   (CBR/VBR+gapless), `codec flac` (extended 8/16/24/32-bit), `codec alac`
   (16/24-bit mono/stereo 8-192k; `.m4a`/`.mp4` ALAC-in-MP4/M4A), `codec webp`

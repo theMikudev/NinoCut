@@ -341,12 +341,17 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
 - GIF output is quantized with 1-bit alpha thresholded at 128; WebP supports
   lossless/lossy still and animated output (`codec webp`), decode returns all
   frames via `codec frames`; JPEG decodes CMYK/YCCK/L12/L16; VP8/AV1/HEVC/
-  ProRes/Ogg Theora encode PNG sequences (`codec vp8|av1|hevc|prores|theora`)
-  and decode via `codec frames`; ProRes MOV supports optional PCM16 audio
-  (`codec prores --audio WAV --audio-codec pcm`, `codec frames --audio WAV`,
-  `codec convert`/`audio analyze`/`timeline audio` extraction, `render .mov
-  --audio WAV --audio-codec auto|pcm`; other audio codecs rejected; 1-8 ch
-  8000..=192000 Hz, no edit lists); Ogg Opus encode 48 kHz 1-8ch, Vorbis encode
+  ProRes/DNx/Ogg Theora encode PNG sequences (`codec vp8|av1|hevc|prores|dnx|theora`)
+  and decode via `codec frames`; ProRes MOV and DNx MOV (`codec dnx --profile
+  lb|sq|hq|hqx|444` default hq, 4:2:2 profiles require even width, alpha
+  dropped opaque, `AVdn` output, <=100000 frames/16384 side/1 GiB) support
+  optional PCM16 audio (`codec prores|dnx --audio WAV --audio-codec pcm`,
+  `codec frames --audio WAV`, `codec convert`/`audio analyze`/`timeline audio`
+  extraction; render .mov stays ProRes 422 HQ with `--audio WAV --audio-codec
+  auto|pcm`; other audio codecs rejected; 1-8 ch 8000..=192000 Hz, no edit
+  lists); DNx decode accepts `AVdn`/`AVdh` CIDs 1235..=1260 and 1270..=1274
+  (8/10/12-bit 4:2:0/4:2:2/4:4:4/RGB, field-coded interlaced, alpha,
+  BT.709/BT.2020); Ogg Opus encode 48 kHz 1-8ch, Vorbis encode
   mono/stereo 8-192 kHz, Ogg FLAC mapping version 1.0 lossless 8/16/24/32-bit
   1-8ch 8-192 kHz (`--codec flac`, `.ogg`/`.oga`, deterministic), FLAC-in-MP4/M4A
   (`--codec flac` with `.m4a`/`.mp4`, audio-only fLaC/dfLa, probe adds
@@ -366,7 +371,7 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   1-8ch 8-192 kHz. Codec CLI: `codec capabilities` and `codec hardware`
   (global; hardware reports available:false, no fake acceleration),
   `codec jpeg`, `codec ogg`, `codec convert`, `codec gif`, `codec webp`,
-  `codec mp3`, `codec flac`, `codec alac`, `codec heaac`, `codec vp8|av1|hevc|prores|theora`,
+  `codec mp3`, `codec flac`, `codec alac`, `codec heaac`, `codec vp8|av1|hevc|prores|dnx|theora`,
   `codec probe` (format + `info` labels), `codec frames`; `codec convert`
   defaults JPEG 85 / Ogg 80 / Opus-in-MP4 80 / MP3 192 / HE-AAC 96, strict flag applicability
   (`--quality` JPEG/Ogg/Opus-in-MP4, `--bitrate` MP3/AAC, `--codec` Ogg/FLAC-in-MP4/ALAC-in-MP4/Opus-in-MP4, `--bit-depth 8|16`

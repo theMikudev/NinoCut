@@ -61,6 +61,7 @@ pub enum ContainerFormat {
     H264,
     Hevc,
     ProRes,
+    Dnx,
     OggTheora,
     Unknown,
 }
@@ -133,6 +134,8 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
             ContainerFormat::Heif
         } else if crate::prores::is_prores_mov_prefix(prefix) {
             ContainerFormat::ProRes
+        } else if crate::dnx::is_dnx_mov_prefix(prefix) {
+            ContainerFormat::Dnx
         } else {
             ContainerFormat::Mp4
         }

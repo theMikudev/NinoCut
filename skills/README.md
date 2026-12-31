@@ -9,7 +9,7 @@ Exactly eight skill folders ship, each with one `SKILL.md`:
 
 | Skill | Use |
 | --- | --- |
-| `editor-cli` | Authoritative manual + zero-trial playbook: first commands, copy-paste workflow, decision trees, exact error/exit-code table, sessions/discovery and `capabilities --json [COMMAND]` flags metadata, nodes including bulk `node import`/`node query` and per-node `node plugin-effect add/update/remove/list`, anchor/pivot, text/fonts/user `font import`/`font remove`/`font list`/`text measure`, paths, animation paths/easing/modifiers/`animation evaluate` and bulk imports, M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/Vorbis/music/mastering) + `codec hardware` + raw AC-3/E-AC-3 decode-only v1, raw WavPack decode-only v1, JPEG 2000 decode + deterministic lossless JP2/J2K encode v1, persistent plugin state/custom output, audio effect plugins (`audio.effect`/render flags), animated GIF/WebP assets, render formats/`--dry-run`/all-format split/`--mastering`/GPU parity, validation, contact sheets, errors/pitfalls/recipes, performance/cache/limiter |
+| `editor-cli` | Authoritative manual + zero-trial playbook: first commands, copy-paste workflow, decision trees, exact error/exit-code table, sessions/discovery and `capabilities --json [COMMAND]` flags metadata, nodes including bulk `node import`/`node query` and per-node `node plugin-effect add/update/remove/list`, anchor/pivot, text/fonts/user `font import`/`font remove`/`font list`/`text measure`, paths, animation paths/easing/modifiers/`animation evaluate` and bulk imports, M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/Vorbis/music/mastering) + M35 DNxHD/DNxHR MOV (`codec dnx`) + `codec hardware` + raw AC-3/E-AC-3 decode-only v1, raw WavPack decode-only v1, JPEG 2000 decode + deterministic lossless JP2/J2K encode v1, persistent plugin state/custom output, audio effect plugins (`audio.effect`/render flags), animated GIF/WebP assets, render formats/`--dry-run`/all-format split/`--mastering`/GPU parity, validation, contact sheets, errors/pitfalls/recipes, performance/cache/limiter |
 | `video-creation` | End-to-end edit workflow: project -> assets (animated GIF/WebP, raw AC-3/E-AC-3 decode-only v1, raw WavPack decode-only v1, JPEG 2000 decode + deterministic lossless JP2/J2K encode v1) -> nodes/text/user fonts -> animation/evaluate -> music/mastering -> validate -> dry-run/inspect -> strict render (split all formats, mastering) -> verify, with full M26 codecs |
 | `rendering` | PNG/JPEG/MP4/WebM/GIF/WebP rendering, backends (full 2D GPU parity), quality/bitrate/encoding presets, strict warnings, linear normalization + dynamic mastering, all-format split workers, animated assets, fonts/user fonts/font list/text measure, performance/partial-region table, frame cache, limiter |
 | `html-scenes` | HTML/CSS authoring subset, forced interaction states, materialize, inert HTML frame export with parity metadata, M26 render/codec/GPU facts |
@@ -65,7 +65,7 @@ ninocut session stop --id <ID> --json
   subcommands): `project.*`, `node.*`, `asset.*`, `animation.*` (including
   `animation evaluate`), `timeline.*`, `render.*`, `capture`, `inspect`,
   `checkpoint.*`, all codec commands except `codec capabilities`/`codec
-  hardware` (`codec vp8|av1|hevc|prores|theora|heaac|jpeg|ogg|convert|gif|webp|mp3|flac|probe|frames|h264|webm|mp4|avi|apng`),
+  hardware` (`codec vp8|av1|hevc|prores|dnx|theora|heaac|jpeg|ogg|convert|gif|webp|mp3|flac|probe|frames|h264|webm|mp4|avi|apng`),
   `audio synth`, `audio analyze`, `audio compose`, `audio master`,
   `audio effect`, and AI output commands (`ai tts`, `ai stt`). There is no
   implicit/current session;
@@ -98,7 +98,7 @@ ninocut session stop --id <ID> --json
   lossy/animated encode + all-frame decode, HE-AAC v1 ADTS/M4A/MP4, Ogg Vorbis encode
   and multichannel Opus/Vorbis decode, MP3 VBR + gapless LAME trimming,
   extended FLAC 8/16/24/32-bit 1-8ch 8-192 kHz, JPEG CMYK/YCCK/L12/L16 decode,
-  `codec vp8|av1|hevc|prores|theora|heaac`, global `codec hardware` (reports
+  `codec vp8|av1|hevc|prores|dnx|theora|heaac`, global `codec hardware` (reports
   available:false, no fake acceleration), animated GIF/WebP engine assets
   (all frames/timing on image nodes and timeline image clips), `--split N` for
   all render formats, render `--mastering` dynamic mastering, `audio compose`
@@ -108,6 +108,12 @@ ninocut session stop --id <ID> --json
   limits/errors), partial dirty-region effects support, 3D GPU parity
   (textures/lights/depth/skinning), `font import`/`font remove` user fonts,
   and portable Linux GLIBC 2.35 builds.
+- M35 adds DNxHD/DNxHR MOV (`codec dnx`, `codec probe` format `dnx`,
+  `codec frames`/`codec convert` audio extraction, `.mov` engine video assets)
+  via pure-Rust `filmcraft-dnx` 0.9.0: encode profiles `lb`/`sq`/`hq` (8-bit
+  4:2:2), `hqx` (10-bit 4:2:2), `444` (10-bit 4:4:4 RGB), `AVdn` MOV with
+  optional PCM16 audio; decode `AVdn`/`AVdh` CIDs 1235..=1260 and
+  1270..=1274; render `.mov` remains ProRes 422 HQ.
 - M29 adds node plugin effect parameter keyframes through scene generic
   channels (`plugin_effect.<index>.<param>` under generic
   scalar/bool/color/vec2/vec3/vec4), generic `vec2`/`vec3`/`vec4` animation channels
@@ -118,7 +124,8 @@ ninocut session stop --id <ID> --json
 - `codec capabilities --json` plus `docs/codecs.md` are authoritative for
   formats, encode/decode availability, limits, render outputs, and remaining
   unsupported items (optional Windows H.264/HEVC hardware only; alpha in
-  VP8/AV1/HEVC/Theora/ProRes 422; HEVC Main 8 4:2:0 only; Vorbis encode mono/stereo only; HE-AAC v1
+  VP8/AV1/HEVC/Theora/ProRes 422/DNx encode (decode preserves DNx alpha);
+  DNx field-coded/VBR encode and odd width for 4:2:2; HEVC Main 8 4:2:0 only; Vorbis encode mono/stereo only; HE-AAC v1
   ADTS/M4A/MP4 only (no v2/PS; M4A/MP4 no gapless edit-list trim); ProRes
   single video track no audio; Theora 4:2:0 decode only; JPEG XL `.jxl` is
   decode-only v1 via pure-Rust `jxl-oxide` 0.12.6, keyframe 0 oriented

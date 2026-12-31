@@ -273,3 +273,23 @@
 - Purpose: deterministic offline JPEG 2000 header-probe, decode, lossy
   decode, straight-alpha, 16-bit down-conversion, and encode round-trip
   fixtures.
+
+## DNx MOV (`.mov`) test streams
+
+- No static binary DNx fixture is committed. Valid DNxHD/DNxHR QuickTime
+  MOV test streams are generated deterministically offline at test runtime by
+  NinoCut's own crate encoder (`encode_dnx_mov`/`encode_dnx_mov_with_audio`,
+  pure-Rust `filmcraft-dnx` 0.9.0, `default-features = false`) from synthetic
+  RGBA gradient/box frames and synthetic PCM16 tone WAV data in
+  `crates/ninocut-codec/tests/m35_dnx.rs` and
+  `crates/ninocut-cli/tests/m35_dnx.rs`. All inputs are original synthetic
+  project test data under the repository MIT license; no third-party media,
+  copyrighted sample material, network access, or external binaries are used.
+- Invalid/malformed DNx inputs are likewise deterministic in-memory mutations
+  of those generated streams or small hand-built byte arrays (truncated,
+  trailing, and corrupt samples; header raster mismatch; replaced `AVdn`
+  fourcc; unsupported audio entry; fake prefix probe inputs).
+- SHA-256: not applicable (no committed binary fixture files).
+- Purpose: deterministic offline DNx probe/decode/encode round-trip, profile
+  and chroma/bit-depth coverage, PCM16 `sowt`/`lpcm` audio mux/demux,
+  malformed-input rejection, and byte-identical encode determinism checks.
