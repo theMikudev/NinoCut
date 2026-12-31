@@ -502,8 +502,22 @@ fn mxf_rejects_malformed_truncated_trailing_unsupported_and_frame_count_errors()
     for bad in [&b""[..], &b"not an mxf"[..], &[0u8; 64][..]] {
         let error = decode_mxf(bad).unwrap_err();
         assert_eq!(error.code(), "decode");
-        assert_eq!(probe_media(bad).unwrap_err().code(), "decode");
+        // Unrecognized bytes stay on the existing probe classification
+        // contract (Unsupported), while the MXF decoder reports Decode.
+        assert_eq!(probe_media(bad).unwrap_err().code(), "unsupported");
     }
+
+    let frames_for_truncation: Vec<Frame> = (0..3)
+        .map(|index| make_frame(16, 16, index, false))
+        .collect();
+    let valid_for_truncation =
+        encode_mxf(&frames_for_truncation, 30, 1, DnxProfile::Hq).unwrap();
+    assert_eq!(
+        probe_media(&valid_for_truncation[..valid_for_truncation.len() / 2])
+            .unwrap_err()
+            .code(),
+        "decode"
+    );
 
     let frames: Vec<Frame> = (0..3)
         .map(|index| make_frame(16, 16, index, false))
