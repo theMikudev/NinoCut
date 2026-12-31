@@ -1494,6 +1494,8 @@ pub enum JustifyContent {
     SpaceAround,
     /// Equal space around and between items.
     SpaceEvenly,
+    /// Stretch auto-sized tracks (grid v1: behaves as start).
+    Stretch,
 }
 
 /// Cross-axis alignment of flex lines.
@@ -1511,7 +1513,9 @@ pub enum AlignContent {
     SpaceBetween,
     /// Equal space around lines.
     SpaceAround,
-    /// Stretch lines.
+    /// Equal space around and between lines.
+    SpaceEvenly,
+    /// Stretch lines (grid v1: stretches auto row tracks).
     Stretch,
 }
 

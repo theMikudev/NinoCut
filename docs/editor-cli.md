@@ -1244,17 +1244,68 @@ pivot:
   gaps, nested grids/flex, float/clear ignoring, out-of-flow children, and
   CPU/GPU parity follow the existing grid implementation; `grid-auto-*` is a
   layout no-op outside grid containers (the computed value is still exposed).
-  Grid layout applies no `justify-content`/`align-content` track offsets
-  (those alignment properties are implemented only for flex; grid tracks begin
-  at the content origin). Materialized nodes and HTML frame semantic export
+  Grid content alignment is documented in the CSS grid content alignment v1
+  note below. Materialized nodes and HTML frame semantic export
   use the resulting flattened layout positions/sizes and order-modified
   sequence with no new grid warning or grid parity feature; semantic export
   does not emit `grid-template-*`, `grid-auto-flow`, `grid-auto-rows`, or
   `grid-auto-columns` CSS. Limits: 10,000 pattern entries per property at
   parse time and `MAX_GRID_TRACKS` = 10,000 tracks per axis during layout with
   the existing `html_layout_fallback` clamp/abort diagnostics; subgrid,
-  `repeat()`/`minmax()` in auto-track patterns, grid alignment, and non-grid
-  use are not modeled. See the `html-scenes` skill.
+  `repeat()`/`minmax()` in auto-track patterns, and non-grid use are not
+  modeled. See the `html-scenes` skill.
+  CSS grid content alignment v1 supports the non-inherited `justify-content`
+  and `align-content` properties (initial `flex-start`; parser extended
+  consistently for flex and grid; exposed as
+  `ComputedStyle::justify_content`/`align_content`). `justify-content`
+  accepts case-insensitive single keywords `normal`/`flex-start`/`start`/
+  `left` (computed `JustifyContent::FlexStart`), `flex-end`/`end`/`right`
+  (`FlexEnd`), `center`, `space-between`, `space-around`, `space-evenly`,
+  and `stretch` (`JustifyContent::Stretch`); `align-content` accepts
+  `normal`/`flex-start`/`start` (`AlignContent::FlexStart`), `flex-end`/
+  `end` (`FlexEnd`), `center`, `space-between`, `space-around`,
+  `space-evenly` (`AlignContent::SpaceEvenly`), and `stretch`. Empty,
+  multi-token, comma, non-keyword, length, function, and `calc()` values report
+  `html_invalid_value` (`"expected a justify-content keyword"`/
+  `"expected an align-content keyword"`); single unknown keywords and CSS-wide
+  keywords (`inherit`/`initial`/`unset`/`revert`/`revert-layer`) report
+  `html_unsupported_value` (`"justify-content: {value}"`/
+  `"align-content: {value}"`); both fall back to the previous declaration or
+  initial `flex-start`, and supported values never emit
+  `html_unsupported_property`. Duplicate declarations, `!important`,
+  specificity, `var()`, and forced states use the existing cascade. Flex keeps
+  its behavior: `JustifyContent::Stretch` behaves as start, `align-content:
+  space-evenly` distributes extra multi-line cross free space equally around
+  and between lines, and single-line flex ignores `align-content`. Grid layout
+  aligns column tracks inside the content box for `justify-content` and row
+  tracks for `align-content` using leftover space = content box size - used
+  track sizes - base gaps (base `row-gap`/`column-gap` values are never
+  changed): `start`/`normal`/`stretch` for `justify-content` leave tracks at
+  the start (no auto-column stretching), `end` at the end, `center` centered,
+  `space-between` (more than one track) equal between-track spacing,
+  `space-around` equal between-track spacing with half-size outer margins, and
+  `space-evenly` equal outer and between-track spacing; negative or non-finite
+  leftover space clamps to zero, so overflowing grids fall back to start for
+  every keyword, matching flex. Column alignment applies across all
+  `grid-auto-flow` modes, explicit and implicit tracks,
+  fixed/percent/fr/auto tracks, spans, nested grids, and order-modified
+  placement; added alignment spacing is included in spanned cell sizes used for
+  intrinsic hints. `align-content` is a no-op for auto content height without a
+  positive `min-height` clamp; it aligns explicit and implicit rows when the
+  content height is definite (explicit `height`, definite percentage/math
+  height, parent cell/box size hint) or extended by `min-height`.
+  `align-content: stretch` distributes free block space equally across `auto`
+  row tracks before alignment; with no `auto` row track it falls back to start.
+  Percentage/fr row sizing still resolves only against definite available
+  height (`min-height` does not make them definite). The container
+  background/border/content box is never shifted and default output stays
+  pixel-identical; alignment is a layout no-op outside flex/grid containers
+  (computed values are still exposed). Forced states, materialization,
+  semantic HTML frame export flattened transforms/order, and CPU/GPU parity use
+  the resulting positions/sizes with no new grid warning or grid parity
+  feature; semantic export emits no `justify-content`/`align-content` CSS.
+  Limits: item alignment properties and auto-column stretching for
+  `justify-content: stretch` are not modeled. See the `html-scenes` skill.
   CSS order v1 supports the non-inherited `order` property (initial `0`) with a
   single signed decimal integer within the `i32` range (`0`, `-1`, `+2`;
   `-2147483648..=2147483647`). Empty, malformed, floating-point, exponent,

@@ -4044,12 +4044,17 @@ fn parse_flex_wrap(components: &[Component], property: &str) -> Result<PropertyV
 fn parse_justify(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
     match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
         Some(value) => match value.as_str() {
-            "flex-start" | "start" | "left" => Ok(PropertyValue::JustifyContent(JustifyContent::FlexStart)),
-            "flex-end" | "end" | "right" => Ok(PropertyValue::JustifyContent(JustifyContent::FlexEnd)),
+            "normal" | "flex-start" | "start" | "left" => {
+                Ok(PropertyValue::JustifyContent(JustifyContent::FlexStart))
+            }
+            "flex-end" | "end" | "right" => {
+                Ok(PropertyValue::JustifyContent(JustifyContent::FlexEnd))
+            }
             "center" => Ok(PropertyValue::JustifyContent(JustifyContent::Center)),
             "space-between" => Ok(PropertyValue::JustifyContent(JustifyContent::SpaceBetween)),
             "space-around" => Ok(PropertyValue::JustifyContent(JustifyContent::SpaceAround)),
             "space-evenly" => Ok(PropertyValue::JustifyContent(JustifyContent::SpaceEvenly)),
+            "stretch" => Ok(PropertyValue::JustifyContent(JustifyContent::Stretch)),
             other => Err(ValueError::unsupported(property, format!("justify-content: {other}"))),
         },
         None => Err(ValueError::invalid(property, "expected a justify-content keyword")),
@@ -4072,11 +4077,14 @@ fn parse_align_items(components: &[Component], property: &str) -> Result<Propert
 fn parse_align_content(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
     match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
         Some(value) => match value.as_str() {
-            "flex-start" | "start" => Ok(PropertyValue::AlignContent(AlignContent::FlexStart)),
+            "normal" | "flex-start" | "start" => {
+                Ok(PropertyValue::AlignContent(AlignContent::FlexStart))
+            }
             "flex-end" | "end" => Ok(PropertyValue::AlignContent(AlignContent::FlexEnd)),
             "center" => Ok(PropertyValue::AlignContent(AlignContent::Center)),
             "space-between" => Ok(PropertyValue::AlignContent(AlignContent::SpaceBetween)),
             "space-around" => Ok(PropertyValue::AlignContent(AlignContent::SpaceAround)),
+            "space-evenly" => Ok(PropertyValue::AlignContent(AlignContent::SpaceEvenly)),
             "stretch" => Ok(PropertyValue::AlignContent(AlignContent::Stretch)),
             other => Err(ValueError::unsupported(property, format!("align-content: {other}"))),
         },
