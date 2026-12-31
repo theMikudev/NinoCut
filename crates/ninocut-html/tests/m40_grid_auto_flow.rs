@@ -76,12 +76,16 @@ fn assert_near(actual: f32, expected: f32, label: &str) {
     );
 }
 
-fn diagnostic_for<'a>(compilation: &'a Compilation, selector: &str) -> &'a Diagnostic {
-    let matching: Vec<&Diagnostic> = compilation
+fn diagnostics_for<'a>(compilation: &'a Compilation, selector: &str) -> Vec<&'a Diagnostic> {
+    compilation
         .diagnostics
         .iter()
         .filter(|diagnostic| diagnostic.selector.as_deref() == Some(selector))
-        .collect();
+        .collect()
+}
+
+fn diagnostic_for<'a>(compilation: &'a Compilation, selector: &str) -> &'a Diagnostic {
+    let matching = diagnostics_for(compilation, selector);
     assert_eq!(
         matching.len(),
         1,
@@ -292,11 +296,6 @@ fn grid_auto_flow_reports_typed_diagnostics_and_falls_back() {
             "grid-auto-flow: calc() is outside the supported subset",
         ),
         (
-            "unsupported-var",
-            "var(--flow)",
-            "grid-auto-flow: var() is outside the supported subset",
-        ),
-        (
             "unsupported-unknown",
             "foo",
             "grid-auto-flow: foo is outside the supported subset",
@@ -334,7 +333,7 @@ fn grid_auto_flow_reports_typed_diagnostics_and_falls_back() {
     );
     assert_eq!(
         compilation.diagnostics.len(),
-        invalid_cases.len() + unsupported_cases.len() + 4,
+        invalid_cases.len() + unsupported_cases.len() + 6,
         "supported values must not diagnose: {:?}",
         compilation.diagnostics.as_slice()
     );
@@ -369,6 +368,24 @@ fn grid_auto_flow_reports_typed_diagnostics_and_falls_back() {
         assert!(diagnostic.element.is_some(), "{diagnostic:?}");
         assert_flow(&compilation, id, GridAutoFlow::ColumnDense);
     }
+
+    let var_diagnostics = diagnostics_for(&compilation, "#unsupported-var");
+    assert_eq!(var_diagnostics.len(), 2, "{var_diagnostics:?}");
+    assert!(
+        var_diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::UndefinedCustomProperty
+                && diagnostic.message.contains("--flow")
+        }),
+        "{var_diagnostics:?}"
+    );
+    assert!(
+        var_diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::InvalidValue
+                && diagnostic.message.contains("keyword")
+        }),
+        "{var_diagnostics:?}"
+    );
+    assert_flow(&compilation, "unsupported-var", GridAutoFlow::ColumnDense);
 
     let inline = diagnostic_for(&compilation, "inline style");
     assert_eq!(inline.code, DiagnosticCode::InvalidValue, "{inline:?}");
@@ -992,7 +1009,7 @@ fn grid_auto_flow_limits_warn_and_clamp_for_both_axes() {
             && diagnostic.message == "grid auto-placement aborted after 10000 columns"
     }), "{:?}", column_limit.diagnostics.as_slice());
 
-    let tracks = vec!["1px"; 10_001].join(" ");
+    let tracks = format!("{} 1px", vec!["repeat(1000, 1px)"; 10].join(" "));
     let template_cols = format!(
         "html, body {{ margin: 0; }} #grid {{ display: grid; width: 100px; grid-template-columns: {tracks}; }}"
     );
