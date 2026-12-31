@@ -67,7 +67,7 @@
 //! Unsupported errors for vector/text/other records, deterministic
 //! STRETCHDIBITS/STRETCHDIB encode), QOI
 //! (lossless RGB/RGBA straight-alpha decode/encode), JPEG XL still images
-//! (decode-only raw codestream and container, straight-alpha RGBA8 frame 0),
+//! (decode-only raw codestream and container, straight-alpha RGBA8 frame 0), JPEG 2000 still images (JP2/JPH boxes and raw J2K codestreams decode frame 0 to straight-alpha RGBA8, deterministic lossless JP2/J2K encode),
 //! Netpbm (P1-P7
 //! PBM/PGM/PPM/PAM decode, deterministic P6 PPM encode), PSD (v1 composite
 //! RGB/Grayscale/CMYK 8/16-bit Raw/RLE decode, deterministic minimal RGB8/RGBA8
@@ -123,6 +123,7 @@ mod heif;
 mod hevc;
 mod ivf;
 mod jpeg;
+mod jpeg2000;
 mod jxl;
 mod ktx2;
 mod matroska;
@@ -238,6 +239,11 @@ pub use jpeg::{decode_jpeg, encode_jpeg};
 pub use ktx2::{
     MAX_KTX2_DIMENSION, MAX_KTX2_INPUT_BYTES, MAX_KTX2_OUTPUT_BYTES, MAX_KTX2_PIXELS, decode_ktx2,
     encode_ktx2,
+};
+pub use jpeg2000::{
+    MAX_JPEG2000_DIMENSION, MAX_JPEG2000_INPUT_BYTES, MAX_JPEG2000_OUTPUT_BYTES,
+    MAX_JPEG2000_PIXELS, MAX_JPEG2000_WORKING_BYTES, decode_jpeg2000, encode_jpeg2000,
+    encode_jpeg2000_j2k,
 };
 pub use jxl::{
     MAX_JXL_DIMENSION, MAX_JXL_INPUT_BYTES, MAX_JXL_OUTPUT_BYTES, MAX_JXL_PIXELS,

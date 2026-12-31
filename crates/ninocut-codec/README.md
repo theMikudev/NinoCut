@@ -5,7 +5,7 @@ Native, pure-Rust codec primitives for NinoCut (ADR 0010, extended by ADR
 lossless/lossy/animated WebP, JPEG stills (including CMYK/YCCK/L12/L16
 decode), MJPEG AVI/MP4, H.264/AAC-LC/PCM MP4, VP9/Opus WebM, VP8/AV1 IVF,
 HEVC Annex-B, ProRes MOV, Ogg Theora, PCM/float WAV, AIFF/AIFC, CAF lpcm, MP3 CBR/VBR with gapless LAME
-trimming, raw AC-3/E-AC-3 decode-only v1, raw WavPack decode-only v1, FLAC 8/16/24-bit 1-8 channels 8-192 kHz, FLAC-in-MP4/M4A, deterministic ALAC 16/24-bit mono/stereo 8-192 kHz, ALAC-in-MP4/M4A, DDS/KTX2/TGA/ICO stills, HE-AAC v1 ADTS, and Ogg
+trimming, raw AC-3/E-AC-3 decode-only v1, raw WavPack decode-only v1, JPEG 2000 decode + deterministic lossless JP2/J2K encode v1, FLAC 8/16/24-bit 1-8 channels 8-192 kHz, FLAC-in-MP4/M4A, deterministic ALAC 16/24-bit mono/stereo 8-192 kHz, ALAC-in-MP4/M4A, DDS/KTX2/TGA/ICO stills, HE-AAC v1 ADTS, and Ogg
 (Opus 1-8ch encode/decode, Vorbis mono/stereo encode + 1-8ch decode,
 multi-logical-stream API) plus native media probing without FFmpeg. Full
 format matrix, limits, CLI commands, render outputs, and asset support are
@@ -100,6 +100,28 @@ documented in `docs/codecs.md`.
 - EMF (Windows Enhanced Metafile, `.emf`) and WMF (Windows Metafile, `.wmf`) raster stills with no new dependency: strict little-endian record streams bounded to 16,384 side/64 Mi pixels/256 MiB input/output/working. EMF validates the first EMR_HEADER (88/100/108+ bytes, multiple of 4, signature 0x464D4520, version 0x10000, exact nBytes/nRecords, reserved 0, positive bounds/frame, bounded non-overlapping description/pixel-format ranges), 4-byte-aligned records >=8 bytes, mandatory last EMR_EOF (exact SizeLast, no trailing bytes), and canvas from rclBounds origin/dimensions; WMF validates the optional 22-byte placeable header (key 0x9AC6CDD7, reserved 0, XOR checksum, positive bbox), 18-byte standard header (type 1/2, 9 words, version 0x0300; 0x0100 unsupported), exact 32-bit size word count, MaxRecord >=3 words within the record area, records >=3 words by low-byte function, mandatory last META_EOF 0x0000 of 3 words with no trailing bytes, and canvas from placeable bbox or max positive destination extents. Raster subsets composite onto an opaque white RGBA8 canvas (alpha 255): EMF EMR_BITBLT 76, EMR_STRETCHBLT 77, EMR_SETDIBITSTODEVICE 80, EMR_STRETCHDIBITS 81, EMR_ALPHABLEND 114 (AC_SRC_OVER, AlphaFormat 0 or AC_SRC_ALPHA 1, BlendFlags 0); WMF META_DIBBITBLT 0x40 (high byte 9), META_DIBSTRETCHBLT 0x41 (high byte 11), META_SETDIBTODEV 0x33, META_STRETCHDIB 0x43; SRCCOPY and DIB_RGB_COLORS only, identity transform, bounded DIB ranges with exact header/palette/bits byte counts (WMF packed DIB consumes payload with <=1 zero pad), BI_RGB/BI_BITFIELDS 1/4/8/16/24/32-bit pixels, nearest-neighbor scaling, mirroring, clipping. Other records/functions, ROPs, color usage, blend modes/alpha formats, transforms, without-bitmap blits, compressed DIBs, and no-raster streams return typed unsupported naming the record/function; malformed/truncated/mismatched/trailing input returns typed decode. Deterministic encode writes EMF (108-byte Extension2 header + EMR_STRETCHDIBITS + 20-byte EMR_EOF) and WMF (22-byte placeable with inch 1440 + 18-byte standard header + META_STRETCHDIB 0x0F43 + 6-byte META_EOF), both with 40-byte BITMAPINFOHEADER and bottom-up 32-bit BI_RGB BGRA bits dropping alpha opaque and roundtripping 8-bit RGB exactly. Probe labels `emf`/`wmf` with bits 8, channels 4, color type rgba, compression metafile, video_bits_per_pixel 32.
 - PICT (Apple QuickDraw, `.pict`/`.pct`) stills with no new dependency: accepts 512-byte-padded, 4-byte `PICT`-prefixed, and trimmed big-endian picture records; validates picture frame and v2 `0011 02FF 0C00` + 24-byte `HeaderOp` (`0xFFFE`/`0xFFFF`) or v1 `11 01`/padded stanza; supports NOP/Clip/Version/HeaderOp/Short+LongComment/EndOfPicture, Bits/PackBits/DirectBits Rect+Rgn, 1-bit BitMap (0 white/1 black), indexed 1/2/4/8-bit PixMaps with value/position ColorTables, and DirectBits 16/24/32-bit packTypes 0/1/2/3/4 (raw RGB555, raw XRGB/straight ARGB, raw 24-bit RGB, PackBits16 RGB555, planar PackBits RGB/ARGB) on a clipped white opaque RGBA8 canvas with srcRect/dstRect and Clip/embedded inversion regions; strict PackBits/rowBytes/region/truncation/trailing validation, unsupported opcodes and layouts typed unsupported; deterministic 512-byte-padded v2 DirectBitsRect 32-bit packType 4 planar PackBits RGB encode dropping alpha (width <= 4095); bounded 16,384 side/64 Mi pixels/256 MiB input/output/working; probe label `pict`.
 - TIFF stills via pure-Rust `tiff` (`default-features = false`, deflate+lzw):
+- JPEG 2000 (`.jp2`/`.j2k`/`.j2c`/`.jph`) via pure-Rust `oxideav-jpeg2000` 0.0.22
+  (`default-features = false`, zero dependencies beyond itself, MIT notice in
+  `docs/third-party/`): decode accepts raw Annex A codestreams (`ff 4f ff 51`
+  SOC+SIZ) and JP2/JPH files (12-byte Signature box `00 00 00 0c 'jP  ' 0d 0a 87 0a`),
+  frame 0 of the single codestream only, reversible 5-3 and lossy 9-7, gray/RGB/
+  YCbCr/RGBA/palette to straight-alpha RGBA8 (1-16-bit samples scaled with
+  rounding; JP2 opacity alpha preserved straight, premultiplied alpha
+  un-premultiplied), strict mode rejecting trailing bytes after EOC and JP2
+  `ihdr`/`SIZ` mismatch as typed `decode`; signed samples, mixed precision,
+  >16-bit, unsupported layouts/coding tools, and limits (16,384 side, 64 Mi
+  pixels, 256 MiB input/output, 512 MiB decoder working set) are typed
+  `unsupported`; malformed/truncated/bad-box input typed `decode`. Deterministic
+  lossless RGBA8 encode via `EncodeOptions::default()` (reversible 5-3, MCT auto
+  for 3/4 components, 3 decomposition levels, 64x64 code-blocks, 1 layer, LRCP,
+  single tile, serial, 256 MiB output cap): `encode_jpeg2000` writes JP2
+  (sRGB colour signalling + opacity channel definition) and
+  `encode_jpeg2000_j2k` writes a bare codestream (`Container::J2k`); `.jph` is
+  decode-only and never encoded (HTJ2K encode unsupported). Probe reports
+  container/format/video_codec `jpeg2000`, `has_video: true`, `frame_count: 1`,
+  `image_bits_per_channel` (SIZ precision), `image_channels` (component count),
+  `image_color_type`, and `image_colorspace`; header-only `info()` is wrapped
+  with the 256 MiB input and dimension checks because it applies no limits.
   first-page 8-bit grayscale (WhiteIsZero/BlackIsZero), RGB, and RGBA chunky
   decode with uncompressed/Deflate/LZW; deterministic uncompressed
   little-endian RGBA8 encode; 16384 side/64 Mi px/256 MiB input+output bounds
@@ -198,7 +220,7 @@ documented in `docs/codecs.md`.
 - Native media probing (`MediaInfo`, `probe_media`, `probe_media_path`) for
   dimensions, rational frame rate, frame count, duration, audio metadata, and
   video/audio codec labels; container formats include PNG/PNG sequence,
-  GIF, WebP, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, WAV/RF64, AIFF/AIFC, CAF, AVI,
+  GIF, WebP, JPEG, JPEG 2000, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, WAV/RF64, AIFF/AIFC, CAF, AVI,
   MP4, MP3, AAC-ADTS, AC-3, E-AC-3, WavPack, FLAC, Ogg, Ogg Theora, WebM, Matroska, IVF VP8/AV1, HEVC, ProRes.
 - Canonical PCM16 WAV encode/decode (1-8 interleaved channels) and WAV
   probing; extended WAV decode supports PCM 8/16/24/32-bit, IEEE float32/64
@@ -231,6 +253,11 @@ documented in `docs/codecs.md`.
   muxing (no video+ALAC, multi-track, cover art, edit lists, or fragmented
   MP4).
 
+- JPEG 2000 beyond decode + deterministic lossless RGBA8 JP2/J2K encode v1
+  (no `.jph`/HTJ2K encode, no lossy/irreversible encode, no tiles/precincts/ROI,
+  no animation or multiple codestreams, no render output); CMYK/signed/
+  mixed-precision/>16-bit decode unsupported.
+
 Unsupported native formats/features return `CodecError::Unsupported`, never
 fake success. Dependencies are bundleable pure-Rust crates (plus the pure-Rust
 `rav1d` FFI boundary isolated in `av1_ffi.rs`): `png`, `image-webp`,
@@ -240,4 +267,4 @@ fake success. Dependencies are bundleable pure-Rust crates (plus the pure-Rust
 `vp8-encoder`, `vp8-decoder`, `rav1e`, `rav1d`, `effectcraft-hevcenc`,
 `filmcraft-hevc`, `filmcraft-prores`, `filmcraft-ac3` 0.9.0 (MIT OR
 Apache-2.0), `wavicle` 0.1.0 (MIT OR Apache-2.0), `oxideav-theora`, `tiff` (MIT),
-`exr` (BSD-3-Clause; notices in `docs/third-party/`).
+`exr` (BSD-3-Clause), `oxideav-jpeg2000` 0.0.22 (MIT; notices in `docs/third-party/`).

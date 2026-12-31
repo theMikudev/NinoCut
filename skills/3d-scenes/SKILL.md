@@ -128,7 +128,7 @@ let scene = ninocut_3d::import("model.glb")?;
   only for containers with audio; raw AC-3/E-AC-3 and raw WavPack are audio-only
   and rejected typed). `font list`, `text measure`, and `audio
   instruments` are global non-mutating helpers; `font import`/`font remove`
-  are global mutating. See `docs/codecs.md`.
+  are global mutating. JPEG 2000 (`.jp2`/`.j2k`/`.j2c`/`.jph`) is decode + deterministic lossless encode v1 via pure-Rust `oxideav-jpeg2000` 0.0.22 (decode JP2/JPH/raw J2K frame 0 to straight-alpha RGBA8 including lossy 9-7; encode RGBA8 deterministically to `.jp2` or raw `.j2k`/`.j2c`; `.jph` decode-only and rejected as target; not a render output; probe `jpeg2000`). See `docs/codecs.md`.
 
 ## Safe workflow
 

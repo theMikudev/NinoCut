@@ -1231,6 +1231,9 @@ fn decode_native_frames(
         ninocut_codec::ContainerFormat::Jxl => {
             vec![ninocut_codec::decode_jxl(&bytes).map_err(|error| error.to_string())?]
         }
+        ninocut_codec::ContainerFormat::Jpeg2000 => {
+            vec![ninocut_codec::decode_jpeg2000(&bytes).map_err(|error| error.to_string())?]
+        }
         ninocut_codec::ContainerFormat::Netpbm => {
             vec![ninocut_codec::decode_netpbm(&bytes).map_err(|error| error.to_string())?]
         }
@@ -1263,7 +1266,7 @@ fn decode_native_frames(
         }
         _ => {
             return Err(
-                "unsupported video container; native decoding supports MP4, MPEG-TS, FLV, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT, Sun Raster, SGI RGB, TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, Netpbm, PSD, GIF, and WebP"
+                "unsupported video container; native decoding supports MP4, MPEG-TS, FLV, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT, Sun Raster, SGI RGB, TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, JPEG 2000, Netpbm, PSD, GIF, and WebP"
                     .to_string(),
             );
         }
@@ -2877,6 +2880,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456, "max_working_bytes": 536870912}
             },
             {
+                "name": "jpeg2000",
+                "container_format": "jpeg2000",
+                "kind": "image",
+                "extensions": ["jp2", "j2k", "j2c", "jph"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust JPEG 2000 (JP2/J2K/JPH) still-image decode and deterministic lossless encode via oxideav-jpeg2000 0.0.22 (default-features=false, zero-dependency): decodes frame 0 of raw Annex A codestreams (SOC+SIZ ff 4f ff 51) and JP2/JPH files (12-byte 'jP  ' signature box) to straight-alpha RGBA8, normalizing 1-16-bit samples with rounding/clamping; gray/RGB expand opaque, Ya/RGBA preserve straight alpha, JP2 palettes expand through their color table, premultiplied opacity is un-premultiplied, and YCbCr uses the signalled H.273 matrix/range or sYCC BT.601 full range. Reversible 5-3 and irreversible 9-7 (lossy) codestreams, tiles, progressions, COC/QCC/RGN/PPM/PPT/PLT/TLM, and T.814 HTJ2K/JPH decoding are supported when accepted by the decoder. Strict decoding rejects trailing bytes after EOC and ihdr/SIZ geometry or component-count mismatches as typed decode; truncated/malformed input is typed decode; signed samples, mixed component precisions, >16-bit depth, component sets without a contract layout, unsupported coding tools, and resource limits are typed unsupported. Encode writes deterministic lossless RGBA8 with EncodeOptions::default() (reversible 5-3, MCT/RCT auto-enabled, 3 decomposition levels, 64x64 code-blocks, 1 layer, LRCP): .jp2 uses the JP2 container with sRGB colour and opacity cdef, .j2k/.j2c writes a bare Annex A codestream, and .jph is decode-only because the encoder never signals HTJ2K. Probe parses headers only (no sample decode) and reports container/format/video_codec jpeg2000, has_video true, frame_count 1, image_bits_per_channel, image_color_type (grayscale/grayscale_alpha/rgb/rgba/yuva/indexed/yuv), image_channels, and image_colorspace (gray/rgb/ycbcr/unspecified). Bounded to 256 MiB input/output, 16,384 side, 64 Mi pixels, and 512 Mi decoder working set. Supported by codec probe/convert/frames, engine still-image assets (.jp2/.j2k/.j2c/.jph, kind image_jpeg2000), and capabilities; not a render output extension or animated format.",
+                "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456, "max_working_bytes": 536870912}
+            },
+            {
                 "name": "netpbm",
                 "container_format": "netpbm",
                 "kind": "image",
@@ -3310,6 +3323,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
             "WMF (.wmf) decodes strict little-endian WMF streams: optional validated 22-byte placeable header (key 0x9AC6CDD7, reserved 0, XOR checksum, positive bbox), 18-byte standard header (type 1/2, header size 9 words, version 0x0300 with 0x0100 unsupported, exact 32-bit word count matching remaining bytes, MaxRecord >=3 words within record area), 16-bit word-sized records >=3 words, mandatory exact META_EOF 0x0000 last with no trailing bytes; raster subset composited onto opaque white RGBA8 alpha 255: META_DIBBITBLT (with bitmap high byte 9), META_DIBSTRETCHBLT (high byte 11), META_SETDIBTODEV, META_STRETCHDIB, SRCCOPY and DIB_RGB_COLORS only, packed DIB consuming payload with <=1 zero pad, 1/4/8/16/24/32-bit BI_RGB/BI_BITFIELDS, mirroring/nearest-neighbor/clipping; canvas from placeable bbox or max positive destination extents; without-bitmap blits, other records, other ROPs/usage/compressed DIBs and no-raster streams typed unsupported naming the function. Deterministic encode writes 22-byte placeable + 18-byte standard header + META_STRETCHDIB (0x0F43, SRCCOPY, 40-byte BITMAPINFOHEADER bottom-up 32-bit BI_RGB BGRA, alpha dropped opaque, exact 8-bit RGB roundtrip) + 6-byte META_EOF. Probe reports container/format/video_codec wmf, bits 8/channels 4/color_type rgba/compression metafile/video_bits_per_pixel 32; engine assets report image_wmf.",
             "QOI (.qoi) decodes strict qoif headers and INDEX/DIFF/LUMA/RUN/RGB/RGBA chunks with exact end-marker/trailing checks to straight-alpha RGBA8; deterministic standard encode writes colorspace 0 sRGB, channels 3 for opaque frames or 4 with lossless alpha, and losslessly roundtrips RGBA8. Probe reports container/format/video_codec qoi, image_channels 3|4, image_colorspace srgb|linear; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; engine assets report image_qoi.",
             "JPEG XL (.jxl) decode-only v1 accepts raw codestream and JXL box containers, decodes keyframe 0 to straight-alpha RGBA8 with orientation applied, sRGB color request, grayscale expansion, associated-alpha un-premultiplication, and first-alpha-only handling; CMYK, unsupported color encodings, and limits are typed unsupported, malformed/truncated/bad-box input typed decode; animated inputs decode only the first keyframe. Probe reports container/format/video_codec jxl, width/height, image_bits_per_channel, image_color_type, image_channels, image_colorspace, and frame_count for stills; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output, 512 MiB working allocations; engine assets report image_jxl; not a convert target or render output.",
+            "JPEG 2000 (.jp2/.j2k/.j2c/.jph) decodes frame 0 of raw Annex A codestreams (SOC+SIZ) and JP2/JPH files (reversible 5-3, lossy 9-7, and HTJ2K/JPH when accepted by oxideav-jpeg2000 0.0.22) to straight-alpha RGBA8, preserving gray/RGB/RGBA/Ya/palette/YUV layouts, normalizing 1-16-bit samples, and rejecting malformed/truncated/trailing/ihdr-SIZ-mismatched streams typed decode and unsupported layouts/tools/limits typed unsupported. Deterministic lossless encode writes RGBA8 with reversible 5-3 + RCT, 3 decomposition levels, 1 layer, LRCP: .jp2 uses the JP2 container, .j2k/.j2c writes bare Annex A; .jph is decode-only. Probe parses headers only and reports container/format/video_codec jpeg2000, has_video true, frame_count 1, image_bits_per_channel, image_color_type, image_channels, image_colorspace; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output, 512 MiB working; engine assets report image_jpeg2000; not a render output or animated format.",
             "Netpbm (.pnm/.ppm/.pgm/.pbm/.pam) decodes P1/P2/P3 ASCII and P4/P5/P6 binary PBM/PGM/PPM plus P7 PAM (MAXVAL 1..=255 scaled to RGBA8; >255/16-bit typed unsupported; PAM BLACKANDWHITE/GRAYSCALE/RGB/BLACKANDWHITE_ALPHA/GRAYSCALE_ALPHA/RGB_ALPHA; straight alpha) and encodes deterministic binary PPM P6 RGB8 MAXVAL 255 dropping alpha. Probe reports container/format/video_codec netpbm, source depth in image_channels, and image_color_type; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; engine assets report image_netpbm.",
             "PSD (.psd) decodes PSD v1 composite images (8BPS signature, version 1, zeroed reserved bytes, 1..=56 channels, 8/16-bit depth, RGB/Grayscale/CMYK modes; PSB version 2, bitmap/indexed/duotone/Lab/multichannel typed unsupported) with skipped bounds-checked color mode data/image resources/layer and mask sections (flattened composite only), Raw (0) and PackBits RLE (1) channel-planar image data with strict row-length/overflow/trailing validation (ZIP/other typed unsupported), 16-bit high-byte normalization, exact-alpha channel convention (RGB 4, grayscale 2, CMYK 5; extra channels ignored opaque), naive CMYK-to-RGB conversion, and straight-alpha RGBA8 output; deterministic encode writes minimal PSD v1 RGB8/RGBA8 with empty helper sections and Raw planar channels, losslessly roundtripping RGBA8. Probe reports container/format/video_codec psd, image_bits_per_channel 8|16, source image_channels, image_color_type, image_color_mode, and image_compression raw|rle; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; engine assets report image_psd.",
             "Codec filesystem inputs and outputs are contained in the active session folder; outputs are written atomically. Hardware acceleration is optional: Windows registers Media Foundation hardware-only H.264/HEVC decode/encode with safe byte-identical software fallback on any failure, Linux uses the unavailable placeholder, and AV1/VP9/audio hardware codecs remain software; probe_hardware reports backends honestly and software codecs remain deterministic fallbacks."
@@ -5033,6 +5047,16 @@ fn dispatch_codec(
                     let frame = ninocut_codec::decode_jxl(&bytes).map_err(codec_error)?;
                     (vec![frame], None)
                 }
+                ninocut_codec::ContainerFormat::Jpeg2000 => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: JPEG 2000 image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_jpeg2000(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
                 ninocut_codec::ContainerFormat::Netpbm => {
                     if audio_output.is_some() {
                         return Err(ErrorInfo::new(
@@ -5133,7 +5157,7 @@ fn dispatch_codec(
                 _ => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
-                        "codec frames accepts AVI, MP4, MPEG-TS, FLV, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT, Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, Netpbm, or PSD"
+                        "codec frames accepts AVI, MP4, MPEG-TS, FLV, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT, Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, JPEG 2000, Netpbm, or PSD"
                     ));
                 }
             };
@@ -6663,6 +6687,7 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::Heif => "heif",
         ninocut_codec::ContainerFormat::Qoi => "qoi",
         ninocut_codec::ContainerFormat::Jxl => "jxl",
+        ninocut_codec::ContainerFormat::Jpeg2000 => "jpeg2000",
         ninocut_codec::ContainerFormat::Netpbm => "netpbm",
         ninocut_codec::ContainerFormat::Psd => "psd",
         ninocut_codec::ContainerFormat::Avi => "avi",
@@ -7280,6 +7305,7 @@ enum ConvertTarget {
     ImageAvif,
     ImageHeif,
     ImageQoi,
+    ImageJpeg2000,
     ImageNetpbm,
     ImagePsd,
     AudioWav,
@@ -7329,6 +7355,7 @@ impl ConvertTarget {
             | Self::ImageAvif
             | Self::ImageHeif
             | Self::ImageQoi
+            | Self::ImageJpeg2000
             | Self::ImageNetpbm
             | Self::ImagePsd => "image",
             Self::AudioWav
@@ -7378,6 +7405,7 @@ impl ConvertTarget {
             Self::ImageAvif => "avif",
             Self::ImageHeif => "heif",
             Self::ImageQoi => "qoi",
+            Self::ImageJpeg2000 => "jpeg2000",
             Self::ImageNetpbm => "netpbm",
             Self::ImagePsd => "psd",
             Self::AudioWav => "wav",
@@ -7435,6 +7463,7 @@ impl ConvertTarget {
             Self::ImageAvif => "avif",
             Self::ImageHeif => "heic",
             Self::ImageQoi => "qoi",
+            Self::ImageJpeg2000 => "jp2",
             Self::ImageNetpbm => "ppm",
             Self::ImagePsd => "psd",
             Self::AudioWav => "wav",
@@ -7519,6 +7548,9 @@ fn decode_convert_image(
         }
         ninocut_codec::ContainerFormat::Jxl => {
             ninocut_codec::decode_jxl(bytes).map_err(codec_error)
+        }
+        ninocut_codec::ContainerFormat::Jpeg2000 => {
+            ninocut_codec::decode_jpeg2000(bytes).map_err(codec_error)
         }
         ninocut_codec::ContainerFormat::Netpbm => {
             ninocut_codec::decode_netpbm(bytes).map_err(codec_error)
@@ -7624,6 +7656,7 @@ fn dispatch_codec_convert(
         "avif" => ConvertTarget::ImageAvif,
         "heic" | "heif" => ConvertTarget::ImageHeif,
         "qoi" => ConvertTarget::ImageQoi,
+        "jp2" | "j2k" | "j2c" => ConvertTarget::ImageJpeg2000,
         "ppm" | "pnm" => ConvertTarget::ImageNetpbm,
         "psd" => ConvertTarget::ImagePsd,
         "wav" => ConvertTarget::AudioWav,
@@ -7676,6 +7709,15 @@ fn dispatch_codec_convert(
                 ),
             ));
         }
+        "jph" => {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "codec convert output {} uses .jph, which is decode-only in JPEG 2000 v1 (HTJ2K encode is not supported; use .jp2, .j2k, or .j2c)",
+                    destination.display()
+                ),
+            ));
+        }
         "ac3" | "ec3" => {
             let (extension, label) = if output_extension == "ac3" {
                 (".ac3", "AC-3")
@@ -7712,7 +7754,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.pcx/.pict/.pct/.ras/.sun/.sgi/.rgb/.xwd/.dpx/.cin/.emf/.wmf/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac; ALAC-in-MP4 requires --codec alac; Opus-in-MP4 requires --codec opus)",
+                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.pcx/.pict/.pct/.ras/.sun/.sgi/.rgb/.xwd/.dpx/.cin/.emf/.wmf/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.jp2/.j2k/.j2c/.ppm/.pnm/.psd and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac; ALAC-in-MP4 requires --codec alac; Opus-in-MP4 requires --codec opus)",
                     destination.display()
                 ),
             ));
@@ -7925,6 +7967,7 @@ fn dispatch_codec_convert(
         ninocut_codec::ContainerFormat::Heif => ("image", "heif"),
         ninocut_codec::ContainerFormat::Qoi => ("image", "qoi"),
         ninocut_codec::ContainerFormat::Jxl => ("image", "jxl"),
+        ninocut_codec::ContainerFormat::Jpeg2000 => ("image", "jpeg2000"),
         ninocut_codec::ContainerFormat::Netpbm => ("image", "netpbm"),
         ninocut_codec::ContainerFormat::Psd => ("image", "psd"),
         ninocut_codec::ContainerFormat::Wav => ("audio", "wav"),
@@ -8040,7 +8083,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT (.pict/.pct), Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, Netpbm (PBM/PGM/PPM/PAM/PNM), PSD, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, AC-3, E-AC-3, WavPack, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, WebM/Matroska audio tracks, and ProRes MOV audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT (.pict/.pct), Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, JPEG 2000, Netpbm (PBM/PGM/PPM/PAM/PNM), PSD, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, AC-3, E-AC-3, WavPack, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, WebM/Matroska audio tracks, and ProRes MOV audio tracks",
                     input.display()
                 ),
             ));
@@ -8294,6 +8337,16 @@ fn dispatch_codec_convert(
             payload["width"] = serde_json::json!(frame.width());
             payload["height"] = serde_json::json!(frame.height());
             ninocut_codec::encode_qoi(&frame).map_err(codec_error)?
+        }
+        ConvertTarget::ImageJpeg2000 => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            if matches!(output_extension.as_str(), "j2k" | "j2c") {
+                ninocut_codec::encode_jpeg2000_j2k(&frame).map_err(codec_error)?
+            } else {
+                ninocut_codec::encode_jpeg2000(&frame).map_err(codec_error)?
+            }
         }
         ConvertTarget::ImageNetpbm => {
             let frame = decode_convert_image(container, &input_bytes)?;

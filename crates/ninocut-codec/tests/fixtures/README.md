@@ -224,3 +224,52 @@
 | `silence_stereo.decoded.raw` | 17744BB6A4ED1D9D51D85D7EB645CDE30352530D494233C434027F9E3193BAE4 |
 | `silence_stereo.ss.txt` | 1040EF527A8E188E209854B86BEC2F8E7F586A6922D73C9C9CA02F19E35E3887 |
 | `silence_stereo.wv` | 3DE805ED369AEC9B45640B3CCB02F0B5D4C83FA8B2D8E2FA1557CF2FCE57D851 |
+
+
+## JPEG 2000 (`.jp2`, `.j2k`) fixtures
+
+- Source: original synthetic test images generated offline for NinoCut with
+  Pillow 12.3.0 and its bundled OpenJPEG (libopenjp2 2.5.4). All six files
+  are deterministic Pillow `Image.save(..., format="JPEG2000",
+  irreversible=False)` outputs (except the intentionally lossy 9-7 fixture,
+  encoded with `irreversible=True, quality_mode="dB", quality_layers=[65]`).
+  They contain no third-party image data and are committed as project test
+  data under the repository MIT license. Every fixture carries Pillow's
+  33-byte `comment` metadata and uses the default one-tile, LRCP, 1-layer
+  layout; the lossless fixtures use reversible 5-3 with 2 decomposition
+  levels and no MCT.
+- Formats and pixel patterns:
+  - `jpeg2000_rgb8.jp2`: JP2 file (`jp2 ` brand), 8x6, 8-bit RGB, 3
+    components, `colr` enum 16 (sRGB). Pixel at `(x, y)`:
+    `r = (x*37 + y*11) % 256`, `g = (x*13 + y*53 + 40) % 256`,
+    `b = (x*29 + y*7 + 120) % 256`.
+  - `jpeg2000_rgb8.j2k`: raw Annex A codestream (`ff 4f ff 51`), same
+    8x6 8-bit RGB pixels as `jpeg2000_rgb8.jp2` (no JP2 header boxes).
+  - `jpeg2000_rgba8.jp2`: JP2 file, 8x6, 8-bit RGBA, 4 components,
+    `colr` enum 16, `cdef` opacity channel definition on component 3.
+    RGB as above; straight alpha by x: `[255, 128, 0, 64, 200, 17, 91,
+    255]`.
+  - `jpeg2000_gray8.jp2`: JP2 file, 8x6, 8-bit grayscale, 1 component,
+    `colr` enum 17 (sRGB grey); pixel `(x*31 + y*17) % 256`.
+  - `jpeg2000_gray16.jp2`: JP2 file, 8x6, 16-bit grayscale, 1 component
+    (`SIZ` precision 15), `colr` enum 17; 16-bit value is
+    `[0, 257, 514, 32639, 65278, 65535, 12850, 38550][(x + y*8) % 8]`,
+    which scales to 8-bit `[0, 1, 2, 127, 254, 255, 50, 150]`.
+  - `jpeg2000_lossy97.jp2`: JP2 file, 8x8, 8-bit RGB, 3 components,
+    irreversible 9-7 wavelet (65 dB target). Source gradient
+    `(x*30 + 10, y*30 + 20, 128)`; decoded pixels are within +/-1 of the
+    source (e.g. `(0,0)=(10,21,128)`, `(7,7)=(220,230,128)`).
+- SHA-256 of committed files:
+
+| File | SHA-256 |
+| --- | --- |
+| `jpeg2000_gray16.jp2` | 32DF188A8110119222A993E698FCA4323F167517D3E59B7D8C4527153434257B |
+| `jpeg2000_gray8.jp2` | FD5C8D0F74976CCA26C5EE65CB5D4ED9882D2344ECF1991757B260CD2ABE3D78 |
+| `jpeg2000_lossy97.jp2` | 095684A676198A9BDE8C3465BAE60AA0F0C8435AB102024FDD21E412D2A842AD |
+| `jpeg2000_rgb8.j2k` | A738408EFA50B748C91A5D8778CCA633299CC43A69735BDF2BE527251618818C |
+| `jpeg2000_rgb8.jp2` | A980F56035A019CB893C9BBBB92D394BA4248EB1AF7C3638987FE07BE59CCAA5 |
+| `jpeg2000_rgba8.jp2` | C88324697173BF3C9A1BD615932D7CFEE52FC98F7ED46463905F674646BE8944 |
+
+- Purpose: deterministic offline JPEG 2000 header-probe, decode, lossy
+  decode, straight-alpha, 16-bit down-conversion, and encode round-trip
+  fixtures.

@@ -467,7 +467,7 @@ impl AssetMap {
     /// PNG files use the bounded native codec PNG decoder (normalizing every
     /// PNG bit depth, including 16-bit gray/GA/RGB/RGBA, to RGBA8 for normal
     /// compositing; 16-bit samples take the high byte), JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT, Sun Raster, SGI RGB, XWD, DPX, Cineon, EMF, WMF, TIFF,
-    /// OpenEXR/, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, Netpbm
+    /// OpenEXR/, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, JPEG 2000, Netpbm
     /// (pnm/ppm/pgm/pbm/pam), and PSD (flattened composite) are still images,
     /// and GIF and
     /// WebP are decoded through `ninocut-codec`. Multi-frame GIF and WebP files are
@@ -639,6 +639,18 @@ impl AssetMap {
             || (prefix.len() >= 4
                 && prefix.len() < JXL_CONTAINER_SIGNATURE.len()
                 && JXL_CONTAINER_SIGNATURE.starts_with(prefix));
+        const JPEG2000_JP2_SIGNATURE: [u8; 12] = [
+            0x00, 0x00, 0x00, 0x0c, b'j', b'P', b' ', b' ', 0x0d, 0x0a, 0x87, 0x0a,
+        ];
+        const JPEG2000_J2K_SIGNATURE: [u8; 4] = [0xff, 0x4f, 0xff, 0x51];
+        let jpeg2000_magic = prefix.starts_with(&JPEG2000_JP2_SIGNATURE)
+            || prefix.starts_with(&JPEG2000_J2K_SIGNATURE)
+            || (prefix.len() >= 4
+                && prefix.len() < JPEG2000_JP2_SIGNATURE.len()
+                && JPEG2000_JP2_SIGNATURE.starts_with(prefix))
+            || (prefix.len() >= 2
+                && prefix.len() < JPEG2000_J2K_SIGNATURE.len()
+                && JPEG2000_J2K_SIGNATURE.starts_with(prefix));
         let frame = if png_magic
             || (!gif_magic
                 && !webp_magic
@@ -648,7 +660,7 @@ impl AssetMap {
                 && !dds_magic
                 && !ktx2_magic
                 && !tiff_magic
-                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !jxl_magic && !netpbm_magic && !psd_magic
+                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !jxl_magic && !jpeg2000_magic && !netpbm_magic && !psd_magic
                 && extension == "png")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -670,7 +682,7 @@ impl AssetMap {
                 && !icns_magic
                 && !avif_magic
                 && !heif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !netpbm_magic && !psd_magic
                 && extension == "dds")
         {
@@ -693,7 +705,7 @@ impl AssetMap {
                 && !icns_magic
                 && !avif_magic
                 && !heif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !netpbm_magic && !psd_magic
                 && extension == "ktx2")
         {
@@ -709,7 +721,7 @@ impl AssetMap {
                 && !bmp_magic
                 && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic && !sunraster_magic && !sgi_magic && !pcx_magic && !pict_magic && !xwd_magic && !dpx_magic && !cineon_magic && !emf_magic && !wmf_magic
                 && !tiff_magic
-                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !jxl_magic && !netpbm_magic && !psd_magic
+                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !jxl_magic && !jpeg2000_magic && !netpbm_magic && !psd_magic
                 && extension == "gif")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -737,7 +749,7 @@ impl AssetMap {
                 && !bmp_magic
                 && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic && !sunraster_magic && !sgi_magic && !pcx_magic && !pict_magic && !xwd_magic && !dpx_magic && !cineon_magic && !emf_magic && !wmf_magic
                 && !tiff_magic
-                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !jxl_magic && !netpbm_magic && !psd_magic
+                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !jxl_magic && !jpeg2000_magic && !netpbm_magic && !psd_magic
                 && extension == "webp")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -769,7 +781,7 @@ impl AssetMap {
                 && !bmp_magic
                 && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic && !sunraster_magic && !sgi_magic && !pcx_magic && !pict_magic && !xwd_magic && !dpx_magic && !cineon_magic && !emf_magic && !wmf_magic
                 && !tiff_magic
-                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !jxl_magic && !netpbm_magic && !psd_magic
+                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !jxl_magic && !jpeg2000_magic && !netpbm_magic && !psd_magic
                 && matches!(extension.as_str(), "jpg" | "jpeg"))
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -784,7 +796,7 @@ impl AssetMap {
                 && !jpeg_magic
                 && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic && !sunraster_magic && !sgi_magic && !pcx_magic && !pict_magic && !xwd_magic && !dpx_magic && !cineon_magic && !emf_magic && !wmf_magic
                 && !tiff_magic
-                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !jxl_magic && !netpbm_magic && !psd_magic
+                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !jxl_magic && !jpeg2000_magic && !netpbm_magic && !psd_magic
                 && extension == "bmp")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -799,7 +811,7 @@ impl AssetMap {
                 && !jpeg_magic
                 && !bmp_magic
                 && !tiff_magic
-                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !jxl_magic && !netpbm_magic && !psd_magic
+                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !jxl_magic && !jpeg2000_magic && !netpbm_magic && !psd_magic
                 && !cur_magic && !xbm_magic && !xpm_magic && !sunraster_magic && !sgi_magic && !pcx_magic && !pict_magic && !xwd_magic && !dpx_magic && !cineon_magic && !emf_magic && !wmf_magic
                 && extension == "ico")
         {
@@ -815,7 +827,7 @@ impl AssetMap {
             && !bmp_magic
             && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic && !sunraster_magic && !sgi_magic && !pcx_magic && !pict_magic && !xwd_magic && !dpx_magic && !cineon_magic && !emf_magic && !wmf_magic
             && !tiff_magic
-            && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !jxl_magic && !netpbm_magic && !psd_magic
+            && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !jxl_magic && !jpeg2000_magic && !netpbm_magic && !psd_magic
             && extension == "tga"
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -830,7 +842,7 @@ impl AssetMap {
                 && !jpeg_magic
                 && !bmp_magic
                 && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic && !sunraster_magic && !sgi_magic && !pcx_magic && !pict_magic && !xwd_magic && !dpx_magic && !cineon_magic && !emf_magic && !wmf_magic
-                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !jxl_magic && !netpbm_magic && !psd_magic
+                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !jxl_magic && !jpeg2000_magic && !netpbm_magic && !psd_magic
                 && matches!(extension.as_str(), "tif" | "tiff"))
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -850,7 +862,7 @@ impl AssetMap {
                 && !icns_magic
                 && !avif_magic
                 && !heif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !netpbm_magic && !psd_magic
                 && extension == "exr")
         {
@@ -871,7 +883,7 @@ impl AssetMap {
                 && !icns_magic
                 && !avif_magic
                 && !heif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !netpbm_magic && !psd_magic
                 && matches!(extension.as_str(), "hdr" | "pic"))
         {
@@ -892,7 +904,7 @@ impl AssetMap {
                 && !hdr_magic
                 && !avif_magic
                 && !heif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !netpbm_magic && !psd_magic
                 && extension == "icns")
         {
@@ -913,7 +925,7 @@ impl AssetMap {
                 && !hdr_magic
                 && !icns_magic
                 && !heif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !netpbm_magic && !psd_magic
                 && extension == "avif")
         {
@@ -934,7 +946,7 @@ impl AssetMap {
                 && !hdr_magic
                 && !icns_magic
                 && !avif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !netpbm_magic && !psd_magic
                 && matches!(extension.as_str(), "heic" | "heif"))
         {
@@ -959,7 +971,7 @@ impl AssetMap {
                 && !avif_magic
                 && !heif_magic
                 && !netpbm_magic && !psd_magic
-                && !jxl_magic
+                && !jxl_magic && !jpeg2000_magic
                 && extension == "qoi")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -983,6 +995,7 @@ impl AssetMap {
                 && !avif_magic
                 && !heif_magic
                 && !qoi_magic
+                && !jpeg2000_magic
                 && !netpbm_magic && !psd_magic
                 && extension == "jxl")
         {
@@ -991,6 +1004,31 @@ impl AssetMap {
                 EngineError::invalid(format!("decode JPEG XL image {}: {error}", path.display()))
             })?;
             codec_frame_to_render(decoded, "JPEG XL", path)?
+        } else if jpeg2000_magic
+            || (!png_magic
+                && !gif_magic
+                && !webp_magic
+                && !jpeg_magic
+                && !bmp_magic
+                && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic && !sunraster_magic && !sgi_magic && !pcx_magic && !pict_magic && !xwd_magic && !dpx_magic && !cineon_magic && !emf_magic && !wmf_magic
+                && !dds_magic
+                && !ktx2_magic
+                && !tiff_magic
+                && !exr_magic
+                && !hdr_magic
+                && !icns_magic
+                && !avif_magic
+                && !heif_magic
+                && !qoi_magic
+                && !jxl_magic
+                && !netpbm_magic && !psd_magic
+                && matches!(extension.as_str(), "jp2" | "j2k" | "j2c" | "jph"))
+        {
+            let bytes = read_image_bytes_bounded(path)?;
+            let decoded = ninocut_codec::decode_jpeg2000(&bytes).map_err(|error| {
+                EngineError::invalid(format!("decode JPEG 2000 image {}: {error}", path.display()))
+            })?;
+            codec_frame_to_render(decoded, "JPEG 2000", path)?
         } else if netpbm_magic
             || (!png_magic
                 && !gif_magic
@@ -1006,7 +1044,7 @@ impl AssetMap {
                 && !icns_magic
                 && !avif_magic
                 && !heif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !psd_magic
                 && matches!(extension.as_str(), "pnm" | "ppm" | "pgm" | "pbm" | "pam"))
         {
@@ -1030,7 +1068,7 @@ impl AssetMap {
                 && !icns_magic
                 && !avif_magic
                 && !heif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !netpbm_magic
                 && extension == "psd")
         {
@@ -1054,7 +1092,7 @@ impl AssetMap {
                 && !icns_magic
                 && !avif_magic
                 && !heif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !netpbm_magic
                 && !psd_magic
                 && !xbm_magic
@@ -1081,7 +1119,7 @@ impl AssetMap {
                 && !icns_magic
                 && !avif_magic
                 && !heif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !netpbm_magic
                 && !psd_magic
                 && !cur_magic
@@ -1108,7 +1146,7 @@ impl AssetMap {
                 && !icns_magic
                 && !avif_magic
                 && !heif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !netpbm_magic
                 && !psd_magic
                 && !cur_magic
@@ -1138,7 +1176,7 @@ impl AssetMap {
                 && !icns_magic
                 && !avif_magic
                 && !heif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !netpbm_magic
                 && !psd_magic
                 && !xbm_magic
@@ -1154,7 +1192,7 @@ impl AssetMap {
             codec_frame_to_render(decoded, "PCX", path)?
         } else if pict_magic
             || (!png_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !gif_magic
                 && !webp_magic
                 && !jpeg_magic
@@ -1198,7 +1236,7 @@ impl AssetMap {
                 && !icns_magic
                 && !avif_magic
                 && !heif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !netpbm_magic
                 && !psd_magic
                 && matches!(extension.as_str(), "sgi" | "rgb" | "bw" | "rgba"))
@@ -1228,7 +1266,7 @@ impl AssetMap {
                 && !icns_magic
                 && !avif_magic
                 && !heif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !netpbm_magic
                 && !psd_magic
                 && !xbm_magic
@@ -1261,7 +1299,7 @@ impl AssetMap {
                 && !icns_magic
                 && !avif_magic
                 && !heif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !netpbm_magic
                 && !psd_magic
                 && !xbm_magic
@@ -1294,7 +1332,7 @@ impl AssetMap {
                 && !icns_magic
                 && !avif_magic
                 && !heif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !netpbm_magic
                 && !psd_magic
                 && !xbm_magic
@@ -1328,7 +1366,7 @@ impl AssetMap {
                 && !icns_magic
                 && !avif_magic
                 && !heif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !netpbm_magic
                 && !psd_magic
                 && !xbm_magic
@@ -1364,7 +1402,7 @@ impl AssetMap {
                 && !icns_magic
                 && !avif_magic
                 && !heif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !netpbm_magic
                 && !psd_magic
                 && !xbm_magic
@@ -1400,7 +1438,7 @@ impl AssetMap {
                 && !icns_magic
                 && !avif_magic
                 && !heif_magic
-                && !qoi_magic && !jxl_magic
+                && !qoi_magic && !jxl_magic && !jpeg2000_magic
                 && !netpbm_magic
                 && !psd_magic
                 && !xbm_magic
@@ -1416,7 +1454,7 @@ impl AssetMap {
             codec_frame_to_render(decoded, "WMF", path)?
         } else {
             return Err(EngineError::invalid(format!(
-                "unsupported image asset format {}; expected PNG, GIF, WebP, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT (.pict/.pct), Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, Netpbm (PNM/PPM/PGM/PBM/PAM), or PSD",
+                "unsupported image asset format {}; expected PNG, GIF, WebP, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT (.pict/.pct), Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, JPEG 2000, Netpbm (PNM/PPM/PGM/PBM/PAM), or PSD",
                 path.display()
             )));
         };

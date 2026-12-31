@@ -43,6 +43,7 @@ or succeeding with empty output.
 | HEIF/HEIC | Deterministic opaque single-still HEIF/HEIC (`ftyp` heic/mif1 + `meta` + `mdat`) via existing HEVC Main 8-bit 4:2:0 encoder (BT.709 limited, quality 1..=100, CLI default 80); non-opaque alpha rejected typed unsupported | Single primary `hvc1`/`hev1` still item with `hvcC`/`ispe`/optional `pixi`/optional `colr` nclx; parses `ftyp` brands heic/heix/hevc/hevx/mif1/msf1, `meta`/`hdlr`/`pitm`/`iloc` v0-2/`iinf`/`infe` v2-3/`iprp`/`ipco`/`ipma` and `mdat`; 8-bit 4:2:0 Main HEVC reconstructed as Annex-B from `hvcC` + item extents; `colr` nclx BT.709/BT.601 limited/full range (default BT.709 limited); alpha auxiliary items, sequences (`moov`/`avis`), grid/derived, 10-bit/HDR/multilayer, ICC, `idat`/external refs unsupported | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset (`.heic` `image_heic`, `.heif` `image_heif`) | - (not a render output) | `heic`, `heif` (still image, RGBA8 output) |
 | QOI | Deterministic standard QOI (`qoif`): header colorspace 0 (sRGB), channels 3 when all alpha=255 else 4, 64-entry index + RUN/INDEX/DIFF/LUMA/RGB/RGBA chunks, exact 8-byte end marker; lossless straight-alpha RGBA8 roundtrip | Strict 14-byte header (BE width/height, channels 3|4, colorspace 0 sRGB|1 linear), all QOI chunks, bounds/truncation/run-overflow/end-marker/trailing checks; output straight-alpha RGBA8 (colorspace reported, no color conversion) | `codec convert`, `codec frames` (one frame), `codec probe` (adds `image_channels`/`image_colorspace`), engine image asset (`.qoi` `image_qoi`) | - (not a render output) | `qoi` (still image, RGBA8) |
 | JPEG XL (`.jxl`) | - (decode-only v1; no encoder) | Pure-Rust `jxl-oxide` 0.12.6 (`default-features = false`: no rayon/threads/CMS/C/FFI): bare JPEG XL codestream (`ff 0a`) or JXL box container (12-byte signature box + boxes); keyframe 0/first displayed frame only with later frames/timing ignored; color requested as sRGB via built-in enum conversions; orientation applied; grayscale/RGB expanded to opaque RGBA8; first alpha extra channel preserved as straight alpha (associated/premultiplied alpha un-premultiplied); extra channels after the first alpha (including spot colors) ignored; CMYK (Black extra channel), CMS-required colour/ICC conversions, unsupported colour encodings, and resource limits typed `unsupported`; malformed/truncated/bad-box input and missing frame 0 typed `decode` | `codec convert` (source `.jxl` only; `.jxl` target rejected), `codec frames` (one PNG frame; `--audio` rejected), `codec probe` (adds `image_bits_per_channel`/`image_color_type`/`image_channels`/`image_colorspace`), engine image asset (`.jxl` `image_jxl`) | - (not a render output) | `jxl` (still image, RGBA8; decode-only) |
+| JPEG 2000 (`.jp2`/`.j2k`/`.j2c`/`.jph`) | Deterministic lossless JP2 (`.jp2`) or raw J2K (`.j2k`/`.j2c`) via pure-Rust `oxideav-jpeg2000` 0.0.22: reversible 5-3 wavelet, MCT auto (on for 3/4 components), 3 decomposition levels, 64x64 code-blocks, 1 layer, LRCP, no tiles/precincts/HT; RGBA input preserves the 4th channel as straight alpha; `.jph` is decode-only and rejected as a target | Pure-Rust `oxideav-jpeg2000` 0.0.22 (`default-features = false`, zero dependencies): raw Annex A codestreams (`ff 4f ff 51` SOC+SIZ) and JP2/JPH files (12-byte Signature box `00 00 00 0c 'jP  ' 0d 0a 87 0a`); frame 0 of the single codestream only; lossless reversible 5-3 and lossy irreversible 9-7 (HTJ2K/JPH streams accepted when the crate decodes them); gray/RGB/YCbCr/RGBA/palette to straight-alpha RGBA8 (1-16-bit samples scaled with rounding, JP2 opacity alpha preserved straight, premultiplied alpha un-premultiplied); strict decode rejects trailing bytes after EOC and JP2 `ihdr`/`SIZ` mismatch; malformed/truncated/bad-box input typed `decode`; signed samples, mixed precision, >16-bit, unsupported layouts/coding tools and limits typed `unsupported` | `codec convert` (source/target `.jp2`/`.j2k`/`.j2c`; `.jph` source only, target rejected), `codec frames` (one PNG frame; `--audio` rejected), `codec probe` (label `jpeg2000`, adds `image_bits_per_channel`/`image_color_type`/`image_channels`/`image_colorspace`), engine image assets (`.jp2`/`.j2k`/`.j2c`/`.jph`, kind `image_jpeg2000`) | - (not a render output) | `jp2`, `j2k`, `j2c`, `jph` (still image, RGBA8; `.jph` decode-only) |
 | Netpbm (PNM/PAM) | Deterministic binary PPM P6 RGB8 MAXVAL 255; alpha dropped to opaque | ASCII P1/P2/P3 and binary P4/P5/P6 PBM/PGM/PPM plus P7 PAM (MAXVAL 1..=255 scaled; BLACKANDWHITE/GRAYSCALE/RGB/BLACKANDWHITE_ALPHA/GRAYSCALE_ALPHA/RGB_ALPHA; P4 row padding; comments/whitespace; straight RGBA8 output; >255/16-bit typed unsupported) | `codec convert`, `codec frames` (one frame), `codec probe` (label `netpbm`, adds `image_channels`), engine image assets (`.pnm`/`.ppm`/`.pgm`/`.pbm`/`.pam`, kind `image_netpbm`) | - (not a render output) | `pnm`, `ppm`, `pgm`, `pbm`, `pam` (still image, RGBA8) |
 | PSD | Deterministic minimal PSD v1 RGB8/RGBA8: version 1, depth 8, color mode 3 RGB, empty color mode/resources/layer sections, Raw compression, planar channels (3 when all alpha=255, 4 with straight alpha otherwise); lossless RGBA8 roundtrip | PSD v1 composite decode: strict 8BPS header (version 1 only; PSB v2 typed unsupported; zero reserved bytes; 1..=56 channels; 8/16-bit depth; RGB/Grayscale/CMYK modes; bitmap/indexed/duotone/Lab/multichannel typed unsupported), bounds-validated skipped color mode/resources/layer-and-mask sections (flattened composite only), Raw (0) and PackBits RLE (1) channel-planar data with strict row-table/row/overflow/trailing checks (ZIP/other typed unsupported), 16-bit high-byte normalization, straight-alpha RGBA8 output, exact-alpha channel convention (RGB 4, grayscale 2, CMYK 5; extra channels ignored opaque), naive CMYK-to-RGB | `codec convert`, `codec frames` (one frame), `codec probe` (label `psd`, adds `image_channels`/`image_color_mode`/`image_compression`), engine image asset (`.psd`, kind `image_psd`) | - (not a render output) | `psd` (still image, RGBA8) |
 | WAV / RF64 | Canonical PCM16 RIFF/WAVE, 1-8 channels; `codec flac` writes PCM WAV 8/16/24/32-bit and `codec alac` writes PCM WAV 16/24-bit; library `encode_wav_float`/`encode_wav_float32`/`encode_wav_float64` writes tag-3 IEEE float32/64 | Canonical/chunked RIFF/WAVE PCM 8/16/24/32-bit (8-bit unsigned), IEEE float32/64 (tag 3), WAVE_FORMAT_EXTENSIBLE (tag 0xFFFE with PCM/float GUID, validated channel mask, container-width valid bits), and RF64/ds64; bounded 256 MiB/64M samples; float decode to extended PCM clamps [-1,1], scales by 2^31, rounds half away from zero | `audio synth`, `audio analyze`, `audio compose`, `audio master`, `audio effect`, `codec mp3/flac/ogg/heaac/convert` input/output, render `--audio` input | - | `wav` (audio) |
@@ -202,6 +203,35 @@ Unknown Ogg codecs return typed `unsupported`.
   side, 64 Mi pixels, 256 MiB input/output, and a 512 MiB `jxl-oxide` working
   allocation tracker limit (`MAX_JXL_WORKING_BYTES`); limits are typed
   `unsupported`. Not an animated format or render output.
+- **JPEG 2000 (remaining limits):** decode + deterministic lossless encode v1
+  via pure-Rust `oxideav-jpeg2000` 0.0.22 (`default-features = false`,
+  zero dependencies beyond itself). Decode accepts raw Annex A codestreams
+  (`ff 4f ff 51` SOC+SIZ, `.j2k`/`.j2c`) and JP2/JPH files (12-byte signature
+  box `00 00 00 0c 'jP  ' 0d 0a 87 0a`), decodes frame 0 of the single
+  codestream, and converts to straight-alpha RGBA8 (gray/RGB expanded opaque,
+  `Ya`/`RGBA` preserve straight alpha, JP2 palette expanded, JP2 premultiplied
+  opacity un-premultiplied, YCbCr converted with the signalled H.273 matrix/
+  range or sYCC BT.601 full range when unspecified, 1-16-bit samples scaled
+  with `(v*255 + max/2)/max`). Lossless reversible 5-3 and lossy irreversible
+  9-7 streams decode; HTJ2K/JPH streams are accepted when the underlying
+  decoder decodes them. Strict mode rejects trailing bytes after EOC and a
+  JP2 `ihdr` whose geometry/component count disagrees with `SIZ` (typed
+  `decode`); malformed/truncated/bad-box input is typed `decode`; signed
+  samples, mixed component precisions, >16-bit samples, unsupported component
+  layouts, unimplemented coding tools, and limits are typed `unsupported`.
+  Encode uses `EncodeOptions::default()` (reversible 5-3, MCT auto-enabled for
+  3/4 components, 3 decomposition levels, 64x64 code-blocks, 1 layer, LRCP,
+  single tile, serial) and is deterministic and lossless for RGBA8: `.jp2`
+  writes the JP2 container (sRGB colour signalling + opacity channel
+  definition), `.j2k`/`.j2c` write a bare codestream (`Container::J2k`).
+  `.jph` is decode-only: the v1 encoder never signals HTJ2K, so `.jph` output
+  targets are rejected. Bounded to 16,384 px per side, 64 Mi pixels, 256 MiB
+  input/output, and a 512 MiB decoder working-set cap
+  (`MAX_JPEG2000_WORKING_BYTES`); limits are typed `unsupported`. Probe
+  reports container/format/codec `jpeg2000`, `has_video: true`,
+  `frame_count: 1`, `image_bits_per_channel` (SIZ precision), `image_channels`
+  (component count), `image_color_type`, and `image_colorspace`. Not a render
+  output extension.
 - **Netpbm (remaining limits):** one still image per file (ASCII P1-P3,
   binary P4-P6, PAM P7). MAXVAL 1..=255 is supported with deterministic
   scaling `(value*255 + maxval/2)/maxval`; MAXVAL >255 (16-bit) returns typed
@@ -389,7 +419,7 @@ Unknown Ogg codecs return typed `unsupported`.
   writes 3 channels when every alpha byte is 255 and 4 channels with straight
   alpha otherwise), and JPEG XL (grayscale/RGB opaque alpha 255; first alpha
   extra channel straight, with associated/premultiplied alpha un-premultiplied;
-  later extra channels ignored) follow their own alpha rules.
+  later extra channels ignored), and JPEG 2000 (gray/RGB opaque alpha 255; fourth component preserved as straight alpha, JP2 opacity cdef type 1 straight / type 2 un-premultiplied, palette alpha expanded) follow their own alpha rules.
 - **Video profiles:** HEVC is Main-profile 8-bit 4:2:0 only (no 10-bit/HDR,
   4:2:2, 4:4:4, or alpha); AV1 encode/decode is 8-bit 4:2:0 Main profile 0
   (non-monochrome) in IVF, WebM (`V_AV1` `av1C`), MP4 (`av01` `av1C` +
@@ -451,7 +481,7 @@ Unknown Ogg codecs return typed `unsupported`.
   default first stream); probe/info includes additive `stream_count`. Library
   APIs expose all streams and by-serial decode (see below).
 
-## TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIF/QOI, JPEG XL, Netpbm, PSD, CUR, XBM, XPM, PCX, Sun Raster, SGI RGB, XWD, PICT, DPX, Cineon, EMF, and WMF details
+## TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIF/QOI, JPEG XL, JPEG 2000, Netpbm, PSD, CUR, XBM, XPM, PCX, Sun Raster, SGI RGB, XWD, PICT, DPX, Cineon, EMF, and WMF details
 
 - **PNG 16-bit** (`Png16Frame`/`decode_png16`/`encode_png16`,
   `decode_png_hdr`/`encode_png_hdr`, pure-Rust `png` 0.18): `decode_png16`
@@ -621,6 +651,36 @@ Unknown Ogg codecs return typed `unsupported`.
   (`rgb`/`gray`/`xyb`/`unknown`, or `cmyk` when a Black channel exists).
   Bounds: side <= 16,384 px, pixels <= 64 Mi, input/output <= 256 MiB,
   working allocations <= 512 MiB. There is no encoder.
+- **JPEG 2000** (`decode_jpeg2000`/`encode_jpeg2000`/`encode_jpeg2000_j2k`/
+  `probe_jpeg2000`, pure-Rust `oxideav-jpeg2000` 0.0.22, MIT,
+  `default-features = false`): accepts raw Annex A codestreams starting with
+  `SOC`+`SIZ` (`ff 4f ff 51`) and JP2/JPH files starting with the 12-byte
+  Signature box (`00 00 00 0c 'jP  ' 0d 0a 87 0a`); truncated signature
+  prefixes and any other input are typed `decode`. Decode uses
+  `DecodeOptions::new().with_strict(true)` with `max_width`/`max_height`
+  16,384, `max_pixels` 64 Mi, `max_bytes` 512 MiB (decoder working set: sum
+  of per-component `w*h*4` planes), `reduce` 0 and all layers, rejects inputs
+  over 256 MiB, validates output dimensions and RGBA8 size <=256 MiB, and
+  normalizes `to_rgba8()` straight-alpha output. `LimitExceeded`, `Unsupported`
+  and `NotImplemented` map to typed `unsupported`; malformed/truncated input,
+  trailing bytes after EOC, `ihdr`/`SIZ` mismatch and other parse/bitstream
+  errors map to typed `decode`. Header-only probe calls `info()` (without
+  decoding sample planes), enforces the same 256 MiB input and dimension
+  bounds itself (because `info()` does not apply limits), and reports
+  container/format/video_codec `jpeg2000`, width/height, `has_video: true`,
+  `frame_count: 1`, `image_bits_per_channel`, `image_color_type`
+  (`grayscale`/`grayscale_alpha`/`rgb`/`rgba`/`indexed`/`yuv`/`yuva`),
+  `image_channels` (component count), and `image_colorspace`
+  (`rgb`/`gray`/`ycbcr`/`unspecified`; JP2 sRGB/gray colr maps to `rgb`/`gray`,
+  raw 3-component J2K defaults to `unspecified`, YUV/BT.601 maps to `ycbcr`).
+  Encode is deterministic lossless via `encode_rgba8` with
+  `EncodeOptions::default()` (reversible 5-3, MCT auto, 3 decomposition
+  levels, 64x64 code-blocks, 1 layer, LRCP), writes JP2 by default
+  (`encode_jpeg2000`) or a raw codestream with `Container::J2k`
+  (`encode_jpeg2000_j2k` for `.j2k`/`.j2c`), enforces side <=16,384, pixels
+  <=64 Mi and output <=256 MiB, and never emits `.jph` (HTJ2K encode is not
+  supported). Bounds: input/output <=256 MiB, 16,384 side, 64 Mi pixels,
+  512 MiB working set. Not a render output extension.
 - **Netpbm** (`decode_netpbm`/`encode_netpbm`, no new dependency): token/header
   parser accepts P1/P2/P3 ASCII with comments and whitespace, P4/P5/P6 binary
   with a single whitespace delimiter (CRLF counted as one line ending), and P7
@@ -1685,6 +1745,7 @@ optional AAC-LC/HE-AAC v1 audio metadata.
 | HEIF/HEIC | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA8 output <=256 MiB; <=4096 properties/items/extents | Single primary `hvc1`/`hev1` still item (8-bit 4:2:0 Main HEVC from `hvcC` + item extents; `colr` nclx BT.709/BT.601 limited/full, default BT.709 limited; `ftyp` brands heic/heix/hevc/hevx/mif1/msf1); encode deterministic opaque still HEIC/HEIF (BT.709 limited, quality 1..=100); non-opaque alpha/alpha auxiliary items, sequences/moov/avis, grid/overlay/derived items, 10-bit/HDR/multilayer, other chroma, ICC/prof/rICC, external/idat storage, unknown essential properties `unsupported`; malformed/truncated/trailing/outside-mdat `decode`; probe container/format/codec `heif`, dimensions, bits 8, pixel format `yuv420p` |
 | QOI | Input/output <=256 MiB (encoded output checked incrementally); side <=16,384 px; pixels <=64 Mi; RGBA8 output <=256 MiB | Strict `qoif` 14-byte header (channels 3|4, colorspace 0 sRGB|1 linear), INDEX/DIFF/LUMA/RUN/RGB/RGBA chunks (3-channel streams must decode opaque), exact 8-byte end marker, no trailing bytes; output straight RGBA8; encode deterministic standard QOI colorspace 0 with channels 3/4 and lossless RGBA8 roundtrip; malformed/truncated/run-overflow/trailing/end-marker `decode`; limits `unsupported`; probe dimensions/codec `qoi` + `image_channels`/`image_colorspace` |
 | JPEG XL | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA8 output <=256 MiB; working allocations <=512 MiB (`MAX_JXL_WORKING_BYTES`) | Decode-only v1 via pure-Rust `jxl-oxide` 0.12.6 (`default-features = false`, no rayon/threads/CMS/C/FFI): bare codestream (`ff 0a`) or JXL box container; keyframe 0/first displayed frame only; orientation applied; color requested as sRGB (built-in enum conversions); grayscale/RGB expanded opaque; first alpha preserved straight (associated alpha un-premultiplied); extra channels after first alpha ignored; CMYK/unsupported colour/ICC/CMS conversions and limits `unsupported`; malformed/truncated/bad-box/missing-frame `decode`; no encoder; probe container/format/codec `jxl`, orientation-applied dimensions, `image_bits_per_channel`, `image_color_type`, `image_channels`, `image_colorspace`, `frame_count: 1` for stills |
+| JPEG 2000 | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA8 output <=256 MiB; decoder working set <=512 MiB (`MAX_JPEG2000_WORKING_BYTES`) | Decode + deterministic lossless encode v1 via pure-Rust `oxideav-jpeg2000` 0.0.22 (`default-features = false`): raw Annex A J2K codestreams (`ff 4f ff 51` SOC+SIZ) and JP2/JPH files (12-byte signature box); frame 0 only; reversible 5-3 and lossy 9-7 (HTJ2K/JPH accepted when decoded); gray/RGB/YCbCr/RGBA/palette to straight-alpha RGBA8, 1-16-bit scaling, JP2 opacity straight/un-premultiplied; strict trailing-EOC and `ihdr`/`SIZ` rejection; signed/mixed-precision/>16-bit/unsupported layouts/coding tools and limits `unsupported`; malformed/truncated/bad-box `decode`; encode deterministic lossless (`EncodeOptions::default()`: reversible 5-3, MCT auto, 3 levels, 64x64 code-blocks, 1 layer, LRCP) to JP2 (`.jp2`) or raw J2K (`Container::J2k` for `.j2k`/`.j2c`); `.jph` decode-only/never encoded; probe container/format/codec `jpeg2000`, `has_video: true`, `frame_count: 1`, `image_bits_per_channel`, `image_color_type`, `image_channels`, `image_colorspace` |
 | Netpbm | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA8 output <=256 MiB | P1/P2/P3 ASCII and P4/P5/P6 binary PBM/PGM/PPM plus P7 PAM (MAXVAL 1..=255 scaled; BLACKANDWHITE/GRAYSCALE/RGB/BLACKANDWHITE_ALPHA/GRAYSCALE_ALPHA/RGB_ALPHA; P4 padded rows; comments/whitespace; straight RGBA8); deterministic P6 PPM RGB8 encode dropping alpha; MAXVAL >255/16-bit, unknown PAM tuples, limits `unsupported`; malformed/truncated/trailing/bad-maxval/sample `decode`; probe container/format/codec `netpbm`, source `image_channels`, `image_color_type` |
 | PSD | Input/output <=256 MiB; side <=16,384 px (PSD format allows 30,000); pixels <=64 Mi; RGBA8 output <=256 MiB | PSD v1 composite decode: 8BPS signature, version 1 only (PSB v2 typed `unsupported`), zero reserved bytes, 1..=56 channels, 8/16-bit depth, RGB/Grayscale/CMYK modes (bitmap/indexed/duotone/Lab/multichannel typed `unsupported`), bounds-skipped color mode/resources/layer sections (flattened composite only, no layer decode/edit), Raw and PackBits RLE planar data with strict row-table/overflow/trailing checks (ZIP/other typed `unsupported`), high-byte 16-bit normalization, straight-alpha channel convention (RGB 4/grayscale 2/CMYK 5; extra channels ignored opaque), naive CMYK->RGB; deterministic minimal PSD v1 RGB8/RGBA8 Raw encode (3 opaque/4 straight alpha) lossless roundtrip; malformed/truncated/trailing/overflow `decode`, unsupported/limits `unsupported`; probe container/format/codec `psd`, `image_bits_per_channel`/`image_channels`/`image_color_type`/`image_color_mode`/`image_compression` |
 | VP8 IVF | <=100,000 frames; side <=16,384; <=64 Mi pixels/frame; encoded <=512 MiB; decoded RGBA <=8 GiB (`MAX_NATIVE_DECODED_BYTES`) | BT.709 limited 8-bit 4:2:0; alpha ignored; even/16-padded with visible crop; quality 1..=100 bpp mapping; every frame one packet; exact rational fps; deterministic |
@@ -1714,7 +1775,7 @@ optional AAC-LC/HE-AAC v1 audio metadata.
 
 `codec capabilities --json` (global, no session, non-mutating) is the
 authoritative machine-readable description: supported formats (including
-PNG 16-bit APIs/limits, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster, SGI RGB, XWD, PICT, DPX, Cineon, EMF, WMF, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIF/HEIC, QOI, JPEG XL (decode-only), Netpbm, PSD, Ogg Opus, Ogg Vorbis, Ogg FLAC encode/decode, FLAC-in-MP4/M4A encode/decode, ALAC-in-MP4/M4A encode/decode, Opus-in-MP4/M4A encode/decode (`opus-mp4`), VP8/AV1 IVF, AV1-in-MP4 (`av1-mp4`), raw
+PNG 16-bit APIs/limits, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, Sun Raster, SGI RGB, XWD, PICT, DPX, Cineon, EMF, WMF, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIF/HEIC, QOI, JPEG XL (decode-only), JPEG 2000 (decode + deterministic lossless JP2/J2K encode), Netpbm, PSD, Ogg Opus, Ogg Vorbis, Ogg FLAC encode/decode, FLAC-in-MP4/M4A encode/decode, ALAC-in-MP4/M4A encode/decode, Opus-in-MP4/M4A encode/decode (`opus-mp4`), VP8/AV1 IVF, AV1-in-MP4 (`av1-mp4`), raw
 
 H.264 Annex-B, HEVC, ProRes, Ogg Theora, HE-AAC ADTS, WebP lossy/animated,
 MP3 CBR/VBR, extended FLAC 8/16/24/32-bit, raw AC-3 and E-AC-3 decode-only
@@ -1826,10 +1887,10 @@ mapping.
 `asset import`, `asset relink`, and `project validate` accept these extensions:
 
 ```text
-png  gif  webp  jpg  jpeg  bmp  dds  ktx2  tga  ico  cur  xbm  xpm  pcx  pict  pct  dpx  cin  xwd  ras  sun  sgi  rgb  bw  rgba  tif  tiff  exr  hdr  pic  icns  avif  heic  heif  qoi  jxl  pnm  ppm  pgm  pbm  pam  psd  glb  gltf  mp4  mkv  webm  avi  mov  ogv  ivf  h264  hevc  h265  ts  flv  wav  mp3  flac  aiff  aif  aifc  caf  ac3  ec3  wv  ogg  oga  opus  m4a
+png  gif  webp  jpg  jpeg  bmp  dds  ktx2  tga  ico  cur  xbm  xpm  pcx  pict  pct  dpx  cin  xwd  ras  sun  sgi  rgb  bw  rgba  tif  tiff  exr  hdr  pic  icns  avif  heic  heif  qoi  jxl  jp2  j2k  j2c  jph  pnm  ppm  pgm  pbm  pam  psd  glb  gltf  mp4  mkv  webm  avi  mov  ogv  ivf  h264  hevc  h265  ts  flv  wav  mp3  flac  aiff  aif  aifc  caf  ac3  ec3  wv  ogg  oga  opus  m4a
 ```
 
-- `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `cur`, `xbm`, `xpm`, `pcx`, `pict`, `pct`, `dpx`, `cin`, `xwd`, `ras`, `sun`, `sgi`, `rgb`, `bw`, `rgba`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`, `qoi`, `jxl`, `pnm`, `ppm`, `pgm`, `pbm`, `pam`, `psd`: image assets. PNG assets use the bounded native PNG codec decoder (`decode_png`: all bit depths including 16-bit gray/GA/RGB/RGBA are normalized to RGBA8, 16-bit samples take the high byte, Adam7 deinterlaces, alpha/tRNS preserved); BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT, XWD, Sun Raster, SGI RGB, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIF/HEIC, QOI, JPEG XL, Netpbm, and PSD are still images decoded to RGBA8; DDS assets report kind `image_dds` and decode the documented legacy/DXT1/DXT3/DXT5/BC5/DX10 top-level-mip subset; KTX2 assets report kind `image_ktx2` and decode the documented uncompressed R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB top-level-mip subset; EXR and HDR use the documented clamp + sRGB OETF conversion and encode/linearization rules, ICNS selects one entry deterministically, AVIF decodes a still `av01` primary item plus optional alpha auxiliary item (opaque `image_avif` assets render as still images; animated `avis` is unsupported), `.heic`/`.heif` assets report kind `image_heic`/`image_heif` and decode a single opaque `hvc1`/`hev1` HEVC Main 8-bit 4:2:0 still item (alpha auxiliary items and sequences unsupported), `.qoi` assets report kind `image_qoi` and decode lossless straight-alpha RGBA8, `.jxl` assets report kind `image_jxl` and decode JPEG XL keyframe 0 (raw codestream or box container) to straight-alpha RGBA8 with orientation applied, sRGB color request, and first-alpha handling (decode-only; no encode), and `.cur` assets report kind `image_cur` and decode CUR (type 2, hotspot validated and ignored for rendering) to RGBA8; `.xbm` assets report kind `image_xbm` and decode strict XBM text (1 = opaque black, 0 = transparent); `.xpm` assets report kind `image_xpm` and decode strict XPM3 palette subset to straight-alpha RGBA8, `.pcx` assets report kind `image_pcx` and decode the documented ZSoft PCX raw/RLE, indexed 16/256-color, 3-plane RGB, and 4-plane straight RGBA layouts to RGBA8, `.pict`/`.pct` assets report kind `image_pict` and decode the documented QuickDraw PICT v1/v2 bitmap/indexed/direct subset to RGBA8, `.ras`/`.sun` assets report kind `image_sunraster` and decode the documented Sun Raster raw/RLE, depth 1/8/24/32, and equal-RGB colormap subset to opaque RGBA8, `.sgi`/`.rgb`/`.bw`/`.rgba` assets report kind `image_sgi` and decode the documented SGI RGB verbatim/RLE 8-bit 1..=4-channel subset (bottom-to-top planar rows, straight alpha for 2/4-channel data, opaque 1/3-channel) to RGBA8, `.xwd` assets report kind `image_xwd` and decode the documented XWD v7 ZPixmap/XYBitmap/XYPixmap, masks/indexed/grayscale subset to opaque RGBA8, and `.pnm`/`.ppm`/`.pgm`/`.pbm`/`.pam` assets report kind `image_netpbm` and decode P1-P7 Netpbm to RGBA8 (deterministic P6 PPM encode drops alpha), and `.psd` assets report kind `image_psd` and decode flattened PSD v1 composite images (RGB/Grayscale/CMYK, 8/16-bit, Raw/RLE) to straight-alpha RGBA8. PNG/JPEG and
+- `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `cur`, `xbm`, `xpm`, `pcx`, `pict`, `pct`, `dpx`, `cin`, `xwd`, `ras`, `sun`, `sgi`, `rgb`, `bw`, `rgba`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`, `qoi`, `jxl`, `jp2`, `j2k`, `j2c`, `jph`, `pnm`, `ppm`, `pgm`, `pbm`, `pam`, `psd`: image assets. PNG assets use the bounded native PNG codec decoder (`decode_png`: all bit depths including 16-bit gray/GA/RGB/RGBA are normalized to RGBA8, 16-bit samples take the high byte, Adam7 deinterlaces, alpha/tRNS preserved); BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT, XWD, Sun Raster, SGI RGB, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIF/HEIC, QOI, JPEG XL, JPEG 2000, Netpbm, and PSD are still images decoded to RGBA8; DDS assets report kind `image_dds` and decode the documented legacy/DXT1/DXT3/DXT5/BC5/DX10 top-level-mip subset; KTX2 assets report kind `image_ktx2` and decode the documented uncompressed R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB top-level-mip subset; EXR and HDR use the documented clamp + sRGB OETF conversion and encode/linearization rules, ICNS selects one entry deterministically, AVIF decodes a still `av01` primary item plus optional alpha auxiliary item (opaque `image_avif` assets render as still images; animated `avis` is unsupported), `.heic`/`.heif` assets report kind `image_heic`/`image_heif` and decode a single opaque `hvc1`/`hev1` HEVC Main 8-bit 4:2:0 still item (alpha auxiliary items and sequences unsupported), `.qoi` assets report kind `image_qoi` and decode lossless straight-alpha RGBA8, `.jxl` assets report kind `image_jxl` and decode JPEG XL keyframe 0 (raw codestream or box container) to straight-alpha RGBA8 with orientation applied, sRGB color request, and first-alpha handling (decode-only; no encode), `.jp2`/`.j2k`/`.j2c`/`.jph` assets report kind `image_jpeg2000` and decode JP2/JPH files or raw J2K codestreams (frame 0 of the single codestream, strict trailing/ihdr-SIZ checks, .jph decode-only) to straight-alpha RGBA8, and `.cur` assets report kind `image_cur` and decode CUR (type 2, hotspot validated and ignored for rendering) to RGBA8; `.xbm` assets report kind `image_xbm` and decode strict XBM text (1 = opaque black, 0 = transparent); `.xpm` assets report kind `image_xpm` and decode strict XPM3 palette subset to straight-alpha RGBA8, `.pcx` assets report kind `image_pcx` and decode the documented ZSoft PCX raw/RLE, indexed 16/256-color, 3-plane RGB, and 4-plane straight RGBA layouts to RGBA8, `.pict`/`.pct` assets report kind `image_pict` and decode the documented QuickDraw PICT v1/v2 bitmap/indexed/direct subset to RGBA8, `.ras`/`.sun` assets report kind `image_sunraster` and decode the documented Sun Raster raw/RLE, depth 1/8/24/32, and equal-RGB colormap subset to opaque RGBA8, `.sgi`/`.rgb`/`.bw`/`.rgba` assets report kind `image_sgi` and decode the documented SGI RGB verbatim/RLE 8-bit 1..=4-channel subset (bottom-to-top planar rows, straight alpha for 2/4-channel data, opaque 1/3-channel) to RGBA8, `.xwd` assets report kind `image_xwd` and decode the documented XWD v7 ZPixmap/XYBitmap/XYPixmap, masks/indexed/grayscale subset to opaque RGBA8, and `.pnm`/`.ppm`/`.pgm`/`.pbm`/`.pam` assets report kind `image_netpbm` and decode P1-P7 Netpbm to RGBA8 (deterministic P6 PPM encode drops alpha), and `.psd` assets report kind `image_psd` and decode flattened PSD v1 composite images (RGB/Grayscale/CMYK, 8/16-bit, Raw/RLE) to straight-alpha RGBA8. PNG/JPEG and
   single-frame GIF/WebP are still images. Multi-frame GIF and WebP are stored
   in the engine `AssetMap` as animated images with all composited RGBA frames,
   per-frame millisecond delays, and loop metadata; `image()` still returns the
@@ -1890,7 +1951,7 @@ ninocut codec capabilities --json
 ninocut codec hardware --json
 
 # probe magic bytes/container; labels include png, png-sequence, gif, webp, jpeg,
-# bmp, dds, ktx2, tga, ico, cur, xbm, xpm, pcx, pict, dpx, cineon, emf, wmf, xwd, sunraster, sgi, tiff, exr, hdr, icns, avif, heif, qoi, jxl, netpbm, psd, wav, aiff, aifc, caf, ac3, eac3, wavpack, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora,
+# bmp, dds, ktx2, tga, ico, cur, xbm, xpm, pcx, pict, dpx, cineon, emf, wmf, xwd, sunraster, sgi, tiff, exr, hdr, icns, avif, heif, qoi, jxl, jpeg2000, netpbm, psd, wav, aiff, aifc, caf, ac3, eac3, wavpack, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora,
 # webm, matroska, ivf-vp8, ivf-av1, h264, hevc, mpegts, flv, prores, unknown
 ninocut codec probe .\media.ogv --session-id <ID> --json
 
@@ -2006,14 +2067,14 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   `image_bits_per_channel`/`image_color_type` (IHDR bit depth and color type), additive DDS
   `video_bits_per_pixel`/`video_pixel_format`/`image_compression` (`raw`, `bc1`..`bc5`, `bc6h`, or `bc7`), additive KTX2
   `image_vk_format`/`image_type_size`/`image_mip_levels`/`video_pixel_format`/`image_compression` (`raw`, `bc1`, `bc3`, `bc4`, `bc5`, `bc6h`, `bc7`, `etc2`, or `etc2a`), additive
-  `image_channels` (QOI 3|4; JPEG XL color + Black + alpha channels; PCX 1 indexed/3 rgb/4 rgba; PICT 1 grayscale-indexed/3 rgb/4 rgba; Sun Raster 1 for 1/8-bit, 3 for 24-bit, 4 for 32-bit; SGI RGB 1/2/3/4; XWD 3 rgb/1 indexed-grayscale; Netpbm source
+  `image_channels` (QOI 3|4; JPEG XL color + Black + alpha channels; JPEG 2000 component count; PCX 1 indexed/3 rgb/4 rgba; PICT 1 grayscale-indexed/3 rgb/4 rgba; Sun Raster 1 for 1/8-bit, 3 for 24-bit, 4 for 32-bit; SGI RGB 1/2/3/4; XWD 3 rgb/1 indexed-grayscale; Netpbm source
   component count; PSD header channel count), `image_colorspace` (QOI
-  `srgb`|`linear`; JPEG XL `rgb`|`gray`|`xyb`|`unknown`|`cmyk`; null for other formats),
+  `srgb`|`linear`; JPEG XL `rgb`|`gray`|`xyb`|`unknown`|`cmyk`; JPEG 2000 `rgb`|`gray`|`ycbcr`|`unspecified`; null for other formats),
   `image_color_mode` (PSD `rgb`/`grayscale`/`cmyk`; null for other formats),
   `image_compression` (PSD `raw`/`rle`, PCX `raw`/`rle`, Sun Raster `raw`/`rle`, SGI RGB `raw`/`rle`, XWD `raw`, PICT `raw`/`packbits`; null for other
   formats), and optional
   `video_codec`/`audio_codec` labels (`video_codec`: png/gif/webp/jpeg/bmp/
-  dds/ktx2/tga/ico/cur/xbm/xpm/pcx/pict/dpx/cineon/emf/wmf/xwd/sunraster/sgi/tiff/exr/hdr/icns/avif/heif/qoi/jxl/netpbm/psd/mjpeg/h264/vp9/vp8/av1/hevc/prores/theora;
+  dds/ktx2/tga/ico/cur/xbm/xpm/pcx/pict/dpx/cineon/emf/wmf/xwd/sunraster/sgi/tiff/exr/hdr/icns/avif/heif/qoi/jxl/jpeg2000/netpbm/psd/mjpeg/h264/vp9/vp8/av1/hevc/prores/theora;
   DDS adds additive `video_bits_per_pixel`, `video_pixel_format`, and `image_compression`;
   KTX2 adds `video_bits_per_pixel`, `video_pixel_format`, and `image_compression`; `audio_codec`:
   pcm/float/mp3/flac/alac/aac/opus/vorbis/ac3/eac3/wavpack). Fields are absent or null when they cannot be derived;
@@ -2037,7 +2098,12 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   `grayscale_alpha`/`cmyk`/`cmyk_alpha`), `image_channels` (color + Black +
   alpha), `image_colorspace` (`rgb`/`gray`/`xyb`/`unknown`/`cmyk`), and
   `frame_count: 1` for non-animated inputs (omitted when animation metadata is
-  present). Netpbm stills report container/format `netpbm`, codec
+  present). JPEG 2000 stills report container/format/codec `jpeg2000`,
+  width/height, `has_video: true`, `frame_count: 1`, `image_bits_per_channel`
+  (SIZ precision, 1..=16), `image_channels` (component count),
+  `image_color_type` (`grayscale`/`grayscale_alpha`/`rgb`/`rgba`/`indexed`/
+  `yuv`/`yuva`), and `image_colorspace` (`rgb`/`gray`/`ycbcr`/
+  `unspecified`). Netpbm stills report container/format `netpbm`, codec
   `netpbm`, dimensions, `image_bits_per_channel: 8`, source
   `image_channels`, `image_color_type` (`blackandwhite`/`grayscale`/`rgb`/
   `blackandwhite_alpha`/`grayscale_alpha`/`rgba`), and `frame_count: 1`.
@@ -2173,6 +2239,23 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   opaque, channels 4 preserving straight alpha); malformed/truncated/trailing/
   end-marker input fails typed `invalid_argument` (`decode`) and limits fail
   typed `not_implemented` (`unsupported`); QOI is not a render output extension.
+- `jpeg2000`: JPEG 2000 stills are handled through `codec convert` (source
+  `.jp2`/`.j2k`/`.j2c`/`.jph` or signature-detected JP2/J2K/JPH; targets
+  `.jp2` writing deterministic lossless JP2, `.j2k`/`.j2c` writing a bare
+  Annex A codestream, and `.jph` rejected typed `invalid_argument` because
+  JPEG 2000 v1 never encodes HTJ2K), `codec frames` (one PNG frame;
+  `--audio` rejected), `codec probe` (format `jpeg2000`, metadata above), and
+  engine `.jp2`/`.j2k`/`.j2c`/`.jph` image assets (`image_jpeg2000`).
+  Decode normalizes frame 0 to straight-alpha RGBA8 (gray/RGB opaque,
+  RGBA/opacity straight with premultiplied alpha un-premultiplied, palette
+  expanded, YCbCr via signalled H.273/sYCC, 1-16-bit rounding) and supports
+  lossless 5-3 and lossy 9-7 streams; malformed/truncated/trailing/bad-box/
+  `ihdr`-`SIZ`-mismatch input fails typed `invalid_argument` (`decode`),
+  while signed/mixed-precision/>16-bit/unsupported layouts/coding tools and
+  limits (16,384 side, 64 Mi pixels, 256 MiB input/output, 512 MiB working
+  set) fail typed `not_implemented` (`unsupported`); `.jph` is decode-only and
+  JPEG 2000 is not a render output extension.
+- `jxl`: JPEG XL stills are handled through `codec convert` (source `.jxl`
 - `jxl`: JPEG XL stills are handled through `codec convert` (source `.jxl`
   or signature-detected raw codestream/box container only; `.jxl` output is
   rejected typed `invalid_argument` because JPEG XL v1 is decode-only),
@@ -2311,12 +2394,12 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   exact.
 - `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis|flac|alac] [--bit-depth 8|16] [--hotspot x,y]`:
   single-file conversion with target selected by extension. Image inputs are
-  PNG/JPEG/WebP/GIF (first frame)/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb/.bw/.rgba)/XWD (.xwd)/PICT (.pict/.pct)/DPX (.dpx)/Cineon (.cin)/EMF (.emf)/WMF (.wmf)/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF/HEIC/HEIF/QOI/JPEG XL (.jxl decode-only; not a target)/Netpbm (P1-P7 magic)/PSD (composite) and targets are
-  PNG/JPEG/WebP/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/PICT (`.pict`/`.pct`, deterministic 512-byte-padded PICT v2 DirectBitsRect 32-bit packType 4 planar PackBits RGB dropping alpha; decode v1/v2 Bits/PackBits/DirectBits Rect+Rgn, 1-bit BitMap, 1/2/4/8 indexed, 16/24/32 direct packTypes 0/1/2/3/4, regions, clipping/crop/scaling; malformed decode, unsupported opcodes/layouts typed and limits unsupported; probe pict)/Sun Raster (.ras/.sun)/SGI RGB (targets `.sgi`/`.rgb` only, deterministic verbatim storage 0 bpc=1 dimension 3 zsize=3 RGB planar bottom-to-top dropping alpha; decode accepts 1..=4 channels and RLE)/XWD (`.xwd`, deterministic big-endian XWD v7 header with `byte_order` 0 (LSBFirst pixel words) ZPixmap TrueColor 32 bpp depth 24 dropping alpha; decode ZPixmap 1/8/16/24/32, XYBitmap, XYPixmap, masks/indexed/grayscale and ignored TrueColor tables; unsupported variants typed)/PICT (`.pict`/`.pct`, deterministic 512-byte-padded PICT v2 DirectBitsRect 32-bit packType 4 planar PackBits RGB dropping alpha; decode 512-padded/`PICT`-prefixed/trimmed v1/v2, Bits/PackBits/DirectBits Rect+Rgn, 1-bit BitMap, 1/2/4/8-bit indexed, 16/24/32-bit direct packTypes 0/1/2/3/4, regions, clipping/crop/scaling; strict malformed decode, unsupported opcodes/layouts/limits typed)/DPX (`.dpx`, deterministic big-endian `SDPX` V2.0 10-bit RGB filled Method A raw at offset 2048 dropping alpha; decode Luma/RGB/RGBA/ABGR 8/10/16-bit packed/filled, typed unsupported for multi-element/RLE/YCbCr/unsupported descriptors/packing/limits)/Cineon (`.cin`, deterministic big-endian V4.5 10-bit RGB packing 5 raw at offset 2048 dropping alpha; decode strict 1024-byte headers, 3-channel 10-bit RGB words with validated padding, typed unsupported for other bit sizes/channels/packing/interleave/sign/sense/limits)/EMF (`.emf`, deterministic 108-byte Extension2 header + `EMR_STRETCHDIBITS` + `EMR_EOF` dropping alpha; decode strict header/records/EOF and raster subset onto opaque white, typed unsupported for other records/ROPs/usage/blends/transforms/compressed DIBs/no-raster/limits)/WMF (`.wmf`, deterministic placeable + 18-byte standard header + `META_STRETCHDIB` 0x0F43 + `META_EOF` dropping alpha; decode strict headers/records/`META_EOF` and raster subset onto opaque white, typed unsupported for without-bitmap blits/other functions/ROPs/usage/compressed DIBs/no-raster/version 0x0100/limits)/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`, linearized from the
+  PNG/JPEG/WebP/GIF (first frame)/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb/.bw/.rgba)/XWD (.xwd)/PICT (.pict/.pct)/DPX (.dpx)/Cineon (.cin)/EMF (.emf)/WMF (.wmf)/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF/HEIC/HEIF/QOI/JPEG XL (.jxl decode-only; not a target)/JPEG 2000 (`.jp2`/`.j2k`/`.j2c`/`.jph` decode; `.jph` is not a target)/Netpbm (P1-P7 magic)/PSD (composite) and targets are
+  PNG/JPEG/WebP/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/JPEG 2000 (`.jp2`/`.j2k`/`.j2c`, deterministic lossless JP2 or raw J2K; `.jph` target rejected decode-only; probe `jpeg2000`)/PICT (`.pict`/`.pct`, deterministic 512-byte-padded PICT v2 DirectBitsRect 32-bit packType 4 planar PackBits RGB dropping alpha; decode v1/v2 Bits/PackBits/DirectBits Rect+Rgn, 1-bit BitMap, 1/2/4/8 indexed, 16/24/32 direct packTypes 0/1/2/3/4, regions, clipping/crop/scaling; malformed decode, unsupported opcodes/layouts typed and limits unsupported; probe pict)/Sun Raster (.ras/.sun)/SGI RGB (targets `.sgi`/`.rgb` only, deterministic verbatim storage 0 bpc=1 dimension 3 zsize=3 RGB planar bottom-to-top dropping alpha; decode accepts 1..=4 channels and RLE)/XWD (`.xwd`, deterministic big-endian XWD v7 header with `byte_order` 0 (LSBFirst pixel words) ZPixmap TrueColor 32 bpp depth 24 dropping alpha; decode ZPixmap 1/8/16/24/32, XYBitmap, XYPixmap, masks/indexed/grayscale and ignored TrueColor tables; unsupported variants typed)/PICT (`.pict`/`.pct`, deterministic 512-byte-padded PICT v2 DirectBitsRect 32-bit packType 4 planar PackBits RGB dropping alpha; decode 512-padded/`PICT`-prefixed/trimmed v1/v2, Bits/PackBits/DirectBits Rect+Rgn, 1-bit BitMap, 1/2/4/8-bit indexed, 16/24/32-bit direct packTypes 0/1/2/3/4, regions, clipping/crop/scaling; strict malformed decode, unsupported opcodes/layouts/limits typed)/DPX (`.dpx`, deterministic big-endian `SDPX` V2.0 10-bit RGB filled Method A raw at offset 2048 dropping alpha; decode Luma/RGB/RGBA/ABGR 8/10/16-bit packed/filled, typed unsupported for multi-element/RLE/YCbCr/unsupported descriptors/packing/limits)/Cineon (`.cin`, deterministic big-endian V4.5 10-bit RGB packing 5 raw at offset 2048 dropping alpha; decode strict 1024-byte headers, 3-channel 10-bit RGB words with validated padding, typed unsupported for other bit sizes/channels/packing/interleave/sign/sense/limits)/EMF (`.emf`, deterministic 108-byte Extension2 header + `EMR_STRETCHDIBITS` + `EMR_EOF` dropping alpha; decode strict header/records/EOF and raster subset onto opaque white, typed unsupported for other records/ROPs/usage/blends/transforms/compressed DIBs/no-raster/limits)/WMF (`.wmf`, deterministic placeable + 18-byte standard header + `META_STRETCHDIB` 0x0F43 + `META_EOF` dropping alpha; decode strict headers/records/`META_EOF` and raster subset onto opaque white, typed unsupported for without-bitmap blits/other functions/ROPs/usage/compressed DIBs/no-raster/version 0x0100/limits)/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`, linearized from the
   RGBA8 conversion)/Radiance HDR (`.hdr`/`.pic`, linearized from RGBA8)/ICNS
   (`.icns`, square sides 16/32/64/128/256/512/1024)/AVIF (`.avif`, quality 1..=100
   default 80)/HEIF/HEIC (`.heic`/`.heif`, quality 1..=100 default 80, opaque
-  frames only)/QOI (`.qoi`, deterministic lossless)/Netpbm (`.ppm`/`.pnm`,
+  frames only)/JPEG 2000 (`.jp2`/`.j2k`/`.j2c`, deterministic lossless JP2 or raw J2K via `oxideav-jpeg2000` 0.0.22 reversible 5-3/MCT/3 levels/1 layer/LRCP, alpha preserved; `.jph` target rejected decode-only; probe `jpeg2000`)/QOI (`.qoi`, deterministic lossless)/Netpbm (`.ppm`/`.pnm`,
   deterministic binary PPM P6 RGB8 dropping alpha)/PSD (`.psd`, deterministic
   minimal PSD v1 RGB8/RGBA8 preserving alpha)/CUR (`.cur`, hotspot PNG-compressed
   RGBA8 entry for sides 1..=256; `--hotspot x,y` decimal coordinates validated

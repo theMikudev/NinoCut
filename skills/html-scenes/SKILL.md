@@ -778,8 +778,8 @@ M19 engine features are integrated as follows:
   validated JSON (complete Node/AnimationClip/Keyframe serialization) in one
   atomic save.
 - **M24-M26 asset/render coverage:** accepted asset extensions include
-  `png`, `gif`, `webp`, `jpg`, `jpeg`, `avif`, `heic`, `heif`, `qoi`, `pnm`, `ppm`, `pgm`, `pbm`, `pam`, `psd`, `glb`, `gltf`, `mp4`, `webm`,
-  `avi`, `wav`, `mp3`, `ac3`, `ec3`, `wv`, `flac`, `ogg`, `oga`, `opus`; PNG/JPEG/HEIC/HEIF/QOI/JPEG XL/Netpbm/PSD and single-frame
+  `png`, `gif`, `webp`, `jpg`, `jpeg`, `avif`, `heic`, `heif`, `qoi`, `jp2`, `j2k`, `j2c`, `jph`, `pnm`, `ppm`, `pgm`, `pbm`, `pam`, `psd`, `glb`, `gltf`, `mp4`, `webm`,
+  `avi`, `wav`, `mp3`, `ac3`, `ec3`, `wv`, `flac`, `ogg`, `oga`, `opus`; PNG/JPEG/HEIC/HEIF/QOI/JPEG XL/JPEG 2000 (`.jp2`/`.j2k`/`.j2c`/`.jph`; `.jph` decode-only)/Netpbm/PSD and single-frame
   GIF/WebP are still, multi-frame GIF/WebP store all frames/timing and animate
   deterministically on image nodes and timeline image clips (HTML frame export
   selects the timed frame; HTML markup URL images remain unsupported). Render

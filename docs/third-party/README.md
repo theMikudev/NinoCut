@@ -10,5 +10,6 @@ and `Cargo.lock`.
 | `exr` (johannesvollmer/exrs) | 1.74.3 | BSD-3-Clause | [exr-BSD-3-Clause.md](exr-BSD-3-Clause.md) |
 | `bcdec` (BC6H/BC7 decoder reference) | 0.985 | MIT OR Unlicense | [bcdec-MIT-Unlicense.txt](bcdec-MIT-Unlicense.txt) |
 | `jxl-oxide` (pure-Rust JPEG XL decoder and `jxl-*` workspace crates) | 0.12.6 | MIT OR Apache-2.0 | [jxl-oxide-MIT-APACHE.txt](jxl-oxide-MIT-APACHE.txt) |
+| `oxideav-jpeg2000` (pure-Rust JPEG 2000 / JP2 / JPH decoder and encoder) | 0.0.22 | MIT | [oxideav-jpeg2000-MIT.txt](oxideav-jpeg2000-MIT.txt) |
 | `filmcraft-ac3` (pure-Rust AC-3 / E-AC-3 decoder) | 0.9.0 | MIT OR Apache-2.0 | [filmcraft-ac3-MIT-APACHE.txt](filmcraft-ac3-MIT-APACHE.txt) |
 | `wavicle` (pure-Rust WavPack v5 decoder) | 0.1.0 | MIT OR Apache-2.0 | [wavicle-MIT-APACHE.txt](wavicle-MIT-APACHE.txt) |
