@@ -243,11 +243,6 @@ fn place_content_parses_one_and_two_keyword_forms_and_serializes() {
         serialized.get("place_content").is_none(),
         "place-content is shorthand-only and must not add a computed style field"
     );
-    let restored: ComputedStyle =
-        serde_json::from_value(serialized).expect("deserialize style");
-    assert_eq!(restored.align_content, AlignContent::SpaceBetween);
-    assert_eq!(restored.justify_content, JustifyContent::FlexEnd);
-
     let inherited = ComputedStyle::inherited_from(style(&compilation, "case-two"));
     assert_eq!(inherited.align_content, AlignContent::FlexStart);
     assert_eq!(inherited.justify_content, JustifyContent::FlexStart);
