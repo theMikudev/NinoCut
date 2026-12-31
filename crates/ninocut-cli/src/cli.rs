@@ -1256,6 +1256,7 @@ impl CodecCommand {
             Self::Mp3 { .. } => "codec.mp3",
             Self::Flac { .. } => "codec.flac",
             Self::Alac { .. } => "codec.alac",
+            Self::Mxf { .. } => "codec.mxf",
         }
     }
 }

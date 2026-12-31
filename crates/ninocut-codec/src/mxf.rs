@@ -779,7 +779,6 @@ fn seed_from_content(
 struct PlannedMxfAudio<'a> {
     channels: u16,
     sample_rate: u32,
-    sample_frames: u64,
     samples: &'a [i16],
 }
 
@@ -824,7 +823,6 @@ fn plan_mxf_audio(audio: &AudioBuffer) -> Result<PlannedMxfAudio<'_>, CodecError
     Ok(PlannedMxfAudio {
         channels,
         sample_rate,
-        sample_frames,
         samples: audio.samples(),
     })
 }
