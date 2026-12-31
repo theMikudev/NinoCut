@@ -932,9 +932,10 @@ fn place_content_flex_multi_line_behavior_and_non_flex_grid_noop() {
         "{:?}",
         single_line.diagnostics.as_slice()
     );
-    // Single-line flex ignores align-content but centers the main axis.
-    assert_position(&single_line, "a", 20.0, 0.0);
-    assert_position(&single_line, "b", 60.0, 0.0);
+    // Single-line flex ignores align-content; free 120 - 80 - 10 gap = 30,
+    // so center offsets by 15 and the gap sits between the 40px items.
+    assert_position(&single_line, "a", 15.0, 0.0);
+    assert_position(&single_line, "b", 65.0, 0.0);
 
     let block = compile_html(
         r#"
