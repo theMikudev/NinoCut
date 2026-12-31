@@ -254,7 +254,7 @@ fn grid_item_align_default_output_is_pixel_identical() {
             </div></body>"#
         )
     };
-    let (base_scene, _, base) = render_markup(&cpu, "grid-item-default-base", &markup(""), size);
+    let (_base_scene, _, base) = render_markup(&cpu, "grid-item-default-base", &markup(""), size);
     assert_pixel_near(&base.frame, 30, 10, [255, 0, 0, 255], 2, "stretch auto width a");
     assert_pixel_near(&base.frame, 75, 10, [0, 0, 0, 255], 2, "fixed b leading margin");
     assert_pixel_near(&base.frame, 85, 10, [0, 255, 0, 255], 2, "fixed b border box");

@@ -947,7 +947,7 @@ fn grid_item_align_inline_keywords_position_margin_boxes_and_override_container(
     }
 
     let override_html = r#"<div id="grid"><div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div></div>"#;
-    let override = compile_html(
+    let overridden = compile_html(
         override_html,
         r#"
         html, body { margin: 0; }
@@ -958,10 +958,10 @@ fn grid_item_align_inline_keywords_position_margin_boxes_and_override_container(
         #d { justify-self: center; }
         "#,
     );
-    assert!(override.diagnostics.is_empty(), "{:?}", override.diagnostics.as_slice());
+    assert!(overridden.diagnostics.is_empty(), "{:?}", overridden.diagnostics.as_slice());
     for (id, margin_x) in [("a", 0.0), ("b", 140.0), ("c", 240.0), ("d", 320.0)] {
-        assert_margin_box(&override, id, margin_x, 0.0, 60.0, 26.0);
-        assert_position(&override, id, margin_x + 15.0, 8.0);
+        assert_margin_box(&overridden, id, margin_x, 0.0, 60.0, 26.0);
+        assert_position(&overridden, id, margin_x + 15.0, 8.0);
     }
 }
 
