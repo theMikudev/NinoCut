@@ -1171,10 +1171,12 @@ pivot:
   `html_unsupported_property`. Duplicate declarations, `!important`, specificity,
   `var()`, and forced states use the existing cascade. Row flow takes columns
   from `grid-template-columns` (one `auto` column when empty) and grows
-  implicit `auto` rows; column flow is symmetric with rows from
-  `grid-template-rows` (one `auto` row when empty) and implicit `auto` columns,
-  with fixed/percent/fr/auto track sizing, gaps, spans, intrinsic auto sizing,
-  and nested grids/flex. Auto-placement uses order-modified document order:
+  implicit rows; column flow is symmetric with rows from
+  `grid-template-rows` (one `auto` row when empty) and implicit columns, with
+  fixed/percent/fr/auto track sizing, gaps, spans, intrinsic auto sizing, and
+  nested grids/flex; implicit tracks use the cyclic `grid-auto-rows`/
+  `grid-auto-columns` patterns (initial `auto`). Auto-placement uses
+  order-modified document order:
   both-definite items are placed first and an overlap emits `html_layout_fallback`
   `"explicit grid placement overlaps; the item is auto-placed"` and falls back
   to auto-placement; partially definite items follow, respecting the definite
@@ -1193,6 +1195,66 @@ pivot:
   after 10000 columns"` (remaining items are skipped). Default row-sparse output
   stays pixel-identical. Limits: subgrid and other grid auto-flow features
   beyond this subset are not modeled. See the `html-scenes` skill.
+  CSS grid-auto-rows/grid-auto-columns v1 supports the non-inherited
+  `grid-auto-rows` and `grid-auto-columns` properties (initial `auto`, exposed
+  as cyclic `Vec<TrackSize>` patterns in
+  `ComputedStyle::grid_auto_rows`/`grid_auto_columns`; missing serialized
+  fields default to a single `auto`, and an empty legacy pattern behaves as
+  `auto`). Each value is one or more whitespace-separated track sizes:
+  case-insensitive `auto`, `min-content`, and `max-content` (all map to
+  `TrackSize::Auto`), non-negative `fr` values (`0fr`, `0.5fr`, `2fr`), fixed
+  `px`/`em`/`rem`/`%` dimensions or unitless `0`, and
+  `calc()`/`min()`/`max()`/`clamp()` expressions using the same math subset as
+  `grid-template-columns`/`grid-template-rows`. Empty, whitespace-only,
+  comma-separated/multiple-token groups, `none`, `repeat()`, `minmax()`,
+  unknown identifiers, and CSS-wide keywords
+  (`inherit`/`initial`/`unset`/`revert`/`revert-layer`, matching grid-template
+  track parsing) report `html_invalid_value` (`"expected a track size"` or
+  `"expected one track size"`); negative `fr` reports `html_invalid_value`
+  (`"fr values must not be negative"`); a pattern longer than 10,000 entries
+  reports `html_invalid_value` (`"accepts at most 10000 track sizes"`).
+  Non-length dimensions/units (such as `10vw`) and unitless non-zero numbers
+  report `html_unsupported_value` (`"unsupported track size"`), and
+  unsupported units/functions inside math expressions report
+  `html_unsupported_value` following the calc diagnostics. All errors fall
+  back to the previous declaration or initial `auto`, and supported values
+  never emit `html_unsupported_property`. Duplicate declarations,
+  `!important`, specificity, `var()`, and forced states use the existing
+  cascade. Layout keeps explicit template track sizes and uses a pattern entry
+  for each implicit track in the auto-flow direction: the first track after
+  the explicit template (zero-based implicit index 0) uses pattern entry 0,
+  and subsequent implicit tracks cycle `pattern[implicit_index % len]`. Row
+  flow grows implicit rows using `grid-auto-rows`; column flow grows implicit
+  columns using `grid-auto-columns`. An empty fixed-axis template uses pattern
+  entry 0 for its single track (row flow with empty `grid-template-columns`
+  uses `grid-auto-columns[0]` for its single column; column flow with empty
+  `grid-template-rows` uses `grid-auto-rows[0]` for its single row); extra
+  pattern entries do not create fixed-axis tracks, and definite placements on
+  the fixed axis clamp/fall back using existing grid placement behavior. Empty
+  templates in the growing axis start their cyclic pattern at entry 0 (row
+  flow with empty `grid-template-rows` cycles `grid-auto-rows` across all
+  rows; column flow with empty `grid-template-columns` cycles
+  `grid-auto-columns`). Fixed tracks resolve columns against container content
+  width and rows against definite/available height like template tracks
+  (negative fixed sizes clamp to 0); `fr` tracks share free definite space
+  across all explicit plus implicit fr tracks on the axis; `auto` tracks use
+  existing intrinsic sizing (single-span item content/margins/padding/border
+  and multi-span deficit distribution across spanned auto tracks including
+  gaps). Placement, order-modified sequencing, dense/sparse packing, spans,
+  gaps, nested grids/flex, float/clear ignoring, out-of-flow children, and
+  CPU/GPU parity follow the existing grid implementation; `grid-auto-*` is a
+  layout no-op outside grid containers (the computed value is still exposed).
+  Grid layout applies no `justify-content`/`align-content` track offsets
+  (those alignment properties are implemented only for flex; grid tracks begin
+  at the content origin). Materialized nodes and HTML frame semantic export
+  use the resulting flattened layout positions/sizes and order-modified
+  sequence with no new grid warning or grid parity feature; semantic export
+  does not emit `grid-template-*`, `grid-auto-flow`, `grid-auto-rows`, or
+  `grid-auto-columns` CSS. Limits: 10,000 pattern entries per property at
+  parse time and `MAX_GRID_TRACKS` = 10,000 tracks per axis during layout with
+  the existing `html_layout_fallback` clamp/abort diagnostics; subgrid,
+  `repeat()`/`minmax()` in auto-track patterns, grid alignment, and non-grid
+  use are not modeled. See the `html-scenes` skill.
   CSS order v1 supports the non-inherited `order` property (initial `0`) with a
   single signed decimal integer within the `i32` range (`0`, `-1`, `+2`;
   `-2147483648..=2147483647`). Empty, malformed, floating-point, exponent,
@@ -1434,8 +1496,8 @@ pivot:
   computed line-height in pixels during layout),
   `text-decoration-thickness`/`text-underline-offset` (resolved against font
   size at cascade; negative offsets allowed, negative thickness rejected),
-  `grid-template-columns`/
-  `grid-template-rows` track sizes,
+  `grid-template-columns`/`grid-template-rows` and
+  `grid-auto-columns`/`grid-auto-rows` track sizes,
   `background-position`/`background-size`, and `font` shorthand
   size/line-height. The `inset` shorthand follows CSS one-to-four-value
   expansion to `top`/`right`/`bottom`/`left` like margin/padding

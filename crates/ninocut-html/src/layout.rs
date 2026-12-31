@@ -3331,13 +3331,15 @@ impl<'a> Engine<'a> {
 
         let mut columns = style.grid_template_columns.clone();
         let mut rows = style.grid_template_rows.clone();
+        let template_column_count = style.grid_template_columns.len();
+        let template_row_count = style.grid_template_rows.len();
         let column_count: usize;
         let row_count: usize;
         let placed: Vec<(BoxId, usize, usize, usize, usize)>;
 
         if column_flow {
             if rows.is_empty() {
-                rows.push(TrackSize::Auto);
+                rows.push(grid_auto_track(&style.grid_auto_rows, 0));
             }
             let mut fixed_rows = rows.len().max(1);
             if fixed_rows > MAX_GRID_TRACKS {
@@ -3598,7 +3600,8 @@ impl<'a> Engine<'a> {
                 growing_columns = MAX_GRID_TRACKS;
             }
             while columns.len() < growing_columns {
-                columns.push(TrackSize::Auto);
+                let implicit_index = columns.len().saturating_sub(template_column_count);
+                columns.push(grid_auto_track(&style.grid_auto_columns, implicit_index));
             }
             columns.truncate(growing_columns);
             column_count = growing_columns;
@@ -3606,7 +3609,7 @@ impl<'a> Engine<'a> {
             placed = placed_items;
         } else {
             if columns.is_empty() {
-                columns.push(TrackSize::Auto);
+                columns.push(grid_auto_track(&style.grid_auto_columns, 0));
             }
             let mut fixed_columns = columns.len().max(1);
             if fixed_columns > MAX_GRID_TRACKS {
@@ -3850,7 +3853,7 @@ impl<'a> Engine<'a> {
                 }
             }
 
-            let explicit_rows = style.grid_template_rows.len().max(1);
+            let explicit_rows = template_row_count.max(1);
             let mut final_rows = placed_items
                 .iter()
                 .map(|(_, _, _, row, span)| row.saturating_add(*span))
@@ -3865,7 +3868,8 @@ impl<'a> Engine<'a> {
                 final_rows = MAX_GRID_TRACKS;
             }
             while rows.len() < final_rows {
-                rows.push(TrackSize::Auto);
+                let implicit_index = rows.len().saturating_sub(template_row_count);
+                rows.push(grid_auto_track(&style.grid_auto_rows, implicit_index));
             }
             rows.truncate(final_rows);
             column_count = fixed_columns;
@@ -6358,6 +6362,17 @@ fn column_flow_column_slot_rows(
         row += 1;
     }
     None
+}
+
+/// Track size for an implicit track at a zero-based offset after the explicit
+/// template tracks. Patterns repeat cyclically; an empty pattern behaves as a
+/// single `auto` track for legacy serialized styles.
+fn grid_auto_track(pattern: &[TrackSize], implicit_index: usize) -> TrackSize {
+    if pattern.is_empty() {
+        TrackSize::Auto
+    } else {
+        pattern[implicit_index % pattern.len()].clone()
+    }
 }
 
 fn resolve_placement(

@@ -125,6 +125,8 @@ pub enum PropertyId {
     ColumnGap,
     GridTemplateColumns,
     GridTemplateRows,
+    GridAutoColumns,
+    GridAutoRows,
     GridAutoFlow,
     GridColumnStart,
     GridColumnEnd,
@@ -242,6 +244,8 @@ impl PropertyId {
             Self::ColumnGap => "column-gap",
             Self::GridTemplateColumns => "grid-template-columns",
             Self::GridTemplateRows => "grid-template-rows",
+            Self::GridAutoColumns => "grid-auto-columns",
+            Self::GridAutoRows => "grid-auto-rows",
             Self::GridAutoFlow => "grid-auto-flow",
             Self::GridColumnStart => "grid-column-start",
             Self::GridColumnEnd => "grid-column-end",
@@ -359,6 +363,8 @@ impl PropertyId {
             "column-gap" => Self::ColumnGap,
             "grid-template-columns" => Self::GridTemplateColumns,
             "grid-template-rows" => Self::GridTemplateRows,
+            "grid-auto-columns" => Self::GridAutoColumns,
+            "grid-auto-rows" => Self::GridAutoRows,
             "grid-auto-flow" => Self::GridAutoFlow,
             "grid-column-start" => Self::GridColumnStart,
             "grid-column-end" => Self::GridColumnEnd,
@@ -2987,6 +2993,32 @@ fn parse_track_list(components: &[Component], context: ResolveContext, property:
     Ok(PropertyValue::TrackList(tracks))
 }
 
+/// Maximum number of entries accepted in a `grid-auto-columns` or
+/// `grid-auto-rows` cyclic track pattern.
+const MAX_GRID_AUTO_TRACKS: usize = 10_000;
+
+fn parse_grid_auto_tracks(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<PropertyValue, ValueError> {
+    let groups = split_whitespace(components);
+    if groups.is_empty() {
+        return Err(ValueError::invalid(property, "expected a track size"));
+    }
+    if groups.len() > MAX_GRID_AUTO_TRACKS {
+        return Err(ValueError::invalid(
+            property,
+            format!("accepts at most {MAX_GRID_AUTO_TRACKS} track sizes"),
+        ));
+    }
+    let mut tracks = Vec::with_capacity(groups.len());
+    for group in groups {
+        tracks.push(parse_track(&group, context, property)?);
+    }
+    Ok(PropertyValue::TrackList(tracks))
+}
+
 fn parse_grid_placement(components: &[Component], property: &str) -> Result<GridPlacement, ValueError> {
     if let Some(component) = single(components) {
         if is_ident(component, "auto") {
@@ -4286,6 +4318,9 @@ pub(crate) fn parse_property(
         PropertyId::RowGap | PropertyId::ColumnGap => parse_dimension(components, context, name, false),
         PropertyId::GridTemplateColumns | PropertyId::GridTemplateRows => {
             parse_track_list(components, context, name)
+        }
+        PropertyId::GridAutoColumns | PropertyId::GridAutoRows => {
+            parse_grid_auto_tracks(components, context, name)
         }
         PropertyId::GridAutoFlow => parse_grid_auto_flow(components, name),
         PropertyId::GridColumnStart

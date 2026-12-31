@@ -512,6 +512,10 @@ fn default_outline_width() -> f32 {
     3.0
 }
 
+fn default_grid_auto_tracks() -> Vec<TrackSize> {
+    vec![TrackSize::Auto]
+}
+
 /// One corner radius.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Radius {
@@ -1952,6 +1956,16 @@ pub struct ComputedStyle {
     pub grid_template_columns: Vec<TrackSize>,
     /// Grid row tracks.
     pub grid_template_rows: Vec<TrackSize>,
+    /// Implicit grid column track sizes, cycled across implicit columns.
+    ///
+    /// Non-inherited; initial `auto` (a single [`TrackSize::Auto`] entry).
+    #[serde(default = "default_grid_auto_tracks")]
+    pub grid_auto_columns: Vec<TrackSize>,
+    /// Implicit grid row track sizes, cycled across implicit rows.
+    ///
+    /// Non-inherited; initial `auto` (a single [`TrackSize::Auto`] entry).
+    #[serde(default = "default_grid_auto_tracks")]
+    pub grid_auto_rows: Vec<TrackSize>,
     /// Grid auto-placement direction.
     pub grid_auto_flow: GridAutoFlow,
     /// Grid column placement.
@@ -2062,6 +2076,8 @@ impl ComputedStyle {
             column_gap: Dimension::Px(0.0),
             grid_template_columns: Vec::new(),
             grid_template_rows: Vec::new(),
+            grid_auto_columns: default_grid_auto_tracks(),
+            grid_auto_rows: default_grid_auto_tracks(),
             grid_auto_flow: GridAutoFlow::Row,
             grid_column: GridLine::default(),
             grid_row: GridLine::default(),

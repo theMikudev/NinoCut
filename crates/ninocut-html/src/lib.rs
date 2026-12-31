@@ -75,12 +75,13 @@
 //!   report \`invalid_value\`; CSS-wide keywords, functions, and unknown
 //!   identifiers report \`unsupported_value\`; both fall back to the previous
 //!   declaration or initial \`row\`, and supported values never report
-//!   \`unsupported_property\`. Row flow takes columns from
-//!   \`grid-template-columns\` (one \`auto\` column when empty) and grows
-//!   implicit \`auto\` rows; column flow is symmetric (rows from
-//!   \`grid-template-rows\`, one \`auto\` row when empty, implicit \`auto\`
-//!   columns) with fixed/percent/fr/auto sizing, gaps, spans, intrinsic auto
-//!   sizing, and nested grids/flex. Placement uses order-modified document
+//!   `unsupported_property`. Row flow takes columns from
+//!   `grid-template-columns` (one `auto` column when empty) and grows
+//!   implicit rows; column flow is symmetric (rows from
+//!   `grid-template-rows`, one `auto` row when empty, implicit columns)
+//!   with fixed/percent/fr/auto sizing, gaps, spans, intrinsic auto sizing,
+//!   and nested grids/flex. Implicit tracks use the cyclic
+//!   `grid-auto-rows`/`grid-auto-columns` patterns (initial `auto`). Placement uses order-modified document
 //!   order: both-definite items first (overlap reports \`layout_fallback\`
 //!   \`"explicit grid placement overlaps; the item is auto-placed"\` and the
 //!   item is auto-placed), then partially definite items respecting the
@@ -97,7 +98,49 @@
 //!   \`"grid auto-placement aborted after 10000 rows"\` or \`"grid auto-placement
 //!   aborted after 10000 columns"\` (remaining items are skipped). Row sparse
 //!   output stays pixel-identical to the previous default.
-//! * CSS \`order\` v1: non-inherited \`order\` (initial \`0\`) accepts a single
+//! * CSS grid-auto tracks v1: non-inherited `grid-auto-rows` and
+//!   `grid-auto-columns` (initial `auto`, exposed as cyclic
+//!   `ComputedStyle::grid_auto_rows`/`grid_auto_columns` `Vec<TrackSize>`
+//!   patterns; missing serialized fields default to a single `auto`, and an
+//!   empty legacy pattern behaves as `auto`). Each accepts one or more
+//!   whitespace-separated track sizes: case-insensitive `auto`,
+//!   `min-content`, and `max-content` (mapped to `TrackSize::Auto`),
+//!   non-negative `fr`, fixed `px`/`em`/`rem`/`%`/`0`, and
+//!   `calc()`/`min()`/`max()`/`clamp()` using the grid-template math
+//!   subset. Empty, malformed, comma-separated, `none`, `repeat()`,
+//!   `minmax()`, unknown identifiers, and CSS-wide keywords report
+//!   `invalid_value` (`"expected a track size"` or `"expected one track
+//!   size"`); negative `fr` reports `invalid_value` (`"fr values must not be
+//!   negative"`); more than 10,000 pattern entries report `invalid_value`
+//!   (`"accepts at most 10000 track sizes"`). Non-length units/numbers report
+//!   `unsupported_value` (`"unsupported track size"`), as do unsupported
+//!   math units/functions; all errors fall back to the previous declaration
+//!   or initial `auto`, and supported values never report
+//!   `unsupported_property`. Duplicate declarations, `!important`,
+//!   specificity, `var()`, and forced states use the existing cascade.
+//!   Explicit template tracks keep template sizes; implicit tracks in the
+//!   auto-flow direction use the pattern cyclically starting at zero-based
+//!   offset 0 for the first track after the explicit template
+//!   (`pattern[offset % len]`). Row flow grows implicit rows with
+//!   `grid-auto-rows`; column flow grows implicit columns with
+//!   `grid-auto-columns`. An empty fixed-axis template uses pattern entry 0
+//!   for its single track (extra entries do not create tracks), while an
+//!   empty growing-axis template starts its cyclic pattern at entry 0. Fixed
+//!   tracks resolve columns against content width and rows against
+//!   definite/available height like template tracks; `fr` tracks share free
+//!   definite space across all explicit plus implicit fr tracks; `auto`
+//!   tracks use existing intrinsic item/span/gap sizing. Spans, gaps, dense
+//!   and sparse flows, order-modified placement, nested grids/flex,
+//!   float/clear and out-of-flow rules, forced states, materialization,
+//!   semantic export flattened positions, and CPU/GPU parity follow the
+//!   existing grid implementation; non-grid containers ignore the properties
+//!   in layout, and grid layout has no `justify-content`/`align-content`
+//!   track offsets (those remain flex-only). Deterministic limits:
+//!   `MAX_GRID_TRACKS` = 10,000 tracks per axis with the existing
+//!   clamp/abort `layout_fallback` diagnostics; semantic export emits
+//!   flattened transforms/order only and no grid-template/grid-auto CSS or
+//!   new grid parity feature.
+//! * CSS `order` v1: non-inherited \`order\` (initial \`0\`) accepts a single
 //!   signed decimal integer within the \`i32\` range (\`0\`, \`-1\`, \`+2\`;
 //!   \`-2147483648..=2147483647\`). Empty, malformed, floating-point, exponent,
 //!   unit, percentage, multiple-token, and out-of-range values report
@@ -335,7 +378,8 @@
 //!   shorthands (absolute units only), `letter-spacing`, `word-spacing`, and
 //!   `text-indent` (signed absolute lengths; percentages rejected, including
 //!   inside `calc()` and math functions),
-//!   `grid-template-columns`/`grid-template-rows` track sizes,
+//!   `grid-template-columns`/`grid-template-rows` and
+//!   `grid-auto-columns`/`grid-auto-rows` track sizes,
 //!   `background-position`, `background-size`, `background-origin`,
 //!   `background-clip`, and `font` shorthand size/line-height.
 //!   `var()` substitutes before value parsing, so cascade variables and

@@ -352,6 +352,10 @@ fn apply_value(
         (PropertyId::GridTemplateRows, PropertyValue::TrackList(value)) => {
             style.grid_template_rows = value
         }
+        (PropertyId::GridAutoColumns, PropertyValue::TrackList(value)) => {
+            style.grid_auto_columns = value
+        }
+        (PropertyId::GridAutoRows, PropertyValue::TrackList(value)) => style.grid_auto_rows = value,
         (PropertyId::GridAutoFlow, PropertyValue::GridAutoFlow(value)) => style.grid_auto_flow = value,
         (PropertyId::GridColumnStart, PropertyValue::GridPlacement(value)) => {
             style.grid_column.start = value
