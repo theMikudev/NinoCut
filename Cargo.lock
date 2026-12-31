@@ -1245,6 +1245,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "08f8be9fae696d78e233591b4d57871c39f15ac0ac7445168356cda705efa499"
 
 [[package]]
+name = "filmcraft-dnx"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a3a59d559caf74b9281578f06015702bd402192198f71f5d41e7c6a9ec3592ab"
+dependencies = [
+ "filmcraft-bitstream",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "filmcraft-hevc"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2773,6 +2783,7 @@ dependencies = [
  "effectcraft-hevcenc",
  "exr",
  "filmcraft-ac3",
+ "filmcraft-dnx",
  "filmcraft-hevc",
  "filmcraft-prores",
  "flacenc",
