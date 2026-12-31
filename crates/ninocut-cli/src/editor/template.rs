@@ -65,7 +65,7 @@ const IMAGE_ASSET_EXTENSIONS: &[&str] = &[
     "pgm", "pbm", "pam", "psd",
 ];
 const VIDEO_ASSET_EXTENSIONS: &[&str] = &[
-    "mp4", "mkv", "webm", "avi", "mov", "ogv", "ivf", "h264", "hevc", "h265", "ts", "flv",
+    "mp4", "mkv", "webm", "avi", "mov", "mxf", "ogv", "ivf", "h264", "hevc", "h265", "ts", "flv",
 ];
 
 /// Clean slot target allowlist. Vector-valued transform/size properties bind

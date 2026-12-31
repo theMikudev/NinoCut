@@ -4,7 +4,7 @@ Native, pure-Rust codec primitives for NinoCut (ADR 0010, extended by ADR
 0024, ADR 0025, and ADR 0026): the engine owns PNG/APNG, animated GIF,
 lossless/lossy/animated WebP, JPEG stills (including CMYK/YCCK/L12/L16
 decode), MJPEG AVI/MP4, H.264/AAC-LC/PCM MP4, VP9/Opus WebM, VP8/AV1 IVF,
-HEVC Annex-B, ProRes MOV, DNxHD/DNxHR MOV, Ogg Theora, PCM/float WAV, AIFF/AIFC, CAF lpcm, MP3 CBR/VBR with gapless LAME
+HEVC Annex-B, ProRes MOV, DNxHD/DNxHR MOV, MXF (VC-3 + PCM16), Ogg Theora, PCM/float WAV, AIFF/AIFC, CAF lpcm, MP3 CBR/VBR with gapless LAME
 trimming, raw AC-3/E-AC-3 decode-only v1, raw WavPack decode-only v1, JPEG 2000 decode + deterministic lossless JP2/J2K encode v1, FLAC 8/16/24-bit 1-8 channels 8-192 kHz, FLAC-in-MP4/M4A, deterministic ALAC 16/24-bit mono/stereo 8-192 kHz, ALAC-in-MP4/M4A, DDS/KTX2/TGA/ICO stills, HE-AAC v1 ADTS, and Ogg
 (Opus 1-8ch encode/decode, Vorbis mono/stereo encode + 1-8ch decode,
 multi-logical-stream API) plus native media probing without FFmpeg. Full
@@ -165,6 +165,23 @@ documented in `docs/codecs.md`.
   movie/100000 boxes/1M entries/8 GiB decoded, audio <=64M sample frames and
   <=256 MiB PCM; `encode_dnx_mov`/`decode_dnx_mov` silent,
   `encode_dnx_mov_with_audio`/`decode_dnx_mov_with_audio` carry audio.
+- MXF (`filmcraft-mxf` 0.9.0, SMPTE ST 377-1, default features disabled,
+  deterministic single-threaded decode): OP1a frame-wrapped VC-3
+  (DNxHD/DNxHR) picture with optional Broadcast Wave PCM16 audio (1-8
+  channels, 8000..=192000 Hz, <=64M sample frames/<=256 MiB PCM) and
+  `--op-atom` single-essence clip-wrapped VC-3 picture (no audio); encode
+  profiles `lb`/`sq`/`hq`/`hqx`/`444` with the same even-width/opaque/limit
+  rules as DNx MOV, deterministic content-derived package IDs/timecode and
+  zeroed modification timestamp; decode frame-wrapped OP1a and clip-wrapped
+  OP-Atom VC-3 (DNxHD CIDs 1235..=1260, DNxHR CIDs 1270..=1274, 8/10/12-bit
+  4:2:0/4:2:2/4:4:4 RGB/YCbCr, interlaced, alpha) in presentation order to
+  straight RGBA8 and PCM wave/AES3 (ST 331) sound to interleaved PCM16;
+  strict contiguous bounded KLV chain validation (<=1024 tracks, <=1M audio
+  chunks), <=100000 frames/16384 px/1 GiB movie/8 GiB decoded, typed
+  `decode`/`unsupported` errors for malformed/truncated/trailing/cyclic or
+  unsupported essence; `decode_mxf`/`encode_mxf` silent,
+  `decode_mxf_with_audio`/`encode_mxf_with_audio`/
+  `encode_mxf_with_pattern` cover audio and OP-Atom.
 - Ogg Theora `.ogv` (`oxideav-theora`, dedicated bounded Ogg muxer, fixed
   serial): 8-bit 4:2:0 opaque, quality 1..=100, keyint 30, 4:2:0 decode only,
   <=100000 frames/16384 px/1 GiB/2M pages.
@@ -233,7 +250,7 @@ documented in `docs/codecs.md`.
   dimensions, rational frame rate, frame count, duration, audio metadata, and
   video/audio codec labels; container formats include PNG/PNG sequence,
   GIF, WebP, JPEG, JPEG 2000, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, WAV/RF64, AIFF/AIFC, CAF, AVI,
-  MP4, MP3, AAC-ADTS, AC-3, E-AC-3, WavPack, FLAC, Ogg, Ogg Theora, WebM, Matroska, IVF VP8/AV1, HEVC, ProRes, DNx MOV.
+  MP4, MP3, AAC-ADTS, AC-3, E-AC-3, WavPack, FLAC, Ogg, Ogg Theora, WebM, Matroska, IVF VP8/AV1, HEVC, ProRes, DNx MOV, MXF.
 - Canonical PCM16 WAV encode/decode (1-8 interleaved channels) and WAV
   probing; extended WAV decode supports PCM 8/16/24/32-bit, IEEE float32/64
   (tag 3), WAVE_FORMAT_EXTENSIBLE (PCM/float GUID, validated channel mask),
@@ -253,7 +270,10 @@ documented in `docs/codecs.md`.
   4:2:0; AV1/VP8 beyond 8-bit 4:2:0 IVF; Theora beyond 4:2:0; DNx field-coded
   encode, VBR encode, and odd width for 4:2:2 profiles; ProRes/DNx MOV audio
   beyond PCM16 little-endian (`sowt`/`lpcm` v2), compressed/encrypted audio
-  entries, and multiple video/audio tracks.
+  entries, and multiple video/audio tracks; MXF OP-Atom audio, multi-track
+  editorial OP1a muxing, non-PCM16 encode, compressed/encrypted/AS-11
+  essence, output to `.mxf` from render, and OP-Atom decode of any essence
+  other than VC-3 picture.
 - Vorbis encoding beyond mono/stereo; HE-AAC beyond v1 ADTS mono/stereo;
   MP3 beyond mono/stereo; AC-3/E-AC-3 encoding (decode-only v1), raw WavPack
   encoding (decode-only v1; no hybrid/lossy, DSD, `.wvc` correction/shaping
@@ -278,6 +298,6 @@ fake success. Dependencies are bundleable pure-Rust crates (plus the pure-Rust
 `flacenc`, `claxon`, `zvidlib-vorbis-encoder`, Symphonia Ogg/Vorbis,
 `rusty_h264`, `rusty_aac`, `oxideav-aac`, `rusty_vp9`, `rusty-opus`,
 `vp8-encoder`, `vp8-decoder`, `rav1e`, `rav1d`, `effectcraft-hevcenc`,
-`filmcraft-hevc`, `filmcraft-prores`, `filmcraft-dnx`, `filmcraft-ac3` 0.9.0 (MIT OR
+`filmcraft-hevc`, `filmcraft-prores`, `filmcraft-dnx`, `filmcraft-mxf`, `filmcraft-ac3` 0.9.0 (MIT OR
 Apache-2.0), `wavicle` 0.1.0 (MIT OR Apache-2.0), `oxideav-theora`, `tiff` (MIT),
 `exr` (BSD-3-Clause), `oxideav-jpeg2000` 0.0.22 (MIT; notices in `docs/third-party/`).

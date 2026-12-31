@@ -293,3 +293,25 @@
 - Purpose: deterministic offline DNx probe/decode/encode round-trip, profile
   and chroma/bit-depth coverage, PCM16 `sowt`/`lpcm` audio mux/demux,
   malformed-input rejection, and byte-identical encode determinism checks.
+
+## MXF (`.mxf`) test streams
+
+- No static binary MXF fixture is committed. Valid MXF (SMPTE ST 377-1) test
+  streams are generated deterministically offline at test runtime by NinoCut's
+  own crate encoder (`encode_mxf`/`encode_mxf_with_audio`/`encode_mxf_with_pattern`,
+  pure-Rust `filmcraft-mxf` 0.9.0, `default-features = false`) from synthetic
+  RGBA gradient/box frames and synthetic PCM16 tone WAV data in
+  `crates/ninocut-codec/tests/m35_mxf.rs` and
+  `crates/ninocut-cli/tests/m35_mxf.rs`. All inputs are original synthetic
+  project test data under the repository MIT license; no third-party media,
+  copyrighted sample material, network access, or external binaries are used.
+- Invalid/malformed MXF inputs are likewise deterministic in-memory mutations
+  of those generated streams or small hand-built byte arrays (empty/non-MXF
+  input, truncated file, trailing bytes, corrupted KLV key, corrupted VC-3
+  sample, repeated/extra picture KLV, missing picture KLV, replaced picture
+  coding label with non-VC-3 essence, patched WAVE_DESCRIPTOR channel count).
+- SHA-256: not applicable (no committed binary fixture files).
+- Purpose: deterministic offline MXF sniff/probe/decode/encode round-trip,
+  OP1a and OP-Atom coverage, all encoder profiles, PCM16 audio mux/demux,
+  malformed/unsupported/limit rejection, and byte-identical encode determinism
+  checks.

@@ -131,7 +131,7 @@ impl DnxProfile {
         }
     }
 
-    const fn filmcraft(self) -> FilmProfile {
+    pub(crate) const fn filmcraft(self) -> FilmProfile {
         match self {
             Self::Lb => FilmProfile::Lb,
             Self::Sq => FilmProfile::Sq,
@@ -164,7 +164,7 @@ fn rgb_to_y_cbcr(r: u8, g: u8, b: u8, depth: u8) -> (i32, i32, i32) {
     )
 }
 
-fn rgba_to_dnx_planes(frame: &Frame, profile: DnxProfile) -> (Vec<u16>, Vec<u16>, Vec<u16>) {
+pub(crate) fn rgba_to_dnx_planes(frame: &Frame, profile: DnxProfile) -> (Vec<u16>, Vec<u16>, Vec<u16>) {
     let width = frame.width() as usize;
     let height = frame.height() as usize;
     let depth = profile.bit_depth();
@@ -218,7 +218,7 @@ fn scale_full_to_u8(value: u16, max: u32) -> u8 {
     scaled.min(255) as u8
 }
 
-fn dnx_frame_to_rgba(decoded: &DnxFrame) -> Result<Frame, CodecError> {
+pub(crate) fn dnx_frame_to_rgba(decoded: &DnxFrame) -> Result<Frame, CodecError> {
     let width = decoded.width;
     let height = decoded.height;
     let width_usize = width as usize;
@@ -316,7 +316,7 @@ fn dnx_frame_to_rgba(decoded: &DnxFrame) -> Result<Frame, CodecError> {
     Frame::new(width, height, rgba)
 }
 
-fn dnx_frame_dims(header: &DnxFrameHeader) -> Result<(u32, u32), CodecError> {
+pub(crate) fn dnx_frame_dims(header: &DnxFrameHeader) -> Result<(u32, u32), CodecError> {
     let height = if header.interlaced && !header.frame_encoding {
         header
             .lines
@@ -338,7 +338,7 @@ fn dnx_frame_dims(header: &DnxFrameHeader) -> Result<(u32, u32), CodecError> {
     Ok((header.width, height))
 }
 
-fn dnx_sample_bounds(sample: &[u8], header: &DnxFrameHeader) -> Result<(), CodecError> {
+pub(crate) fn dnx_sample_bounds(sample: &[u8], header: &DnxFrameHeader) -> Result<(), CodecError> {
     let Some(unit_size) = header.coding_unit_size() else {
         return Ok(());
     };
@@ -367,7 +367,7 @@ fn dnx_sample_bounds(sample: &[u8], header: &DnxFrameHeader) -> Result<(), Codec
     Ok(())
 }
 
-fn dnx_video_codec_label(cid: u32) -> &'static str {
+pub(crate) fn dnx_video_codec_label(cid: u32) -> &'static str {
     match cid {
         1235..=1260 => "dnxhd",
         1270..=1274 => "dnxhr",

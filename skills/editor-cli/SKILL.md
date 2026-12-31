@@ -1,6 +1,6 @@
 ---
 name: ninocut-editor-cli
-description: Authoritative agent manual and zero-trial playbook for NinoCut's AI-agent-first JSON CLI covering sessions, capability discovery and flags metadata, nodes including bulk node import/query and per-node plugin effects (keyframed params via generic scalar/bool/color/vec2/vec3/vec4 plugin_effect channels), anchor/pivot, text/fonts/user font import and text measurement, animation clips/channels/modifiers/evaluation including generic vec2/vec3 channels, full M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/music/mastering/hardware-framework), M35 DNxHD/DNxHR MOV (`codec dnx`), audio effect plugins, persistent plugin state and custom output dimensions, animated image assets, render formats (incl. MOV/OGV/IVF/HEVC)/all-format split/dry-run/mastering/audio-effect, validation, inspection, contact sheets, errors, GPU parity/region/3D counters including node plugin effects on the GPU path via bounded scratch readback/upload, performance, cache, and resource limits.
+description: Authoritative agent manual and zero-trial playbook for NinoCut's AI-agent-first JSON CLI covering sessions, capability discovery and flags metadata, nodes including bulk node import/query and per-node plugin effects (keyframed params via generic scalar/bool/color/vec2/vec3/vec4 plugin_effect channels), anchor/pivot, text/fonts/user font import and text measurement, animation clips/channels/modifiers/evaluation including generic vec2/vec3 channels, full M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/music/mastering/hardware-framework), M35 DNxHD/DNxHR MOV (`codec dnx`) + MXF VC-3/PCM (`codec mxf`), audio effect plugins, persistent plugin state and custom output dimensions, animated image assets, render formats (incl. MOV/OGV/IVF/HEVC)/all-format split/dry-run/mastering/audio-effect, validation, inspection, contact sheets, errors, GPU parity/region/3D counters including node plugin effects on the GPU path via bounded scratch readback/upload, performance, cache, and resource limits.
 ---
 
 # NinoCut Editor CLI — Authoritative Agent Manual
@@ -19,7 +19,7 @@ If you are a AI agent run: ninocut --get-skills --dir "path" for skills.
 
 Read every response's `ok`, `error`, and `warnings` fields and check the exit
 code. Never parse human output in automation. This manual is compact; full
-flag tables live in `docs/editor-cli.md`; codec formats, limits, encode/decode behavior, and render/asset support live in `docs/codecs.md`. M25 added JPEG/Ogg codecs, `codec convert`, `font list`, `text measure`, and `animation evaluate`; M26 adds VP8/AV1/HEVC/ProRes/Ogg Theora/WebP lossy+animated/HE-AAC/MP3 VBR+gapless/extended FLAC/Vorbis encode and multichannel Ogg, `codec hardware`, animated GIF/WebP assets, all-format `--split`, render `--mastering`, `audio instruments`, `audio compose`, `audio master` (music arranger + mastering), full 2D/3D GPU parity, and `font import`/`font remove`. M35 adds `codec dnx` (DNxHD/DNxHR MOV encode/decode, optional PCM16 audio) and `codec probe` `dnx` container support. Exactly eight bundled skill folders (`SKILL.md`) plus `skills/README.md` ship with NinoCut.
+flag tables live in `docs/editor-cli.md`; codec formats, limits, encode/decode behavior, and render/asset support live in `docs/codecs.md`. M25 added JPEG/Ogg codecs, `codec convert`, `font list`, `text measure`, and `animation evaluate`; M26 adds VP8/AV1/HEVC/ProRes/Ogg Theora/WebP lossy+animated/HE-AAC/MP3 VBR+gapless/extended FLAC/Vorbis encode and multichannel Ogg, `codec hardware`, animated GIF/WebP assets, all-format `--split`, render `--mastering`, `audio instruments`, `audio compose`, `audio master` (music arranger + mastering), full 2D/3D GPU parity, and `font import`/`font remove`. M35 adds `codec dnx` (DNxHD/DNxHR MOV encode/decode, optional PCM16 audio), `codec mxf` (MXF OP1a/OP-Atom VC-3 encode/decode, optional PCM16 audio), and `codec probe` `dnx`/`mxf` container support. Exactly eight bundled skill folders (`SKILL.md`) plus `skills/README.md` ship with NinoCut.
 
 ## 0. Zero-trial playbook (start here)
 
@@ -115,7 +115,7 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
 ### Decision tree: which codec/command?
 
 - Codec format/metadata? `codec probe <file>` returns `format` (including
-  ivf-vp8, ivf-av1, hevc, mpegts, flv, prores, dnx, ogg-theora, aac-adts, ac3, eac3, wavpack) + `info`. Capabilities?
+  ivf-vp8, ivf-av1, hevc, mpegts, flv, prores, dnx, mxf, ogg-theora, aac-adts, ac3, eac3, wavpack) + `info`. Capabilities?
   `codec capabilities`; hardware status? `codec hardware` (global; honestly
   reports optional Windows MF H.264/HEVC availability with software fallback;
   available:false on hosted CI).
@@ -138,11 +138,13 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
   no video+Opus MP4 mux. Strict flag rules apply: `--quality` only
   JPEG/Ogg/Opus-in-MP4; `--bitrate` only MP3/HE-AAC; `--codec` only
   Ogg/FLAC-in-MP4/ALAC-in-MP4/Opus-in-MP4; inapplicable flags fail typed.
-- Video sequence encode? `codec vp8|av1|hevc|prores|dnx|theora <png-dir> <out>`
+- Video sequence encode? `codec vp8|av1|hevc|prores|dnx|mxf|theora <png-dir> <out>`
   (`--fps` default 30; `--quality` 1..=100 default 80; ProRes `--profile`
   proxy|lt|standard|422|422hq|4444|4444xq default 422hq; 4444 preserves
   alpha; DNx `--profile` lb|sq|hq|hqx|444 default hq, .mov output, optional
-  `--audio WAV --audio-codec pcm`, 4:2:2 requires even width); `codec av1` also targets `.mp4` (`av01`/`av1C`/`colr`,
+  `--audio WAV --audio-codec pcm`, 4:2:2 requires even width; MXF `codec mxf`
+  `.mxf` output, same profiles, OP1a default with optional `--audio WAV
+  --audio-codec pcm` or `--op-atom` silent picture-only); `codec av1` also targets `.mp4` (`av01`/`av1C`/`colr`,
   optional `--audio WAV --audio-codec aac|heaac|pcm|opus|flac --audio-bitrate`),
   `.mkv`, and `.webm`; `codec hevc` also targets `.mp4` (`hvc1`/`hvcC`),
   `.mkv`, and `.ts` (MPEG-TS, both optional `--audio WAV --audio-codec
@@ -195,6 +197,8 @@ ninocut codec hevc .\work\frames .\work\out.hevc --fps 30 --session-id <ID> --js
 ninocut codec prores .\work\frames .\work\out.mov --profile 422hq --session-id <ID> --json
 ninocut codec dnx .\work\frames .\work\out-dnx.mov --profile hq --session-id <ID> --json
 ninocut codec dnx .\work\frames .\work\out-dnx-audio.mov --profile 444 --audio .\work\tone.wav --session-id <ID> --json
+ninocut codec mxf .\work\frames .\work\out.mxf --profile hq --audio .\work\tone.wav --audio-codec pcm --session-id <ID> --json
+ninocut codec mxf .\work\frames .\work\out-opatom.mxf --profile hqx --op-atom --session-id <ID> --json
 ninocut codec theora .\work\frames .\work\out.ogv --fps 30 --session-id <ID> --json
 ninocut codec convert .\work\tone.wav .\work\tone.aac --bitrate 96 --session-id <ID> --json
 ninocut codec probe .\work\out.mov --session-id <ID> --json
@@ -363,7 +367,7 @@ deliverables.
 - **Session-required** commands: `project.*`, `node.*`, `asset.*`,
   `animation.*` (including `animation evaluate`), `timeline.*`, `render.*`,
   `capture`, `inspect`, `checkpoint.*`,
-  `codec vp8|av1|hevc|prores|dnx|theora|heaac|gif|webp|mp3|flac|jpeg|ogg|convert|probe|frames|h264|webm|mkv|mp4|avi|apng`,
+  `codec vp8|av1|hevc|prores|dnx|mxf|theora|heaac|gif|webp|mp3|flac|jpeg|ogg|convert|probe|frames|h264|webm|mkv|mp4|avi|apng`,
   `audio synth`, `audio analyze`, `audio compose`, `audio master`,
   `audio effect`, `audio react`, and AI output commands (`ai tts`, `ai stt`). Pass
   `--session-id <ID>` on every
@@ -440,7 +444,10 @@ M26 adds `codec.vp8`, `codec.av1`, `codec.hevc`, `codec.prores`,
 `codec.theora`, `codec.heaac`, `codec.hardware`, `audio.compose`,
 `audio.instruments`, and `audio.master`. M35 adds `codec.dnx` (DNxHD/DNxHR
 MOV encode/decode; `codec.probe` format `dnx`; audio extraction via
-`codec.frames`/`codec.convert`; `.mov` video assets). M28 adds `audio.effect`
+`codec.frames`/`codec.convert`; `.mov` video assets). `codec.mxf` adds MXF
+OP1a/OP-Atom VC-3 encode/decode with optional OP1a PCM16 audio;
+`codec.probe` format `mxf`; audio extraction via
+`codec.frames`/`codec.convert`; `.mxf` video assets. M28 adds `audio.effect`
 (session-scoped mutating), render `--audio-effect-plugin/--audio-effect-params/
 --audio-effect-preset` flags, and `.mov`/`.ogv`/`.ivf`/`.hevc` render outputs.
 M38 adds `audio.react` (session-scoped mutating; `--dry-run` reports without
@@ -449,7 +456,7 @@ animation channel.
 `font.list`, `text.measure`, `codec.capabilities`, `codec.hardware`, and
 `audio.instruments` are global non-mutating; `codec.probe` and
 `animation.evaluate` are session-scoped non-mutating; `codec.frames` (writes
-PNG frames), `codec.jpeg|ogg|convert|gif|webp|mp3|flac|vp8|av1|hevc|prores|dnx|theora|heaac`,
+PNG frames), `codec.jpeg|ogg|convert|gif|webp|mp3|flac|vp8|av1|hevc|prores|dnx|mxf|theora|heaac`,
 `audio.compose`, `audio.master`, `audio.effect`, and `audio.react` are
 session-scoped mutating.
 Font user management adds `font.import` and `font.remove`: global
@@ -1404,7 +1411,7 @@ combinations fail typed (never silently changes format):
 | `.mkv` | range or single frame | Matroska: H.264 (default), HEVC, AV1, or VP9 (`--video-codec h264|hevc|av1|vp9`) with optional AAC-LC/HE-AAC v1/Opus/FLAC audio (`--audio-codec auto|aac|heaac|opus|flac`) or silent | `--split N` (2-32); audio/audio-effect/normalize/mastering/encoding controls apply; `--audio-bitrate` rejected for FLAC; resolved mapping in `encoding` |
 | `.gif` | range or single frame | animated GIF, loop infinite, silent | rejects explicit audio/audio-effect/mastering/bitrate/target-lufs flags; `--split N` (2-32) allowed; quantized palette/1-bit alpha; <=4096 frames |
 | `.webp` | exactly one frame | lossless WebP still, silent | single frame only; rejects audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split N` fails typed frame-count error |
-| `.mov` | range or single frame | ProRes 422 HQ MOV with optional PCM16 audio via `--audio WAV --audio-codec auto|pcm`; silent without audio | `--split N` allowed; audio/audio-effect/normalize/mastering controls apply; other audio codecs and `--audio-bitrate` rejected typed; no edit lists. Render `.mov` stays ProRes; DNx MOV is written by `codec dnx` and decodes as a `.mov` asset |
+| `.mov` | range or single frame | ProRes 422 HQ MOV with optional PCM16 audio via `--audio WAV --audio-codec auto|pcm`; silent without audio | `--split N` allowed; audio/audio-effect/normalize/mastering controls apply; other audio codecs and `--audio-bitrate` rejected typed; no edit lists. Render `.mov` stays ProRes; DNx MOV is written by `codec dnx` and decodes as a `.mov` asset; MXF is written by `codec mxf` and decodes as a `.mxf` asset |
 | `.ogv` | range or single frame | silent Ogg Theora | rejects audio/audio-effect/mastering flags; `--split N` allowed |
 | `.ivf` | range or single frame | silent VP8 IVF by default or AV1 with `--video-codec av1` | `--video-codec auto|vp8|av1` (vp8 only for `.ivf`; av1 for `.ivf`/`.webm`/`.mp4`); rejects audio flags; `--split N` allowed |
 | `.hevc` | range or single frame | silent HEVC Annex-B | rejects audio flags; `--split N` allowed |
@@ -1776,7 +1783,7 @@ ninocut audio react box --source .\whoosh.wav --feature high --target scale-unif
 ```
 
 - **Baked, not live:** analyzes audio frame by frame and writes ordinary editable linear animation keyframes into a normal node clip/channel (`--clip`, default `audio-react`). Playback, render, inspect, `animation evaluate`, cache keys, and `project validate` use the existing animation runtime; there is no runtime audio modifier. Re-run after audio/range/parameter changes (`--replace` overwrites the same property-path channel preserving modifiers; otherwise existing path fails `invalid_state`; other channels/clips preserved). Changing audio does not update already-baked keys automatically.
-- **Source:** project asset id or session-contained audio/media file path (absolute or relative to working directory); decoded with the existing native audio pipeline (WAV/RF64 PCM/float/extensible, AIFF/AIFC, CAF, MP3, AC-3/E-AC-3, WavPack, FLAC, Ogg, HE-AAC, MP4/AVI/WebM/Matroska/MPEG-TS/FLV/ProRes MOV/DNx MOV audio). Raw source only: timeline mix/automation is not applied. Missing source `not_found`; unsupported/non-audio/directory/>2 GiB `invalid_argument`; outside session `invalid_state`.
+- **Source:** project asset id or session-contained audio/media file path (absolute or relative to working directory); decoded with the existing native audio pipeline (WAV/RF64 PCM/float/extensible, AIFF/AIFC, CAF, MP3, AC-3/E-AC-3, WavPack, FLAC, Ogg, HE-AAC, MP4/AVI/WebM/Matroska/MPEG-TS/FLV/ProRes MOV/DNx MOV/MXF audio). Raw source only: timeline mix/automation is not applied. Missing source `not_found`; unsupported/non-audio/directory/>2 GiB `invalid_argument`; outside session `invalid_state`.
 - **Frames:** `START:END` is end-exclusive; default is `0..ceil(audio_sample_frames * fps_num / (sample_rate * fps_den))`. `--fps` must equal project fps (mismatch `invalid_argument`). Mono = arithmetic channel mean (finite-guarded). Per frame `f`, window = samples `[floor(f*sample_rate*den/num), floor((f+1)*sample_rate*den/num))` (>=1), zero-padded past audio end (short audio warns, never fails). Bounds: frames `<= 100000`, end frame `<= 100000000`, keys `<= 100001`, spectral `fft_len <= 65536`, `frames*fft_len <= 536870912`.
 - **Features (pure Rust, deterministic, normalized over the range):** `rms` = `sqrt(mean(x^2))`; `peak` = `max(|x|)`; spectral features use Hann window (`0.5-0.5*cos(2*pi*i/(w-1))`, w>2; 1 for w<=2), fixed FFT `next_power_of_two(ceil(sample_rate*den/num)) >= 2` (radix-2), magnitude `M[k]=|Y[k]|/sum(h)`; `low` <250 Hz (includes DC), `mid` 250..2000 Hz, `high` >=2000 Hz, `band:0..7` fixed log bands `[20*1000^(b/8), 20*1000^((b+1)/8))` Hz (20, 47.43, 112.47, 266.70, 632.46, 1499.94, 3556.56, 8434.33, 20000); band value = `sqrt(sum M[k]^2)` over bins `k*sample_rate/fft_len`. `onset` = half-wave rectified spectral flux `sum_{k=1..=N/2} max(0, M_t[k]-M_{t-1}[k])` with zero previous spectrum at the first analyzed frame. Heuristics only, not beat/tempo/music semantic detection.
 - **Normalization/response:** raw max `>1e-9` -> `normalized = raw/raw_max` (clamped 0..=1) else `silent:true` and zeros with warning. Smoothing: `smoothed[0]=normalized[0]; smoothed[i]=smoothing*smoothed[i-1]+(1-smoothing)*normalized[i]`. Threshold gate: `v<=threshold` or `threshold>=1` -> 0 else `(v-threshold)/(1-threshold)`. Curves: `linear: g`, `ease-in: g^2`, `ease-out: 1-(1-g)^2`, `exponential: (exp(5g)-1)/(exp(5)-1)`. Map: `value = from + curved*(to-from)`. No randomness/wall-clock; identical inputs produce identical keyframes.
@@ -1789,7 +1796,7 @@ ninocut audio react box --source .\whoosh.wav --feature high --target scale-unif
 
 `codec capabilities --json` and `codec hardware --json` are global (no
 session, non-mutating). `codec capabilities` reports formats (including VP8/AV1
-IVF, HEVC, ProRes, DNx MOV, Ogg Theora, HE-AAC v1 ADTS/M4A/MP4, Ogg Opus/Vorbis/FLAC encode+decode,
+IVF, HEVC, ProRes, DNx MOV, MXF (OP1a/OP-Atom VC-3 + optional PCM16), Ogg Theora, HE-AAC v1 ADTS/M4A/MP4, Ogg Opus/Vorbis/FLAC encode+decode,
 WebP lossy/animated, JPEG CMYK/L16, MP3 CBR/VBR, AC-3/E-AC-3 and raw WavPack decode-only
 v1 (`ac3`/`eac3`/`wavpack`; WavPack via pure-Rust `wavicle` 0.1.0, block versions 0x402..=0x410, mono/stereo, 16/24/32-bit integer PCM and 32-bit float to deterministic PCM16, 256 MiB coded/64M PCM/1M blocks, hybrid/lossy/DSD/.wvc/>2 channels/pre-4.0/8-bit/non-32-bit float typed unsupported), extended FLAC including
 32-bit, ALAC 16/24-bit mono/stereo, FLAC-in-MP4/M4A `flac-mp4`,
@@ -1824,6 +1831,8 @@ ninocut codec h264 .\work\frames .\work\out.flv --fps 30 --audio .\work\tone.wav
 ninocut codec prores .\frames .\out.mov --fps 30 --profile 422hq --session-id <ID> --json
 ninocut codec dnx .\frames .\out-dnx.mov --fps 30 --profile hq --session-id <ID> --json
 ninocut codec dnx .\frames .\out-dnx-audio.mov --fps 30 --profile 444 --audio .\sound.wav --session-id <ID> --json
+ninocut codec mxf .\frames .\out.mxf --fps 30 --profile hq --audio .\sound.wav --audio-codec pcm --session-id <ID> --json
+ninocut codec mxf .\frames .\out-opatom.mxf --fps 30 --profile hqx --op-atom --session-id <ID> --json
 ninocut codec theora .\frames .\out.ogv --fps 30 --quality 80 --session-id <ID> --json
 ninocut codec heaac .\sound.wav .\sound.aac --bitrate 96 --session-id <ID> --json
 ninocut codec heaac .\sound.wav .\sound.m4a --bitrate 96 --session-id <ID> --json
@@ -1881,7 +1890,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
 
 - `codec probe` reports `format` (png, png-sequence, gif, webp, jpeg, bmp,
   dds, ktx2, tga, ico, cur, xbm, xpm, pcx, pict, dpx, cineon, emf, wmf, xwd, sunraster, sgi, tiff, exr, hdr, icns, avif, heif, qoi, jxl, jpeg2000, netpbm, psd, wav, avi, mp4, mpegts, flv, mp3, ac3, eac3, wavpack, flac, aac-adts, ogg, ogg-theora, webm,
-  matroska, ivf-vp8, ivf-av1, hevc, prores, dnx, unknown) and adds `info` from `MediaInfo` (DNx video_codec is `dnxhd` for CIDs 1235..=1260, `dnxhr` for 1270..=1274, else `dnx`):
+  matroska, ivf-vp8, ivf-av1, hevc, prores, dnx, mxf, unknown) and adds `info` from `MediaInfo` (DNx/MXF video_codec is `dnxhd` for CIDs 1235..=1260, `dnxhr` for 1270..=1274, else `dnx`; MXF reports container/format `mxf` and `pcm` audio):
   container, width/height, frame rate/count, `duration_ms`,
   `has_video`/`has_audio`, PNG additive `image_bits_per_channel` (1/2/4/8/16) and
   `image_color_type` (grayscale/rgb/indexed/grayscale_alpha/rgba), audio sample rate/channels/sample frames/duration,
@@ -1907,7 +1916,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   `video_bits_per_pixel`, DPX bits 8/10/16 + channels 1/3/4 + raw compression, Cineon bits 10 + rgb + channels 3 + raw compression + `video_bits_per_pixel` 30, EMF/WMF bits 8 + rgba + channels 4 + `image_compression` metafile + `video_bits_per_pixel` 32 (WMF probe falls back to format `wmf` with no `info` for unsupported records; CUR
   container/codec `cur`, hotspots validated but not exposed)
   (fields absent/null when not derivable).
-- `codec vp8|av1|hevc|prores|dnx|theora <png-dir> <out>`: PNG sequence -> native
+- `codec vp8|av1|hevc|prores|dnx|mxf|theora <png-dir> <out>`: PNG sequence -> native
   VP8/AV1 IVF, silent AV1 WebM (`.webm`), AV1-in-MP4 (`codec av1` `.mp4`,
   `av01`/`av1C`/`colr`, optional `--audio WAV --audio-codec aac|heaac|pcm
   --audio-bitrate`), HEVC Annex-B (`.hevc`), HEVC-in-MP4 (`.mp4`, optional `--audio
@@ -1921,7 +1930,15 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   little-endian `soun` track 1-8 ch 8000..=192000 Hz, no edit lists;
   `--audio-bitrate` rejected; 4:2:2 profiles require even width, 444 any
   width, alpha dropped opaque; AVdn sample entry, CBR exact-size samples,
-  <=100000 frames/16384 side/1 GiB movie). `--fps RATE` default 30; `--quality 1..=100` default 80
+  <=100000 frames/16384 side/1 GiB movie), or MXF (`codec mxf` `.mxf`,
+  profiles lb|sq|hq|hqx|444 default hq; OP1a default frame-wrapped VC-3 with
+  optional Broadcast Wave PCM16 audio 1-8 ch 8000..=192000 Hz, padded to
+  picture duration; `--op-atom` single-essence clip-wrapped VC-3 picture and
+  no audio; output must be `.mxf`, `--audio-codec` pcm/auto, `--audio-bitrate`
+  rejected typed, deterministic content-derived IDs/timecode and zeroed
+  timestamp, <=100000 frames/16384 side/1 GiB/8 GiB RGBA; decode OP1a/OP-Atom
+  VC-3 CIDs 1235..=1260/1270..=1274 + PCM wave/AES3 ST 331, unsupported
+  picture/sound typed not_implemented). `--fps RATE` default 30; `--quality 1..=100` default 80
   for VP8/AV1/HEVC/Theora; ProRes `--profile
   proxy|lt|standard|422|422hq|4444|4444xq` (default 422hq; 4444 preserves
   alpha). 8-bit 4:2:0 opaque except 4444; deterministic; bounded (<=100000
@@ -2100,7 +2117,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   `jpeg`, `gif`, `webp`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `cur`, `xbm`, `xpm`, `pcx`, `pict`, `dpx`, `cineon`, `emf`, `wmf`, `xwd`, `sunraster`, `sgi`, `tiff`, `exr`, `hdr`, `icns`, `jpeg2000`, `wav`, `mp3`, `flac`, `aiff`,
   `aifc`, `ac3`, `eac3`, `wavpack`, `ogg-opus`, `ogg-vorbis`, `ogg-flac`, `aac-he`, `mpegts`, `flv`, `flac-m4a`/`flac-mp4`, `alac-m4a`/`alac-mp4`, `opus-m4a`/`opus-mp4`.
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
-  HEVC Annex-B (`.hevc`/`.h265`) or H.264/HEVC/MJPEG MP4, ProRes MOV, DNx MOV, Ogg
+  HEVC Annex-B (`.hevc`/`.h265`) or H.264/HEVC/MJPEG MP4, ProRes MOV, DNx MOV, MXF, Ogg
   Theora `.ogv`, animated GIF/WebP (all frames), JPEG/PNG/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/PICT/DPX/Cineon/EMF/WMF/XWD/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb/.bw/.rgba)/TIFF/OpenEXR/HDR/ICNS/AVIF/HEIC/HEIF/QOI/JPEG XL/JPEG 2000/Netpbm/PSD
   (one frame), AVI/MP4/WebM/Matroska (.mkv; H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC; Defaults: JPEG 85, Ogg 80, Opus-in-MP4 80, MP3 192
   (32..=320), HE-AAC 96 (8..=192).
@@ -2113,11 +2130,11 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   HEVC Annex-B (`.hevc`/`.h265`) or H.264/HEVC/MJPEG MP4 (HEVC `hvc1`
   with PCM16/AAC-LC/HE-AAC v1 audio included), MPEG-TS `.ts`
   (H.264/HEVC + ADTS AAC-LC/HE-AAC v1), FLV `.flv` (H.264 + raw
-  AAC-LC/HE-AAC v1), ProRes MOV, DNx MOV, Ogg
+  AAC-LC/HE-AAC v1), ProRes MOV, DNx MOV, MXF, Ogg
   Theora `.ogv`, animated GIF/WebP (all frames), JPEG/PNG/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/PICT/DPX/Cineon/EMF/WMF/XWD/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb/.bw/.rgba)/TIFF/OpenEXR/HDR/ICNS/AVIF/HEIC/HEIF/QOI/JPEG XL/JPEG 2000 (`.jp2`/`.j2k`/`.j2c`/`.jph`; `.jph` decode-only)/Netpbm/PSD (one frame),
   AVI/MP4/MPEG-TS/FLV/WebM/Matroska (.mkv H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC)
   to a PNG sequence; `--audio WAV` extracts audio from containers with
-  audio (MP4/MPEG-TS/FLV/AVI/WebM/Matroska/ProRes MOV/DNx MOV; PCM16 from MOV); audio-only Ogg and silent/new video inputs
+  audio (MP4/MPEG-TS/FLV/AVI/WebM/Matroska/ProRes MOV/DNx MOV/MXF; PCM16 from MOV/MXF); silent MXF rejects `--audio` typed `not_found`; audio-only Ogg and silent/new video inputs
   reject `--audio` typed. Existing `codec h264|webm|mp4|avi|apng` stay
   available (`codec webm --video-codec av1` writes AV1 `V_AV1`+`av1C` WebM
   with optional `--audio` WAV/Opus; `codec av1 ... .webm` writes silent AV1
@@ -2137,7 +2154,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
 - Limits/unsupported (see `docs/codecs.md` and `codec capabilities --json`):
   JPEG <=16384 side/64Mi px/256 MiB; GIF <=4096 frames/16M px/256 MiB; WebP
   <=16384 side/16M px/4096 frames/256 MiB; VP8/AV1 <=100000 frames/16384
-  side/512 MiB encoded/8 GiB decoded RGBA; HEVC/H.264/ProRes/DNx/Theora
+  side/512 MiB encoded/8 GiB decoded RGBA; HEVC/H.264/ProRes/DNx/MXF/Theora
   <=100000 frames/16384 side/1 GiB bitstream or stream/8 GiB decoded RGBA
   (shared `MAX_NATIVE_DECODED_BYTES`; AVI/VP9/WebM video decoded RGBA also
   <=8 GiB); Ogg <=256 MiB/2M pages/1M packets/64M PCM samples/3600 s; MP3
@@ -2156,7 +2173,8 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   ALAC is 16/24-bit mono/stereo 8-192 kHz and ALAC-in-MP4 is audio-only (no video+ALAC,
   multi-track, cover art, edit lists, or fragmented MP4);
   DNx decode accepts AVdn/AVdh CIDs 1235..=1260 and 1270..=1274 (8/10/12-bit 4:2:0/4:2:2/4:4:4/RGB, field-coded interlaced, alpha, BT.709/BT.2020) with exact-size CBR validation; DNx audio PCM16 little-endian only, 1-8 ch 8000..=192000 Hz, <=64M sample frames/256 MiB PCM, no edit lists/multi-track; encode drops alpha (opaque), requires even width for 4:2:2, and has no field-coded/VBR encode.
-  video alpha unsupported except ProRes 4444/4444XQ, DNx decode, and image codecs.
+  MXF accepts OP1a frame-wrapped and OP-Atom clip-wrapped VC-3 (same CIDs/formats) in presentation order to straight RGBA8 and PCM wave/AES3 ST 331 sound to interleaved PCM16; encoder profiles lb|sq|hq|hqx|444 (same even-width/opaque rules), optional OP1a Broadcast Wave PCM16 audio (1-8 ch 8000..=192000 Hz, <=64M sample frames/256 MiB PCM, padded to picture duration), OP-Atom picture only; strict bounded contiguous KLV chain (<=1024 tracks/1M audio chunks, <=100000 frames/16384 side/1 GiB movie/8 GiB RGBA); unsupported picture/sound typed `not_implemented`, malformed/truncated/trailing/overlap/cyclic data typed `invalid_argument`; deterministic content-derived package IDs/timecode/metadata with zeroed timestamp.
+  video alpha unsupported except ProRes 4444/4444XQ, DNx/MXF decode, and image codecs.
 - M28 render formats: `.mov` ProRes 422 HQ with optional PCM16 audio
   (`--audio WAV --audio-codec auto|pcm`; other codecs/`--audio-bitrate`
   rejected typed; silent without audio), `.ogv` silent Ogg Theora,
@@ -2175,9 +2193,9 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   16/24/32-bit integer and 32-bit float to deterministic PCM16, no encoder)/FLAC/Ogg
   Opus/Vorbis audio is supported in timeline mixing, `timeline audio`,
   `audio analyze`, and `audio effect` (also extended FLAC 32-bit, HE-AAC
-  ADTS/M4A/MP4, FLAC/ALAC-in-MP4/M4A, and ProRes/DNx MOV PCM16 audio files). Video assets also accept
-  `mov`/`ogv`/`ivf`/`hevc`/`h265`; `.mov` timeline audio clips decode
-  their optional PCM16 audio track.
+  ADTS/M4A/MP4, FLAC/ALAC-in-MP4/M4A, ProRes/DNx MOV, and MXF PCM16 audio files). Video assets also accept
+  `mov`/`mxf`/`ogv`/`ivf`/`hevc`/`h265`; `.mov` and `.mxf` timeline audio clips decode
+  their optional PCM16 audio track (`.mxf` asset kind `video_mxf`).
 
 ### Timeline audio formats and timeline commands
 
@@ -2751,7 +2769,7 @@ failure and removes incomplete output.
   Opus-in-MP4/M4A supports 48 kHz PCM16 1-8 channels (mapping family 0/1) via
   `codec convert --codec opus` with pre-skip/trimmed final sample and bounded decode;
   no video+Opus MP4 mux.
-  VP8/AV1/HEVC/ProRes/DNx/Theora encode PNG sequences; decode via `codec frames`.
+  VP8/AV1/HEVC/ProRes/DNx/MXF/Theora encode PNG sequences; decode via `codec frames`.
   Supported asset extensions are
   png/gif/webp/jpg/jpeg/bmp/dds/ktx2/tga/ico/cur/xbm/xpm/pcx/dpx/cin/emf/wmf/xwd/ras/sun/sgi/rgb/bw/rgba/tif/tiff/exr/hdr/pic/icns/glb/gltf/mp4/webm/avi/wav/mp3/flac/ac3/ec3/wv/ogg/opus/m4a.
 - **Audio missing or clipped** → check `timeline audio` (speed ≠ 1 is skipped
@@ -3015,7 +3033,7 @@ spaces (for example `project.validate` is `ninocut project validate`).
 - Codec (M24-M26): `codec.capabilities` and `codec.hardware` (global, no
   session, non-mutating), `codec.jpeg`, `codec.ogg`, `codec.convert`,
   `codec.gif`, `codec.webp`, `codec.mp3`, `codec.flac`, `codec.alac`, `codec.vp8`,
-  `codec.av1`, `codec.hevc`, `codec.prores`, `codec.dnx`, `codec.theora`, `codec.heaac`,
+  `codec.av1`, `codec.hevc`, `codec.prores`, `codec.dnx`, `codec.mxf`, `codec.theora`, `codec.heaac`,
   `codec.probe` (non-mutating), `codec.frames`, `codec.h264`, `codec.webm`,
   `codec.mkv`, `codec.mp4`, `codec.avi`, `codec.apng` (all except `codec.capabilities`/
   `codec.hardware` are session-required; `codec.capabilities`, `codec.hardware`,

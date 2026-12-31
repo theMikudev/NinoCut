@@ -62,6 +62,7 @@ pub enum ContainerFormat {
     Hevc,
     ProRes,
     Dnx,
+    Mxf,
     OggTheora,
     Unknown,
 }
@@ -69,7 +70,7 @@ pub enum ContainerFormat {
 const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 const JPEG_MAGIC: [u8; 3] = [0xff, 0xd8, 0xff];
 const EBML_MAGIC: [u8; 4] = [0x1a, 0x45, 0xdf, 0xa3];
-const PROBE_PREFIX_BYTES: usize = 4096;
+const PROBE_PREFIX_BYTES: usize = crate::mxf::MXF_SNIFF_PREFIX_BYTES;
 
 pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
     if prefix.starts_with(&crate::ktx2::KTX2_IDENTIFIER) {
@@ -78,6 +79,8 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         ContainerFormat::Jxl
     } else if crate::jpeg2000::is_jpeg2000_signature_prefix(prefix) {
         ContainerFormat::Jpeg2000
+    } else if crate::mxf::is_mxf_prefix(prefix) {
+        ContainerFormat::Mxf
     } else if prefix.starts_with(crate::qoi::QOI_MAGIC) {
         ContainerFormat::Qoi
     } else if prefix.starts_with(crate::psd::PSD_SIGNATURE) {

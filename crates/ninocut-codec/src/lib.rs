@@ -14,7 +14,8 @@
 //! 'colr' nclx), H.264/HEVC MPEG-TS with optional
 //! AAC-LC or HE-AAC v1 ADTS audio, H.264/AAC-LC/HE-AAC v1 FLV
 //! (with optional deterministic onMetaData metadata), ProRes MOV (optional
-//! PCM16 audio), Ogg Theora,
+//! PCM16 audio), MXF (SMPTE ST 377-1 OP1a/OP-Atom with VC-3/DNxHD/DNxHR video and
+//! optional Broadcast Wave PCM16 audio), Ogg Theora,
 //! PCM WAV, Ogg Opus mono/stereo and mapping-family-1 multichannel
 //! encode/decode, Ogg Vorbis mono/stereo encode and 1-8 channel decode, Ogg
 //! multi-logical-stream decode, Ogg FLAC mapping version 1.0 mux/demux
@@ -131,6 +132,7 @@ mod dnx;
 mod media;
 mod mp3;
 mod mp4;
+mod mxf;
 mod mpegts;
 mod netpbm;
 mod ogg;
@@ -307,6 +309,11 @@ pub use png_codec::{
 pub use dnx::{
     DnxProfile, decode_dnx_mov, decode_dnx_mov_with_audio, encode_dnx_mov,
     encode_dnx_mov_with_audio,
+};
+pub use mxf::{
+    MAX_MXF_AUDIO_BYTES, MAX_MXF_AUDIO_CHANNELS, MAX_MXF_AUDIO_FRAMES, MAX_MXF_BYTES,
+    MAX_MXF_DIMENSION, MAX_MXF_FRAMES, MxfPattern, decode_mxf, decode_mxf_with_audio, encode_mxf,
+    encode_mxf_with_audio, encode_mxf_with_pattern,
 };
 pub use probe::{probe_path, ContainerFormat};
 pub use prores::{

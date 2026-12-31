@@ -225,7 +225,7 @@ fn asset_import_capability_lists_all_supported_extensions() {
         "cur", "xbm", "xpm", "pcx", "pict", "pct", "dpx", "cin", "emf", "wmf", "xwd", "ras", "sun", "sgi", "rgb", "bw", "rgba",
         "tif", "tiff", "exr", "hdr", "pic", "icns", "avif", "heic", "heif",
         "qoi", "jxl", "jp2", "j2k", "j2c", "jph", "pnm", "ppm", "pgm", "pbm", "pam", "psd", "glb", "gltf", "mp4",
-        "mkv", "webm", "avi", "mov", "ogv", "ivf", "h264", "hevc", "h265",
+        "mkv", "webm", "avi", "mov", "mxf", "ogv", "ivf", "h264", "hevc", "h265",
         "ts", "flv", "wav", "aiff", "aif", "aifc", "caf", "mp3", "ac3", "ec3", "wv", "flac", "ogg",
         "oga", "opus", "m4a",
     ];

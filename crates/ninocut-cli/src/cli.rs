@@ -807,6 +807,50 @@ pub enum CodecCommand {
         audio_bitrate: Option<u32>,
     },
 
+    /// Encode a PNG sequence as a deterministic MXF file with VC-3/DNx video and optional PCM16 audio.
+    Mxf {
+        /// Directory containing frame-000000.png, ...
+        input: PathBuf,
+
+        /// Destination MXF file (must end in .mxf).
+        output: PathBuf,
+
+        /// Frame rate as an integer or fraction.
+        #[arg(long, default_value = "30", value_name = "RATE")]
+        fps: String,
+
+        /// DNxHR profile: lb, sq, hq, hqx, or 444.
+        #[arg(
+            long,
+            default_value = "hq",
+            value_name = "PROFILE",
+            value_parser = clap::builder::PossibleValuesParser::new([
+                "lb", "sq", "hq", "hqx", "444"
+            ])
+        )]
+        profile: String,
+
+        /// Optional PCM16 WAV soundtrack to mux as Broadcast Wave PCM16 audio (OP1a only).
+        #[arg(long, value_name = "FILE")]
+        audio: Option<PathBuf>,
+
+        /// Audio codec for --audio: pcm only (default pcm; other codecs are rejected).
+        #[arg(long, value_name = "CODEC")]
+        audio_codec: Option<String>,
+
+        /// Audio bitrate in kbps; rejected for MXF PCM audio.
+        #[arg(long, value_name = "KBPS")]
+        audio_bitrate: Option<u32>,
+
+        /// Write OP1a (default) frame-wrapped video with optional audio.
+        #[arg(long = "op1a", conflicts_with = "op_atom")]
+        op1a: bool,
+
+        /// Write a single-essence clip-wrapped OP-Atom picture file (no audio).
+        #[arg(long = "op-atom", conflicts_with = "op1a")]
+        op_atom: bool,
+    },
+
     /// Encode a PNG sequence as a native Matroska (.mkv) with H.264, HEVC, AV1, or VP9 video and optional AAC-LC, HE-AAC v1, Opus, or FLAC audio.
     Mkv {
         /// Directory containing frame-000000.png, ...

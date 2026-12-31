@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::{CodecError, ContainerFormat, probe_path};
 
 const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-const PROBE_PREFIX_BYTES: usize = 4096;
+const PROBE_PREFIX_BYTES: usize = crate::mxf::MXF_SNIFF_PREFIX_BYTES;
 const WEBM_RATE_MAX_DENOMINATOR: u128 = 10_000;
 
 /// Native media metadata reported without decoding video frames.
@@ -133,6 +133,7 @@ fn probe_classified(container: ContainerFormat, bytes: &[u8]) -> Result<MediaInf
         ContainerFormat::Hevc => crate::hevc::probe_hevc(bytes),
         ContainerFormat::ProRes => crate::prores::probe_prores_mov(bytes),
         ContainerFormat::Dnx => crate::dnx::probe_dnx_mov(bytes),
+        ContainerFormat::Mxf => crate::mxf::probe_mxf(bytes),
         ContainerFormat::Wav => crate::wav::probe_wav(bytes),
         ContainerFormat::Aiff | ContainerFormat::Aifc => crate::aiff::probe_aiff(bytes),
         ContainerFormat::Caf => crate::caf::probe_caf(bytes),
@@ -213,6 +214,7 @@ fn probe_input_limit(container: ContainerFormat) -> Option<(usize, String)> {
         Hevc => (PROBE_LIMIT_1_GIB, "HEVC bitstream exceeds the native size budget".to_string()),
         ProRes => (PROBE_LIMIT_1_GIB, "QuickTime movie exceeds the native size budget".to_string()),
         Dnx => (PROBE_LIMIT_1_GIB, "QuickTime movie exceeds the native size budget".to_string()),
+        Mxf => (PROBE_LIMIT_1_GIB, "MXF file exceeds the native 1 GiB size budget".to_string()),
         Wav => (PROBE_LIMIT_256_MIB, format!("WAV input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
         Aiff | Aifc => (PROBE_LIMIT_256_MIB, format!("AIFF input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
         Caf => (PROBE_LIMIT_256_MIB, format!("CAF input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
@@ -735,9 +737,10 @@ mod tests {
     fn probe_media_path_matches_bytes_probe_for_large_header_formats() {
         let root = probe_temp_root("large-headers");
         let small_frame = crate::Frame::black(2, 2).expect("small frame");
+        let padded_len = super::PROBE_PREFIX_BYTES + 4096;
         let padded = |mut bytes: Vec<u8>| {
-            assert!(bytes.len() < 8192);
-            bytes.resize(8192, 0);
+            assert!(bytes.len() < padded_len);
+            bytes.resize(padded_len, 0);
             bytes
         };
         let cases = [
