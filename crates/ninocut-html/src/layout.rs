@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 use crate::diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use crate::dom::{Dom, NodeId, SceneId};
 use crate::style::{
-    AlignItems, AlignSelf, BoxSizing, Clear, ComputedStyle, Dimension, Display, FlexWrap, Float,
-    GridAutoFlow, GridPlacement, JustifyContent, ListStylePosition, ListStyleType, OverflowWrap,
-    Position, TextAlign, TextDecoration, TextTransform, TextStyle, TrackSize, VerticalAlign,
-    WhiteSpace, WordBreak,
+    AlignContent, AlignItems, AlignSelf, BoxSizing, Clear, ComputedStyle, Dimension, Display,
+    FlexWrap, Float, GridAutoFlow, GridPlacement, JustifyContent, ListStylePosition, ListStyleType,
+    OverflowWrap, Position, TextAlign, TextDecoration, TextTransform, TextStyle, TrackSize,
+    VerticalAlign, WhiteSpace, WordBreak,
 };
 
 /// Index into [\`LayoutTree::boxes\`].
@@ -2003,6 +2003,7 @@ impl<'a> Engine<'a> {
                 content_y,
                 content_width,
                 inner_available_height,
+                available_height,
                 depth + 1,
             );
             content_height = flow;
@@ -2014,6 +2015,7 @@ impl<'a> Engine<'a> {
                 content_y,
                 content_width,
                 inner_available_height,
+                available_height,
                 depth + 1,
             );
             content_height
@@ -2048,6 +2050,7 @@ impl<'a> Engine<'a> {
         content_y: f32,
         content_width: f32,
         available_height: Option<f32>,
+        clamp_base_height: Option<f32>,
         depth: usize,
     ) -> f32 {
         let style = self.style_of(id);
@@ -2075,6 +2078,7 @@ impl<'a> Engine<'a> {
                     content_y,
                     content_width,
                     available_height,
+                    clamp_base_height,
                     depth,
                 );
                 self.floats = saved_floats;
@@ -3071,7 +3075,7 @@ impl<'a> Engine<'a> {
                 - gap_main * bases.len().saturating_sub(1) as f32)
                 .max(0.0);
             let (mut offset, between) = match style.justify_content {
-                JustifyContent::FlexStart => (0.0, 0.0),
+                JustifyContent::FlexStart | JustifyContent::Stretch => (0.0, 0.0),
                 JustifyContent::FlexEnd => (free, 0.0),
                 JustifyContent::Center => (free / 2.0, 0.0),
                 JustifyContent::SpaceBetween if bases.len() > 1 => {
@@ -3155,6 +3159,10 @@ impl<'a> Engine<'a> {
                     let between = extra_cross / lines.len() as f32;
                     (between / 2.0, between)
                 }
+                AlignContent::SpaceEvenly => {
+                    let between = extra_cross / (lines.len() + 1) as f32;
+                    (between, between)
+                }
             }
         } else {
             (0.0, 0.0)
@@ -3174,7 +3182,7 @@ impl<'a> Engine<'a> {
             }
             let free = (main_size - outer_total).max(0.0);
             let (offset, between) = match style.justify_content {
-                JustifyContent::FlexStart => (0.0, 0.0),
+                JustifyContent::FlexStart | JustifyContent::Stretch => (0.0, 0.0),
                 JustifyContent::FlexEnd => (free, 0.0),
                 JustifyContent::Center => (free / 2.0, 0.0),
                 JustifyContent::SpaceBetween if line.len() > 1 => {
@@ -3277,6 +3285,7 @@ impl<'a> Engine<'a> {
         content_y: f32,
         content_width: f32,
         available_height: Option<f32>,
+        clamp_base_height: Option<f32>,
         depth: usize,
     ) -> f32 {
         let children = self.boxes[id.index()].children.clone();
@@ -4057,17 +4066,84 @@ impl<'a> Engine<'a> {
             }
         }
 
+        let used_rows = row_heights.iter().sum::<f32>()
+            + gap_y * row_count.saturating_sub(1) as f32;
+        let align_block_size = if !used_rows.is_finite() {
+            None
+        } else if let Some(height) = available_height {
+            if height.is_finite() {
+                let base = clamp_base_height.unwrap_or(height);
+                let size = clamp_dimension(height, &style.min_height, &style.max_height, base);
+                size.is_finite().then_some(size)
+            } else {
+                None
+            }
+        } else {
+            let base = clamp_base_height.unwrap_or(used_rows);
+            let size = clamp_dimension(used_rows, &style.min_height, &style.max_height, base);
+            size.is_finite().then_some(size)
+        };
+        let mut row_free = 0.0f32;
+        if let Some(block_size) = align_block_size {
+            let free = (block_size - used_rows).max(0.0);
+            if matches!(style.align_content, AlignContent::Stretch)
+                && free.is_finite()
+                && free > 0.0
+            {
+                let auto_tracks: Vec<usize> = rows
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, track)| {
+                        matches!(track, TrackSize::Auto).then_some(index)
+                    })
+                    .collect();
+                if !auto_tracks.is_empty() {
+                    let share = free / auto_tracks.len() as f32;
+                    if share.is_finite() {
+                        for index in auto_tracks {
+                            if let Some(height) = row_heights.get_mut(index) {
+                                *height += share;
+                            }
+                        }
+                    }
+                }
+            }
+            let used_after =
+                row_heights.iter().sum::<f32>() + gap_y * row_count.saturating_sub(1) as f32;
+            let remaining = (block_size - used_after).max(0.0);
+            row_free = if remaining.is_finite() { remaining } else { 0.0 };
+        }
+        let column_used =
+            column_widths.iter().sum::<f32>() + gap_x * column_count.saturating_sub(1) as f32;
+        let column_free = (content_width - column_used).max(0.0);
+        let column_free = if column_free.is_finite() { column_free } else { 0.0 };
+        let (column_start, column_between) = content_alignment_offsets(
+            ContentAlignment::from_justify(style.justify_content),
+            column_count,
+            column_free,
+        );
+        let (row_start, row_between) = content_alignment_offsets(
+            ContentAlignment::from_align_content(style.align_content),
+            row_count,
+            row_free,
+        );
         let mut column_offsets = vec![0.0f32; column_count];
-        let mut cursor = 0.0f32;
+        let mut cursor = column_start;
         for index in 0..column_count {
             column_offsets[index] = cursor;
             cursor += column_widths[index] + gap_x;
+            if index + 1 < column_count {
+                cursor += column_between;
+            }
         }
         let mut row_offsets = vec![0.0f32; row_count];
-        cursor = 0.0;
+        cursor = row_start;
         for index in 0..row_count {
             row_offsets[index] = cursor;
             cursor += row_heights[index] + gap_y;
+            if index + 1 < row_count {
+                cursor += row_between;
+            }
         }
 
         for (item, column, span, row, row_span) in placed {
@@ -4081,12 +4157,12 @@ impl<'a> Engine<'a> {
                 .filter_map(|offset| column_widths.get(column + offset))
                 .copied()
                 .sum::<f32>()
-                + gap_x * span.saturating_sub(1) as f32;
+                + (gap_x + column_between) * span.saturating_sub(1) as f32;
             let cell_height: f32 = (0..row_span)
                 .filter_map(|offset| row_heights.get(row + offset))
                 .copied()
                 .sum::<f32>()
-                + gap_y * row_span.saturating_sub(1) as f32;
+                + (gap_y + row_between) * row_span.saturating_sub(1) as f32;
             let extra_h = padding.horizontal_f32() + border.horizontal_f32();
             let extra_v = padding.vertical_f32() + border.vertical_f32();
             let hint_width = if resolve(&item_style.width, content_width).is_none() {
@@ -6372,6 +6448,73 @@ fn grid_auto_track(pattern: &[TrackSize], implicit_index: usize) -> TrackSize {
         TrackSize::Auto
     } else {
         pattern[implicit_index % pattern.len()].clone()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContentAlignment {
+    Start,
+    End,
+    Center,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+    Stretch,
+}
+
+impl ContentAlignment {
+    fn from_justify(value: JustifyContent) -> Self {
+        match value {
+            JustifyContent::FlexStart => Self::Start,
+            JustifyContent::FlexEnd => Self::End,
+            JustifyContent::Center => Self::Center,
+            JustifyContent::SpaceBetween => Self::SpaceBetween,
+            JustifyContent::SpaceAround => Self::SpaceAround,
+            JustifyContent::SpaceEvenly => Self::SpaceEvenly,
+            JustifyContent::Stretch => Self::Stretch,
+        }
+    }
+
+    fn from_align_content(value: AlignContent) -> Self {
+        match value {
+            AlignContent::FlexStart => Self::Start,
+            AlignContent::FlexEnd => Self::End,
+            AlignContent::Center => Self::Center,
+            AlignContent::SpaceBetween => Self::SpaceBetween,
+            AlignContent::SpaceAround => Self::SpaceAround,
+            AlignContent::SpaceEvenly => Self::SpaceEvenly,
+            AlignContent::Stretch => Self::Stretch,
+        }
+    }
+}
+
+/// Deterministic grid track alignment: returns the first-track offset and the
+/// additional spacing inserted between adjacent tracks. Negative or non-finite
+/// leftover space clamps to zero (overflow falls back to start, matching flex).
+fn content_alignment_offsets(
+    alignment: ContentAlignment,
+    track_count: usize,
+    free_space: f32,
+) -> (f32, f32) {
+    if track_count == 0 || !free_space.is_finite() || free_space <= 0.0 {
+        return (0.0, 0.0);
+    }
+    match alignment {
+        ContentAlignment::Start | ContentAlignment::Stretch => (0.0, 0.0),
+        ContentAlignment::End => (free_space, 0.0),
+        ContentAlignment::Center => (free_space / 2.0, 0.0),
+        ContentAlignment::SpaceBetween if track_count > 1 => {
+            (0.0, free_space / (track_count - 1) as f32)
+        }
+        ContentAlignment::SpaceBetween => (0.0, 0.0),
+        ContentAlignment::SpaceAround => {
+            let between = free_space / track_count as f32;
+            (between / 2.0, between)
+        }
+        ContentAlignment::SpaceEvenly => {
+            let between = free_space / (track_count + 1) as f32;
+            (between, between)
+        }
     }
 }
 
