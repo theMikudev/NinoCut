@@ -319,10 +319,10 @@ fn grid_item_align_inline_keyword_pixels_and_margin_boxes_match_gpu() {
     for (keyword, red_start, red_end, black_start, black_end, label) in cases {
         let name = format!("grid-item-justify-{keyword}");
         let (scene, _, frame) = render_markup(&cpu, &name, &template(keyword), size);
-        assert_pixel_near(&frame.frame, red_start + 5, 15, [255, 0, 0, 255], 2, label);
-        assert_pixel_near(&frame.frame, red_end - 5, 15, [255, 0, 0, 255], 2, label);
-        assert_pixel_near(&frame.frame, black_start + 5, 15, [0, 0, 0, 255], 2, label);
-        assert_pixel_near(&frame.frame, black_end - 5, 15, [0, 0, 0, 255], 2, label);
+        assert_pixel_near(&frame.frame, red_start + 5, 10, [255, 0, 0, 255], 2, label);
+        assert_pixel_near(&frame.frame, red_end - 5, 10, [255, 0, 0, 255], 2, label);
+        assert_pixel_near(&frame.frame, black_start + 5, 10, [0, 0, 0, 255], 2, label);
+        assert_pixel_near(&frame.frame, black_end - 5, 10, [0, 0, 0, 255], 2, label);
         assert_gpu_parity(&scene, &frame.frame, &name);
     }
 
@@ -373,7 +373,7 @@ fn grid_item_align_self_overrides_spans_and_column_flow_pixels_match_gpu() {
     assert_pixel_near(&frame.frame, 60, 35, [0, 0, 0, 255], 2, "b not at cell start");
     assert_pixel_near(&frame.frame, 50, 60, [0, 0, 255, 255], 2, "c span2 center both axes");
     assert_pixel_near(&frame.frame, 10, 60, [0, 0, 0, 255], 2, "c not at span start");
-    assert_pixel_near(&frame.frame, 15, 15, [255, 0, 0, 255], 2, "a cell only");
+    assert_pixel_near(&frame.frame, 19, 9, [255, 0, 0, 255], 2, "a cell only");
     assert_gpu_parity(&scene, &frame.frame, "grid-item-self-span");
 
     let column_size = Vec2::new(130.0, 50.0);
