@@ -86,7 +86,7 @@ rationals; `--width`/`--height` override dimensions (one given keeps aspect).
 | `.mkv` | range or single frame | Matroska: H.264 (default), HEVC, AV1, or VP9 (`--video-codec h264|hevc|av1|vp9`) with optional AAC-LC/HE-AAC v1/Opus/FLAC audio (`--audio-codec auto|aac|heaac|opus|flac`) or silent | `--split` allowed (2-32); audio/audio-effect/normalize/mastering/encoding controls apply; `--audio-bitrate` rejected for FLAC; resolved mapping reported in `encoding` |
 | `.gif` | range or single frame | Animated GIF, loop infinite, silent | Rejects explicit audio/audio-effect/mastering/bitrate/target-lufs flags; `--split` allowed (2-32); alpha threshold 128, quantized palette, <=4096 frames |
 | `.webp` | exactly one frame | Lossless WebP still, silent | Single frame only; rejects audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split N` fails typed frame-count error |
-| `.mov` | range or single frame | ProRes 422 HQ MOV with optional PCM16 audio via `--audio WAV` and `--audio-codec auto|pcm`; silent without audio | `--split` allowed (2-32); audio/audio-effect/normalize/mastering controls apply; `--audio-codec` other than auto/pcm and `--audio-bitrate` rejected typed `invalid_argument`; CLI audio analysis mono/stereo 8000..=192000 Hz. Render `.mov` remains ProRes; DNx MOV is encoded with `codec dnx` and decodes as a `.mov` video asset; MXF is written by `codec mxf` and decodes as a `.mxf` video asset; raw APV is written by `codec apv` and decodes as a `.apv` video-only asset |
+| `.mov` | range or single frame | ProRes 422 HQ MOV with optional PCM16 audio via `--audio WAV` and `--audio-codec auto|pcm`; silent without audio | `--split` allowed (2-32); audio/audio-effect/normalize/mastering controls apply; `--audio-codec` other than auto/pcm and `--audio-bitrate` rejected typed `invalid_argument`; CLI audio analysis mono/stereo 8000..=192000 Hz. Render `.mov` remains ProRes; DNx MOV is encoded with `codec dnx` and decodes as a `.mov` video asset; MXF is written by `codec mxf` and decodes as a `.mxf` video asset; raw APV is written by `codec apv` and decodes as a `.apv` video-only asset; raw MPEG-2/MPEG-1 video is decode-only v1 (no encode command) and decodes as a `.m2v`/`.mpv`/`.m1v` video-only asset |
 | `.ogv` | range or single frame | Silent Ogg Theora | Rejects audio/audio-effect/mastering flags; `--split` allowed (2-32); 8-bit 4:2:0 opaque |
 | `.ivf` | range or single frame | Silent VP8 IVF by default; AV1 with `--video-codec av1` | `--video-codec auto|vp8|av1` (vp8 only for `.ivf`; av1 for `.ivf`/`.webm`/`.mp4`/`.mkv`; other combinations typed `invalid_argument`); rejects audio flags; `--split` allowed |
 | `.hevc` | range or single frame | Silent HEVC Main 8-bit 4:2:0 Annex-B | Rejects audio flags; `--split` allowed (2-32) |
@@ -358,7 +358,7 @@ while WebM uses native VP9 by default or AV1 with `--video-codec av1`
 supports H.264 by default, HEVC with `--video-codec hevc`, or AV1 with
 `--video-codec av1` (av01 + av1C + colr, optional AAC-LC/HE-AAC). `.mov` is ProRes
 422 HQ with optional PCM16 audio (`--audio WAV --audio-codec auto|pcm`;
-silent without audio; DNx MOV is written by `codec dnx`, MXF by `codec mxf`, and raw APV by `codec apv`, not render),
+silent without audio; DNx MOV is written by `codec dnx`, MXF by `codec mxf`, raw APV by `codec apv`, and raw MPEG-2/MPEG-1 video is decode-only v1 with no encode command; not render),
 `.ogv` silent Ogg Theora, `.ivf` silent VP8/AV1 (VP8
 default, `--video-codec av1`), and `.hevc` silent HEVC Annex-B. MP3/FLAC/Ogg
 and raw AC-3/E-AC-3/WavPack (decode-only v1) audio are asset/codec formats; MP4/WebM/MKV/MOV are the audio-bearing render
@@ -696,7 +696,17 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   (BT.709/BT.2020 limited/full range, limited-range 4:0:0 expansion), strict
   trailing rejection, malformed/truncated/trailing typed `invalid_argument`,
   unsupported profile/layout/limit typed `not_implemented`; video-only, no
-  `codec convert` target, not render output. `codec hevc` targets `.hevc` Annex-B,
+  `codec convert` target, not render output. Raw MPEG-2/MPEG-1 video
+  (`.m2v`/`.mpv`/`.m1v`; decode-only v1, no encode command) uses pure-Rust
+  `filmcraft-mpeg2v` 0.9.0 (default features disabled, single-threaded):
+  start-code content detection (sequence header plus sequence extension ->
+  `mpeg2video`, else `mpeg1video`), 4:2:0/4:2:2 chroma, field-pair weaving,
+  B-frame display order, `repeat_first_field` without duplication,
+  quantiser matrices, rational frame rate, odd-dimension crop, limited-range
+  integer BT.601/BT.709 to straight RGBA8 with nearest-neighbour chroma
+  upsampling, <=1 GiB input/<=100000 frames/<=16384 side/<=64M pixels/<=8 GiB
+  RGBA, 4:4:4 and limits typed `not_implemented`, malformed/truncated typed
+  `invalid_argument`; video-only. `codec hevc` targets `.hevc` Annex-B,
   `.mp4` (`hvc1`/`hvcC` with optional `--audio WAV --audio-codec
   aac|heaac|pcm --audio-bitrate`), or `.ts` MPEG-TS (`codec h264` also targets
   `.ts` and `.flv`; optional `--audio WAV --audio-codec aac|heaac --audio-bitrate`,
@@ -845,7 +855,7 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   `--codec` only Ogg (`opus`/`vorbis`/`flac`) and FLAC/ALAC/Opus-in-MP4 (`.m4a`/`.mp4` with `flac`, `alac`, or `opus`); inapplicable flags fail typed; payload labels include
   `aac-he`, `jpeg2000`, `aiff`, `aifc`, `ac3`, `eac3`, `wavpack`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `cur`, `xbm`, `xpm`, `pcx`, `pict`, `dpx`, `cineon`, `emf`, `wmf`, `xwd`, `sunraster`, `sgi`, `tiff`, `exr`, `hdr`, `icns`, `ogg-vorbis`, `ogg-opus`, `ogg-flac`, `flac-m4a`/`flac-mp4`, `alac-m4a`/`alac-mp4`, `opus-m4a`/`opus-mp4`.
 - `codec probe` recognizes PNG/PNG-sequence/GIF/WebP/JPEG/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/PCX/PICT/DPX/Cineon/EMF/WMF/XWD/Sun Raster (.ras/.sun)/SGI RGB (.sgi/.rgb/.bw/.rgba)/TIFF/EXR/HDR/ICNS/AVIF/HEIF/QOI/JPEG XL/JPEG 2000/Netpbm/PSD/WAV/AVI/MP4/MP3/
-  FLAC/AC-3/E-AC-3/WavPack/AAC-ADTS/Ogg/Ogg Theora/WebM/Matroska/IVF-VP8/IVF-AV1/HEVC/ProRes/DNx/MXF/APV and
+  FLAC/AC-3/E-AC-3/WavPack/AAC-ADTS/Ogg/Ogg Theora/WebM/Matroska/IVF-VP8/IVF-AV1/HEVC/ProRes/DNx/MXF/APV/raw MPEG-2/MPEG-1 video (start-code content-detected `mpeg2video`/`mpeg1video`) and
   adds `info` (container, dimensions, frame rate/count, duration,
   has_video/has_audio, PNG additive `image_bits_per_channel`/`image_color_type`,
   DDS additive `video_bits_per_pixel`/`video_pixel_format`/`image_compression`, KTX2 additive

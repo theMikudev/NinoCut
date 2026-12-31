@@ -9,8 +9,8 @@ Exactly eight skill folders ship, each with one `SKILL.md`:
 
 | Skill | Use |
 | --- | --- |
-| `editor-cli` | Authoritative manual + zero-trial playbook: first commands, copy-paste workflow, decision trees, exact error/exit-code table, sessions/discovery and `capabilities --json [COMMAND]` flags metadata, nodes including bulk `node import`/`node query` and per-node `node plugin-effect add/update/remove/list`, anchor/pivot, text/fonts/user `font import`/`font remove`/`font list`/`text measure`, paths, animation paths/easing/modifiers/`animation evaluate` and bulk imports, M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/Vorbis/music/mastering) + M35 DNxHD/DNxHR MOV (`codec dnx`) + MXF VC-3/PCM (`codec mxf`) + raw APV (`codec apv`) + `codec hardware` + raw AC-3/E-AC-3 decode-only v1, raw WavPack decode-only v1, JPEG 2000 decode + deterministic lossless JP2/J2K encode v1, persistent plugin state/custom output, audio effect plugins (`audio.effect`/render flags), animated GIF/WebP assets, render formats/`--dry-run`/all-format split/`--mastering`/GPU parity, validation, contact sheets, errors/pitfalls/recipes, performance/cache/limiter |
-| `video-creation` | End-to-end edit workflow: project -> assets (animated GIF/WebP, raw AC-3/E-AC-3 decode-only v1, raw WavPack decode-only v1, JPEG 2000 decode + deterministic lossless JP2/J2K encode v1) -> nodes/text/user fonts -> animation/evaluate -> music/mastering -> validate -> dry-run/inspect -> strict render (split all formats, mastering) -> verify, with full M26 codecs |
+| `editor-cli` | Authoritative manual + zero-trial playbook: first commands, copy-paste workflow, decision trees, exact error/exit-code table, sessions/discovery and `capabilities --json [COMMAND]` flags metadata, nodes including bulk `node import`/`node query` and per-node `node plugin-effect add/update/remove/list`, anchor/pivot, text/fonts/user `font import`/`font remove`/`font list`/`text measure`, paths, animation paths/easing/modifiers/`animation evaluate` and bulk imports, M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/Vorbis/music/mastering) + M35 DNxHD/DNxHR MOV (`codec dnx`) + MXF VC-3/PCM (`codec mxf`) + raw APV (`codec apv`) + raw MPEG-2/MPEG-1 video decode-only v1 (`.m2v`/`.mpv`/`.m1v`, `codec probe`/`codec frames`, `video_mpeg2`/`video_mpeg1` assets, no encoder) + `codec hardware` + raw AC-3/E-AC-3 decode-only v1, raw WavPack decode-only v1, JPEG 2000 decode + deterministic lossless JP2/J2K encode v1, persistent plugin state/custom output, audio effect plugins (`audio.effect`/render flags), animated GIF/WebP assets, render formats/`--dry-run`/all-format split/`--mastering`/GPU parity, validation, contact sheets, errors/pitfalls/recipes, performance/cache/limiter |
+| `video-creation` | End-to-end edit workflow: project -> assets (animated GIF/WebP, raw MPEG-2/MPEG-1 decode-only v1, raw AC-3/E-AC-3 decode-only v1, raw WavPack decode-only v1, JPEG 2000 decode + deterministic lossless JP2/J2K encode v1) -> nodes/text/user fonts -> animation/evaluate -> music/mastering -> validate -> dry-run/inspect -> strict render (split all formats, mastering) -> verify, with full M26 codecs |
 | `rendering` | PNG/JPEG/MP4/WebM/GIF/WebP rendering, backends (full 2D GPU parity), quality/bitrate/encoding presets, strict warnings, linear normalization + dynamic mastering, all-format split workers, animated assets, fonts/user fonts/font list/text measure, performance/partial-region table, frame cache, limiter |
 | `html-scenes` | HTML/CSS authoring subset, forced interaction states, materialize, inert HTML frame export with parity metadata, M26 render/codec/GPU facts |
 | `motion-graphics` | Native 2D motion graphics: anchors, keyframes, easing aliases, channel modifiers, animation evaluation, stagger/duplicate/shift helpers, bulk animation JSON, M26 codec/assets/render/GPU facts, linear-light warning |
@@ -125,7 +125,16 @@ ninocut session stop --id <ID> --json
   `.mxf`. Raw APV (RFC 9924 `.apv`) via `filmcraft-apv` 0.9.0
   (`codec apv`, profiles 422-10/422-12/444-10/444-12/4444-10/4444-12/400-10,
   optional fixed `--qp`, `codec probe` format `apv`, `video_apv` engine
-  assets; video-only, no audio/fps flags, not render output).
+  assets; video-only, no audio/fps flags, not render output). Raw
+  MPEG-2/MPEG-1 video (`.m2v`/`.mpv`/`.m1v`) via pure-Rust
+  `filmcraft-mpeg2v` 0.9.0 is decode-only v1 with no encode command:
+  `codec probe`/`codec frames`, `video_mpeg2`/`video_mpeg1` engine assets and
+  native scene/reference decode, start-code content detection
+  (`mpeg2video`/`mpeg1video`), 4:2:0/4:2:2 chroma, B-frame display order,
+  field-pair weaving, rational frame rate, odd-dimension crop, limited-range
+  integer BT.601/BT.709 to opaque straight RGBA8, 1 GiB input/16384 side/64M
+  pixels/100000 frames/8 GiB RGBA limits, 4:4:4 and limits typed unsupported,
+  malformed/truncated typed decode; video-only, no audio, not render output.
 - M29 adds node plugin effect parameter keyframes through scene generic
   channels (`plugin_effect.<index>.<param>` under generic
   scalar/bool/color/vec2/vec3/vec4), generic `vec2`/`vec3`/`vec4` animation channels
@@ -138,7 +147,8 @@ ninocut session stop --id <ID> --json
   unsupported items (optional Windows H.264/HEVC hardware only; alpha in
   VP8/AV1/HEVC/Theora/ProRes 422/DNx/MXF/APV encode (decode preserves DNx/MXF/APV alpha);
   DNx field-coded/VBR encode and odd width for 4:2:2; APV `--fps`/audio flags,
-  MXF OP-Atom audio,
+  raw MPEG-2/MPEG-1 is decode-only v1 (no encoder, 4:4:4 unsupported, video-only,
+  not render output), MXF OP-Atom audio,
   multi-track OP1a mux, non-PCM16 encode, compressed/encrypted/AS-11 essence,
   and `.mxf` render output; HEVC Main 8 4:2:0 only; Vorbis encode mono/stereo only; HE-AAC v1
   ADTS/M4A/MP4 only (no v2/PS; M4A/MP4 no gapless edit-list trim); ProRes

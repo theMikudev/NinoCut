@@ -432,6 +432,9 @@ fn load_project_asset(
             | "mov"
             | "mxf"
             | "apv"
+            | "m1v"
+            | "m2v"
+            | "mpv"
             | "ogv"
             | "ivf"
             | "h264"
@@ -460,7 +463,7 @@ fn load_project_asset(
         Err(ProjectAssetWarning {
             asset: asset.to_string(),
             message: format!(
-                "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, MKV, WebM, AVI, MOV, MXF, APV, OGV, IVF, HEVC, WAV, MP3, AC-3, E-AC-3, WavPack, FLAC, OGG, OGA, OPUS, or M4A (H.264, MPEG-TS .ts and FLV .flv video, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT (.pict/.pct), Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, HDR/PIC, ICNS, AVIF, QOI, JPEG XL, JPEG 2000, Netpbm, PSD, and HEIC/HEIF images, and AIFF/AIFC/CAF audio are also supported)"
+                "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, MKV, WebM, AVI, MOV, MXF, APV, MPEG-2/MPEG-1 video (.m2v/.mpv/.m1v), OGV, IVF, HEVC, WAV, MP3, AC-3, E-AC-3, WavPack, FLAC, OGG, OGA, OPUS, or M4A (H.264, MPEG-TS .ts and FLV .flv video, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT (.pict/.pct), Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, HDR/PIC, ICNS, AVIF, QOI, JPEG XL, JPEG 2000, Netpbm, PSD, and HEIC/HEIF images, and AIFF/AIFC/CAF audio are also supported)"
             ),
         })
     }
@@ -844,6 +847,9 @@ mod tests {
             "clip.avi",
             "clip.mxf",
             "clip.apv",
+            "clip.m2v",
+            "clip.mpv",
+            "clip.m1v",
             "tone.wav",
             "tone.mp3",
             "tone.flac",
@@ -867,6 +873,9 @@ mod tests {
             ("avi", "clip.avi"),
             ("mxf", "clip.mxf"),
             ("apv", "clip.apv"),
+            ("m2v", "clip.m2v"),
+            ("mpv", "clip.mpv"),
+            ("m1v", "clip.m1v"),
             ("wav", "tone.wav"),
             ("mp3", "tone.mp3"),
             ("flac", "tone.flac"),
@@ -891,8 +900,11 @@ mod tests {
         assert!(!warnings[0].message.contains("unsupported asset type `m4a`"));
         assert!(!warnings[0].message.contains("unsupported asset type `mxf`"));
         assert!(!warnings[0].message.contains("unsupported asset type `apv`"));
+        assert!(!warnings[0].message.contains("unsupported asset type `m2v`"));
+        assert!(!warnings[0].message.contains("unsupported asset type `mpv`"));
+        assert!(!warnings[0].message.contains("unsupported asset type `m1v`"));
         assert!(warnings[0].message.contains(
-            "expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, MKV, WebM, AVI, MOV, MXF, APV, OGV, IVF, HEVC, WAV, MP3, AC-3, E-AC-3, WavPack, FLAC, OGG, OGA, OPUS, or M4A"
+            "expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, MKV, WebM, AVI, MOV, MXF, APV, MPEG-2/MPEG-1 video (.m2v/.mpv/.m1v), OGV, IVF, HEVC, WAV, MP3, AC-3, E-AC-3, WavPack, FLAC, OGG, OGA, OPUS, or M4A"
         ));
         let gif = assets.image(&AssetId::new("gif").unwrap()).unwrap();
         assert_eq!(gif.pixel(0, 0), Some([0, 0, 0, 255]));

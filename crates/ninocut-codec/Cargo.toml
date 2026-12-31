@@ -27,6 +27,7 @@ filmcraft-prores = { version = "=0.9.0", default-features = false }
 filmcraft-dnx = { version = "=0.9.0", default-features = false }
 filmcraft-mxf = { version = "=0.9.0", default-features = false }
 filmcraft-apv = { version = "=0.9.0", default-features = false }
+filmcraft-mpeg2v = { version = "=0.9.0", default-features = false }
 oxideav-core = "=0.1.44"
 oxideav-theora = "=0.0.14"
 oxideav-jpeg2000 = { version = "=0.0.22", default-features = false }

@@ -135,6 +135,9 @@ fn probe_classified(container: ContainerFormat, bytes: &[u8]) -> Result<MediaInf
         ContainerFormat::Dnx => crate::dnx::probe_dnx_mov(bytes),
         ContainerFormat::Mxf => crate::mxf::probe_mxf(bytes),
         ContainerFormat::Apv => crate::apv::probe_apv(bytes),
+        ContainerFormat::Mpeg1Video | ContainerFormat::Mpeg2Video => {
+            crate::mpeg2v::probe_mpeg_video(bytes)
+        }
         ContainerFormat::Wav => crate::wav::probe_wav(bytes),
         ContainerFormat::Aiff | ContainerFormat::Aifc => crate::aiff::probe_aiff(bytes),
         ContainerFormat::Caf => crate::caf::probe_caf(bytes),
@@ -217,6 +220,7 @@ fn probe_input_limit(container: ContainerFormat) -> Option<(usize, String)> {
         Dnx => (PROBE_LIMIT_1_GIB, "QuickTime movie exceeds the native size budget".to_string()),
         Mxf => (PROBE_LIMIT_1_GIB, "MXF file exceeds the native 1 GiB size budget".to_string()),
         Apv => (PROBE_LIMIT_1_GIB, "APV file exceeds the native 1 GiB size budget".to_string()),
+        Mpeg1Video | Mpeg2Video => (PROBE_LIMIT_1_GIB, "MPEG video file exceeds the native 1 GiB size budget".to_string()),
         Wav => (PROBE_LIMIT_256_MIB, format!("WAV input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
         Aiff | Aifc => (PROBE_LIMIT_256_MIB, format!("AIFF input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
         Caf => (PROBE_LIMIT_256_MIB, format!("CAF input exceeds the {PROBE_LIMIT_256_MIB}-byte limit")),
