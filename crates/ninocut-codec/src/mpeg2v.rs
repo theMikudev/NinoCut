@@ -463,13 +463,18 @@ mod tests {
     }
 
     fn dc_diff(out: &mut BitWriter, diff: i32) {
+        const TABLE: [&str; 12] = [
+            "100", "00", "01", "101", "110", "1110", "1111 0", "1111 10", "1111 110",
+            "1111 1110", "1111 1111 0", "1111 1111 1",
+        ];
         if diff == 0 {
-            out.code("100");
+            out.code(TABLE[0]);
             return;
         }
-        let mapped = if diff > 0 { diff } else { diff + 63 };
-        out.code("1111 0");
-        out.put(mapped as u32, 6);
+        let size = 32 - diff.unsigned_abs().leading_zeros();
+        out.code(TABLE[size as usize]);
+        let mapped = if diff > 0 { diff } else { diff + (1 << size) - 1 };
+        out.put(mapped as u32, size);
     }
 
     fn intra_stream(dc_luma: u8, mpeg2: bool, width: u32, height: u32) -> Vec<u8> {

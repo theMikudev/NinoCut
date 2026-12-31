@@ -66,13 +66,18 @@ impl BitWriter {
 }
 
 fn dc_diff(out: &mut BitWriter, diff: i32) {
+    const TABLE: [&str; 12] = [
+        "100", "00", "01", "101", "110", "1110", "1111 0", "1111 10", "1111 110",
+        "1111 1110", "1111 1111 0", "1111 1111 1",
+    ];
     if diff == 0 {
-        out.code("100");
+        out.code(TABLE[0]);
         return;
     }
-    out.code("1111 0");
-    let mapped = if diff > 0 { diff } else { diff + 63 };
-    out.put(mapped as u32, 6);
+    let size = 32 - diff.unsigned_abs().leading_zeros();
+    out.code(TABLE[size as usize]);
+    let mapped = if diff > 0 { diff } else { diff + (1 << size) - 1 };
+    out.put(mapped as u32, size);
 }
 
 fn write_sequence(w: &mut BitWriter, width: u32, height: u32, mpeg2: bool, chroma: u32) {
@@ -141,7 +146,7 @@ fn write_intra_picture(w: &mut BitWriter, width: u32, height: u32, mpeg2: bool, 
             w.code("1");
             for block in 0..(4 + chroma_blocks) {
                 if block == 0 {
-                    let diff = if mb == 0 && row == 0 {
+                    let diff = if mb == 0 {
                         i32::from(dc_luma) - 128
                     } else {
                         0
@@ -442,7 +447,7 @@ fn codec_mpeg_probe_frames_convert_capabilities_and_errors() {
     // Malformed/truncated input returns typed decode (invalid_argument) and
     // unsupported chroma returns typed not_implemented without creating output.
     let truncated = root.join("truncated.m2v");
-    std::fs::write(&truncated, &mpeg2_bytes[..mpeg2_bytes.len() / 2]).unwrap();
+    std::fs::write(&truncated, &mpeg2_bytes[..mpeg2_bytes.len() - 8]).unwrap();
     let truncated_frames = root.join("truncated-frames");
     let failure = err(
         &session,
@@ -472,7 +477,7 @@ fn codec_mpeg_probe_frames_convert_capabilities_and_errors() {
         "invalid_argument",
     );
     let message = failure["error"]["message"].as_str().unwrap_or("");
-    assert!(message.contains("container is not supported"), "{failure}");
+    assert!(message.contains("codec frames accepts"), "{failure}");
     assert!(!malformed_frames.exists());
 
     let yuv444_bytes = mpeg_stream(true, 16, 16, 3, &[160]);
@@ -764,7 +769,7 @@ fn scene_video_and_reference_mpeg2_decode_without_ffmpeg() {
     let frame = ninocut_render::Frame::load_png(&first).expect("load frame 0");
     let pixel = frame.pixel(8, 8).expect("center pixel");
     assert!(
-        pixel[0] > 120 && pixel[2] < 100,
+        pixel[0] > 120 && pixel[0].abs_diff(pixel[2]) <= 2,
         "frame 0 should show the decoded gray-ish MPEG source frame, got {pixel:?}"
     );
 

@@ -59,27 +59,43 @@ impl BitWriter {
 }
 
 fn dc_diff(out: &mut BitWriter, diff: i32) {
+    const TABLE: [&str; 12] = [
+        "100", "00", "01", "101", "110", "1110", "1111 0", "1111 10", "1111 110",
+        "1111 1110", "1111 1111 0", "1111 1111 1",
+    ];
     if diff == 0 {
-        out.code("100");
+        out.code(TABLE[0]);
         return;
     }
-    // Size 6 (table B.12) covers |diff| <= 63.
-    out.code("1111 0");
-    let mapped = if diff > 0 { diff } else { diff + 63 };
-    out.put(mapped as u32, 6);
+    let size = 32 - diff.unsigned_abs().leading_zeros();
+    out.code(TABLE[size as usize]);
+    let mapped = if diff > 0 { diff } else { diff + (1 << size) - 1 };
+    out.put(mapped as u32, size);
 }
 
 fn chroma_dc(out: &mut BitWriter, diff: i32) {
-    match diff {
-        0 => out.code("00"),
-        -1 => out.code("01 0"),
-        1 => out.code("01 1"),
-        -3 => out.code("10 00"),
-        -2 => out.code("10 01"),
-        2 => out.code("10 10"),
-        3 => out.code("10 11"),
-        _ => panic!("test chroma dc diff out of range: {diff}"),
+    const TABLE: [&str; 12] = [
+        "00",
+        "01",
+        "10",
+        "110",
+        "1110",
+        "1111 0",
+        "1111 10",
+        "1111 110",
+        "1111 1110",
+        "1111 1111 0",
+        "1111 1111 10",
+        "1111 1111 11",
+    ];
+    if diff == 0 {
+        out.code(TABLE[0]);
+        return;
     }
+    let size = 32 - diff.unsigned_abs().leading_zeros();
+    out.code(TABLE[size as usize]);
+    let mapped = if diff > 0 { diff } else { diff + (1 << size) - 1 };
+    out.put(mapped as u32, size);
 }
 
 #[derive(Clone, Copy)]
