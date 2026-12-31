@@ -219,6 +219,11 @@ fn order_diagnostics_are_typed_and_fall_back_to_prior_values() {
             "order requires a signed integer within the i32 range",
         ),
         (
+            "invalid-float-whole",
+            "1.0",
+            "order requires a signed integer within the i32 range",
+        ),
+        (
             "invalid-exponent",
             "1e2",
             "order requires a signed integer within the i32 range",

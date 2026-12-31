@@ -258,7 +258,16 @@ pub(crate) fn serialize(components: &[Component]) -> String {
                 out.push(')');
             }
             Component::Delim(character) => out.push(*character),
-            Component::Number(value, _) => out.push_str(&format_number(*value)),
+            Component::Number(value, exact_integer) => {
+                let text = format_number(*value);
+                out.push_str(&text);
+                // Preserve the distinction between CSS integer literals and
+                // decimal/exponent numbers across declaration normalization so
+                // downstream parsers can still reject non-integer syntax.
+                if exact_integer.is_none() && !text.contains('.') {
+                    out.push_str(".0");
+                }
+            }
             Component::Percentage(fraction) => {
                 out.push_str(&format_number(fraction * 100.0));
                 out.push('%');
