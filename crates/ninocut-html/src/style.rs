@@ -1519,16 +1519,16 @@ pub enum AlignContent {
     Stretch,
 }
 
-/// Cross-axis alignment of a flex item.
+/// Cross-axis alignment of a flex item or grid item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AlignItems {
-    /// Stretch to the line size.
+    /// Stretch to the line or grid area size (`normal` maps here).
     #[default]
     Stretch,
-    /// Align to the cross-start.
+    /// Align to the cross-start or grid block-start.
     FlexStart,
-    /// Align to the cross-end.
+    /// Align to the cross-end or grid block-end.
     FlexEnd,
     /// Center.
     Center,
@@ -1543,9 +1543,41 @@ pub enum AlignSelf {
     Auto,
     /// Stretch.
     Stretch,
-    /// Cross-start.
+    /// Cross-start or grid block-start.
     FlexStart,
-    /// Cross-end.
+    /// Cross-end or grid block-end.
+    FlexEnd,
+    /// Center.
+    Center,
+}
+
+/// Inline-axis alignment of grid items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum JustifyItems {
+    /// Stretch auto-sized items to the grid area size (`normal` maps here).
+    #[default]
+    Stretch,
+    /// Align to the inline-start (`start` and `left` map here).
+    FlexStart,
+    /// Align to the inline-end (`end` and `right` map here).
+    FlexEnd,
+    /// Center.
+    Center,
+}
+
+/// Per-item inline-axis alignment override for grid items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum JustifySelf {
+    /// Use the container `justify-items`.
+    #[default]
+    Auto,
+    /// Stretch.
+    Stretch,
+    /// Inline-start (`start` and `left` map here).
+    FlexStart,
+    /// Inline-end (`end` and `right` map here).
     FlexEnd,
     /// Center.
     Center,
@@ -1946,6 +1978,12 @@ pub struct ComputedStyle {
     pub align_content: AlignContent,
     /// Per-item alignment.
     pub align_self: AlignSelf,
+    /// Inline-axis alignment of grid items.
+    #[serde(default)]
+    pub justify_items: JustifyItems,
+    /// Per-item inline-axis alignment override for grid items.
+    #[serde(default)]
+    pub justify_self: JustifySelf,
     /// Grow factor.
     pub flex_grow: f32,
     /// Shrink factor.
@@ -2073,6 +2111,8 @@ impl ComputedStyle {
             align_items: AlignItems::Stretch,
             align_content: AlignContent::FlexStart,
             align_self: AlignSelf::Auto,
+            justify_items: JustifyItems::Stretch,
+            justify_self: JustifySelf::Auto,
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: Dimension::Auto,

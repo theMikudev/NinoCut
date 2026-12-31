@@ -341,6 +341,10 @@ fn apply_value(
         (PropertyId::AlignItems, PropertyValue::AlignItems(value)) => style.align_items = value,
         (PropertyId::AlignContent, PropertyValue::AlignContent(value)) => style.align_content = value,
         (PropertyId::AlignSelf, PropertyValue::AlignSelf(value)) => style.align_self = value,
+        (PropertyId::JustifyItems, PropertyValue::JustifyItems(value)) => {
+            style.justify_items = value
+        }
+        (PropertyId::JustifySelf, PropertyValue::JustifySelf(value)) => style.justify_self = value,
         (PropertyId::FlexGrow, PropertyValue::Number(value)) => style.flex_grow = value,
         (PropertyId::FlexShrink, PropertyValue::Number(value)) => style.flex_shrink = value,
         (PropertyId::FlexBasis, PropertyValue::Dimension(value)) => style.flex_basis = value,
