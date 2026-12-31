@@ -887,7 +887,7 @@ mod tests {
         let mut bytes = encode_apv(&[frame], ApvProfile::P42210, Some(20)).expect("encode");
         // Corrupt profile_idc in the primary frame header payload (PBU starts at 4 signature + 4 size + 4 pbu header + 8 au info?).
         // Find the frame PBU payload robustly through the public parser layout: first PBU after signature.
-        let au_size = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+        let au_size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
         assert_eq!(au_size, bytes.len() - 4);
         // Inspect AU PBUs to locate the first frame PBU payload offset.
         // bytes[4..8] is the aPv1 signature; PBUs start at bytes[8].
