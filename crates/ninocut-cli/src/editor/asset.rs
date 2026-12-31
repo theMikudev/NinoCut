@@ -24,11 +24,11 @@ pub(crate) const MAX_ASSET_HASH_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 
 const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &[
     "png", "gif", "webp", "jpg", "jpeg", "bmp", "dds", "ktx2", "tga", "ico", "cur", "xbm", "xpm", "pcx", "pict", "pct", "dpx", "cin", "emf", "wmf", "xwd", "ras", "sun", "sgi", "rgb", "bw", "rgba", "tif", "tiff", "exr", "hdr", "pic",
-    "icns", "avif", "heic", "heif", "qoi", "jxl", "jp2", "j2k", "j2c", "jph", "pnm", "ppm", "pgm", "pbm", "pam", "psd", "glb", "gltf", "mp4", "mkv", "webm", "avi", "mov", "mxf", "apv", "ogv", "ivf", "h264", "hevc", "h265", "ts", "flv",
+    "icns", "avif", "heic", "heif", "qoi", "jxl", "jp2", "j2k", "j2c", "jph", "pnm", "ppm", "pgm", "pbm", "pam", "psd", "glb", "gltf", "mp4", "mkv", "webm", "avi", "mov", "mxf", "apv", "m2v", "mpv", "m1v", "ogv", "ivf", "h264", "hevc", "h265", "ts", "flv",
     "wav", "aiff", "aif", "aifc", "caf", "mp3", "ac3", "ec3", "wv", "flac", "ogg", "oga", "opus", "m4a",
 ];
 const SUPPORTED_ASSET_EXTENSION_LIST: &str =
-    "png, gif, webp, jpg, jpeg, bmp, dds, ktx2, tga, ico, cur, xbm, xpm, pcx, pict, pct, dpx, cin, emf, wmf, xwd, ras, sun, sgi, rgb, bw, rgba, tif, tiff, exr, hdr, pic, icns, avif, heic, heif, qoi, jxl, jp2, j2k, j2c, jph, pnm, ppm, pgm, pbm, pam, psd, glb, gltf, mp4, mkv, webm, avi, mov, mxf, apv, ogv, ivf, h264, hevc, h265, ts, flv, wav, aiff, aif, aifc, caf, mp3, ac3, ec3, wv, flac, ogg, oga, opus, or m4a";
+    "png, gif, webp, jpg, jpeg, bmp, dds, ktx2, tga, ico, cur, xbm, xpm, pcx, pict, pct, dpx, cin, emf, wmf, xwd, ras, sun, sgi, rgb, bw, rgba, tif, tiff, exr, hdr, pic, icns, avif, heic, heif, qoi, jxl, jp2, j2k, j2c, jph, pnm, ppm, pgm, pbm, pam, psd, glb, gltf, mp4, mkv, webm, avi, mov, mxf, apv, m2v, mpv, m1v, ogv, ivf, h264, hevc, h265, ts, flv, wav, aiff, aif, aifc, caf, mp3, ac3, ec3, wv, flac, ogg, oga, opus, or m4a";
 
 fn extension_of(path: &str) -> Option<String> {
     Path::new(path)
@@ -80,6 +80,8 @@ pub(crate) fn asset_kind(relative: &str) -> &'static str {
         Some("mov") => "video_mov",
         Some("mxf") => "video_mxf",
         Some("apv") => "video_apv",
+        Some("m1v") => "video_mpeg1",
+        Some("m2v" | "mpv") => "video_mpeg2",
         Some("ogv") => "video_ogv",
         Some("ivf") => "video_ivf",
         Some("h264") => "video_h264",

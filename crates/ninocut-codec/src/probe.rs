@@ -64,6 +64,8 @@ pub enum ContainerFormat {
     Dnx,
     Mxf,
     Apv,
+    Mpeg1Video,
+    Mpeg2Video,
     OggTheora,
     Unknown,
 }
@@ -155,6 +157,12 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         ContainerFormat::Hevc
     } else if crate::h264::looks_like_h264_annexb(prefix) {
         ContainerFormat::H264
+    } else if let Some(mpeg2) = crate::mpeg2v::detect_mpeg_video_prefix(prefix) {
+        if mpeg2 {
+            ContainerFormat::Mpeg2Video
+        } else {
+            ContainerFormat::Mpeg1Video
+        }
     } else if prefix.starts_with(&EBML_MAGIC) {
         match crate::webm::probe_ebml_doctype(prefix) {
             crate::webm::DocTypeProbe::Webm | crate::webm::DocTypeProbe::Incomplete => {

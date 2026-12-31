@@ -126,9 +126,15 @@ let scene = ninocut_3d::import("model.glb")?;
   via `--codec`/HE-AAC `.aac`/FLAC-in-MP4/ALAC-in-MP4/Opus-in-MP4 via `--codec`; Opus `.m4a`/`.mp4 --codec opus` is 48 kHz 1-8ch `Opus`/`dOps`, labels `opus-m4a`/`opus-mp4`), `codec gif`, `codec probe` (format + `info` labels),
   `codec frames` (all new containers + all animated GIF/WebP frames; audio
   only for containers with audio; raw AC-3/E-AC-3 and raw WavPack are audio-only
-  and rejected typed). `font list`, `text measure`, and `audio
+  and rejected typed; raw MPEG-2/MPEG-1 video `.m2v`/`.mpv`/`.m1v` is
+  decode-only v1 via pure-Rust `filmcraft-mpeg2v` 0.9.0 with no encode command,
+  start-code content detection `mpeg2video`/`mpeg1video`, 4:2:0/4:2:2 chroma,
+  field-pair weaving, B-frame display order, odd-dimension crop, limited-range
+  integer BT.601/BT.709 to straight RGBA8, <=1 GiB/<=100000 frames/<=16384
+  side/<=64M pixels/<=8 GiB RGBA, 4:4:4 and limits typed unsupported,
+  malformed/truncated typed decode, video-only). `font list`, `text measure`, and `audio
   instruments` are global non-mutating helpers; `font import`/`font remove`
-  are global mutating. JPEG 2000 (`.jp2`/`.j2k`/`.j2c`/`.jph`) is decode + deterministic lossless encode v1 via pure-Rust `oxideav-jpeg2000` 0.0.22 (decode JP2/JPH/raw J2K frame 0 to straight-alpha RGBA8 including lossy 9-7; encode RGBA8 deterministically to `.jp2` or raw `.j2k`/`.j2c`; `.jph` decode-only and rejected as target; not a render output; probe `jpeg2000`). See `docs/codecs.md`.
+  are global mutating. JPEG 2000 (`.jp2`/`.j2k`/`.j2c`/`.jph`) is decode + deterministic lossless encode v1 via pure-Rust `oxideav-jpeg2000` 0.0.22 (decode JP2/JPH/raw J2K frame 0 to straight-alpha RGBA8 including lossy 9-7; encode RGBA8 deterministically to `.jp2` or raw `.j2k`/`.j2c`; `.jph` decode-only and rejected as target; not a render output; probe `jpeg2000`). Raw MPEG-2/MPEG-1 `.m2v`/`.mpv`/`.m1v` are `video_mpeg2`/`video_mpeg1` video-only assets (decode-only v1, no encoder, not render outputs). See `docs/codecs.md`.
 
 ## Safe workflow
 

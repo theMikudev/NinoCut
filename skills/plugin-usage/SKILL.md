@@ -463,7 +463,7 @@ AAC-LC/HE-AAC), `.png`
 (VP9/Opus default or AV1 with `--video-codec av1`, or silent), `.gif` (animated, silent), `.webp` (single-frame
 lossless, silent), `.mov` (ProRes 422 HQ with optional PCM16 audio via
 `--audio WAV --audio-codec auto|pcm`; silent without audio; DNx MOV is
-encoded by `codec dnx` and MXF by `codec mxf` and decodes as a `.mov`/`.mxf` asset; raw APV is written by `codec apv` and decodes as a `.apv` video asset, not render), `.ogv` (silent Ogg Theora),
+encoded by `codec dnx` and MXF by `codec mxf` and decodes as a `.mov`/`.mxf` asset; raw APV is written by `codec apv` and decodes as a `.apv` video asset, raw MPEG-2/MPEG-1 video is decode-only v1 (no encode command) and decodes as a `.m2v`/`.mpv`/`.m1v` video-only asset, not render), `.ogv` (silent Ogg Theora),
 `.ivf` (silent VP8 by default; `--video-codec av1` selects AV1), or `.hevc`
 (silent HEVC Annex-B). `--video-codec auto|vp8|av1|hevc` (vp8 only for `.ivf`,
 av1 for `.ivf`/`.webm`/`.mp4`, hevc only for `.mp4`);

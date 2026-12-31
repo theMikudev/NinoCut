@@ -374,7 +374,15 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   <=1 GiB stream, <=8 GiB RGBA, strict trailing rejection, malformed/
   truncated typed `invalid_argument`, unsupported profile/layout/limit typed
   `not_implemented`; video-only, not a `codec convert` target, not render
-  output); Ogg Opus encode 48 kHz 1-8ch, Vorbis encode
+  output); raw MPEG-2/MPEG-1 video (`.m2v`/`.mpv`/`.m1v`; decode-only v1 via
+  pure-Rust `filmcraft-mpeg2v` 0.9.0, no encode command, start-code detection
+  `mpeg2video`/`mpeg1video`, 4:2:0/4:2:2 chroma, field-pair weaving, B-frame
+  display order, `repeat_first_field` without duplication, odd-dimension crop,
+  limited-range integer BT.601/BT.709 to straight RGBA8 with nearest-neighbour
+  chroma upsampling, <=1 GiB input/<=100000 frames/<=16384 side/<=64M
+  pixels/<=8 GiB RGBA, 4:4:4 and limits typed `not_implemented`,
+  malformed/truncated typed `invalid_argument`; video-only, not a `codec
+  convert` target, not render output); Ogg Opus encode 48 kHz 1-8ch, Vorbis encode
   mono/stereo 8-192 kHz, Ogg FLAC mapping version 1.0 lossless 8/16/24/32-bit
   1-8ch 8-192 kHz (`--codec flac`, `.ogg`/`.oga`, deterministic), FLAC-in-MP4/M4A
   (`--codec flac` with `.m4a`/`.mp4`, audio-only fLaC/dfLa, probe adds

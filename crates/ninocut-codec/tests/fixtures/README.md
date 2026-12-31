@@ -340,3 +340,36 @@
   4:2:2 even-width and 4:4:4/4:4:4:4/4:0:0 raster coverage, straight-alpha and
   limited-range monochrome conversion, malformed/truncated/trailing/unsupported
   typed rejection, limits, and byte-identical encode determinism checks.
+
+## MPEG-2/MPEG-1 video (`.m2v`/`.mpv`/`.m1v`) test streams
+
+- No static binary MPEG-2/MPEG-1 video fixture is committed. Valid raw
+  elementary streams are synthesized deterministically at test runtime by small
+  bit-level builders in `crates/ninocut-codec/tests/m35_mpeg2v.rs` and
+  `crates/ninocut-cli/tests/m35_mpeg2.rs` (sequence headers and MPEG-2 sequence
+  extensions, picture headers/coding extensions, slices, and intra macroblocks
+  with chosen luma DC values) and decoded by NinoCut's pure-Rust
+  `filmcraft-mpeg2v` 0.9.0 decoder (`default-features = false`). All inputs
+  are original synthetic project test data under the repository MIT license; no
+  third-party media, copyrighted sample material, network access, or external
+  binaries are used.
+- Coverage includes MPEG-2/MPEG-1 intra probe and decode, start-code detection
+  with zero padding and mislabeled temp paths, non-collision with H.264/HEVC/
+  MPEG-TS/garbage/truncated inputs, 4:2:0 and 4:2:2 chroma conversion, odd
+  dimensions, B-frame display order, opposite-parity field-picture weaving,
+  `repeat_first_field` without frame duplication, 4:4:4 chroma typed
+  unsupported, limits (1 GiB input, 16,384 side, 64 Mi pixels/frame, 100,000
+  frames, 8 GiB decoded RGBA), malformed/truncated/mutated streams returning
+  typed decode errors without panics, CLI probe/frames/convert/audio analyze
+  behavior, capabilities, editor `video_mpeg2`/`video_mpeg1` assets,
+  timeline rendering, and native scene/reference decode without FFmpeg.
+- Invalid/malformed MPEG inputs are deterministic in-memory truncations and
+  mutations of those generated streams or small hand-built byte arrays (empty
+  input, missing/truncated/zero dimensions, malformed start-code/sequence/
+  picture/GOP slices, 4:4:4 chroma, over-limit dimensions/frame counts, random
+  mutations within the stream, and non-MPEG payloads).
+- SHA-256: not applicable (no committed binary fixture files).
+- Purpose: deterministic offline raw MPEG-2/MPEG-1 video-only probe/decode
+  verification, start-code classification, display-order and field/frame
+  reconstruction, color/chroma/dimension conversion, bounded-resource typed
+  failure behavior, and FFmpeg-free timeline/scene/reference integration checks.

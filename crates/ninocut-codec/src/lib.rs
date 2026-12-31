@@ -142,6 +142,7 @@ mod ogg;
 mod ogg_flac;
 mod openexr;
 mod opus;
+mod mpeg2v;
 mod pcx;
 mod pict;
 mod png_codec;
@@ -186,6 +187,10 @@ pub use apng::encode_apng;
 pub use apv::{
     ApvProfile, MAX_APV_BYTES, MAX_APV_DIMENSION, MAX_APV_FRAMES, MAX_APV_PBUS_PER_AU,
     MAX_APV_PIXELS, decode_apv, encode_apv, probe_apv,
+};
+pub use mpeg2v::{
+    MAX_MPEG2_BYTES, MAX_MPEG2_DIMENSION, MAX_MPEG2_FRAMES, MAX_MPEG2_PIXELS, decode_mpeg_video,
+    probe_mpeg_video,
 };
 pub use av1::{decode_av1_ivf, encode_av1_ivf};
 pub use avif::{
