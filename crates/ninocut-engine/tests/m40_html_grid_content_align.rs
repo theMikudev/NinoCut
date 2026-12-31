@@ -333,8 +333,8 @@ fn grid_justify_content_keywords_pixel_positions_and_gpu_parity() {
     ] {
         let name = format!("grid-justify-{keyword}");
         let (scene, _, frame) = render_markup(&cpu, &name, &fixed_markup(keyword), size);
-        let red_x = (ax + 25.0).round() as u32;
-        let green_x = (bx + 35.0).round() as u32;
+        let red_x = (ax + 25.0_f32).round() as u32;
+        let green_x = (bx + 35.0_f32).round() as u32;
         assert_pixel_near(&frame.frame, red_x, 10, [255, 0, 0, 255], 2, keyword);
         assert_pixel_near(&frame.frame, green_x, 10, [0, 255, 0, 255], 2, keyword);
         assert_pixel_near(&frame.frame, 230, 10, [0, 0, 0, 255], 2, keyword);
@@ -481,8 +481,8 @@ fn grid_align_content_keywords_height_min_height_and_stretch_pixels() {
     ] {
         let name = format!("grid-align-{keyword}");
         let (_, _, frame) = render_markup(&cpu, &name, &fixed_markup(keyword), fixed_size);
-        let red_y = (ay + 10.0).round() as u32;
-        let green_y = (by + 15.0).round() as u32;
+        let red_y = (ay + 10.0_f32).round() as u32;
+        let green_y = (by + 15.0_f32).round() as u32;
         assert_pixel_near(&frame.frame, 40, red_y, [255, 0, 0, 255], 2, keyword);
         assert_pixel_near(&frame.frame, 40, green_y, [0, 255, 0, 255], 2, keyword);
         assert_pixel_near(&frame.frame, 40, 175, [0, 0, 0, 255], 2, keyword);
