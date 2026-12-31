@@ -851,6 +851,39 @@ pub enum CodecCommand {
         op_atom: bool,
     },
 
+    /// Encode a PNG sequence as a raw APV (.apv) bitstream (Advanced Professional Video, RFC 9924).
+    Apv {
+        /// Directory containing frame-000000.png, ...
+        input: PathBuf,
+
+        /// Destination APV file (must end in .apv).
+        output: PathBuf,
+
+        /// APV profile: 422-10 (default), 422-12, 444-10, 444-12, 4444-10, 4444-12, or 400-10; aliases such as APV 444-10, p422-10, and numeric profile_idc values are accepted.
+        #[arg(long, default_value = "422-10", value_name = "PROFILE")]
+        profile: String,
+
+        /// Optional fixed quantization parameter (0..=63 for 10-bit profiles, 0..=75 for 12-bit profiles; default uses deterministic frame-budget rate control).
+        #[arg(long, value_name = "QP")]
+        qp: Option<u8>,
+
+        /// Rejected for APV output (raw APV carries no frame rate).
+        #[arg(long, value_name = "RATE")]
+        fps: Option<String>,
+
+        /// Rejected for APV output (raw APV is video-only).
+        #[arg(long, value_name = "FILE")]
+        audio: Option<PathBuf>,
+
+        /// Rejected for APV output (raw APV is video-only).
+        #[arg(long, value_name = "CODEC")]
+        audio_codec: Option<String>,
+
+        /// Rejected for APV output (raw APV is video-only).
+        #[arg(long, value_name = "KBPS")]
+        audio_bitrate: Option<u32>,
+    },
+
     /// Encode a PNG sequence as a native Matroska (.mkv) with H.264, HEVC, AV1, or VP9 video and optional AAC-LC, HE-AAC v1, Opus, or FLAC audio.
     Mkv {
         /// Directory containing frame-000000.png, ...
@@ -1257,6 +1290,7 @@ impl CodecCommand {
             Self::Flac { .. } => "codec.flac",
             Self::Alac { .. } => "codec.alac",
             Self::Mxf { .. } => "codec.mxf",
+            Self::Apv { .. } => "codec.apv",
         }
     }
 }

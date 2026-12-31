@@ -844,6 +844,7 @@ fn capabilities() -> Vec<Capability> {
         "codec.prores",
         "codec.dnx",
         "codec.mxf",
+        "codec.apv",
         "codec.theora",
         "codec.heaac",
         "codec.h264",
@@ -1269,12 +1270,15 @@ fn decode_native_frames(
         ninocut_codec::ContainerFormat::Mxf => {
             ninocut_codec::decode_mxf(&bytes).map_err(|error| error.to_string())?
         }
+        ninocut_codec::ContainerFormat::Apv => {
+            ninocut_codec::decode_apv(&bytes).map_err(|error| error.to_string())?
+        }
         ninocut_codec::ContainerFormat::OggTheora => {
             ninocut_codec::decode_theora_ogv(&bytes).map_err(|error| error.to_string())?
         }
         _ => {
             return Err(
-                "unsupported video container; native decoding supports MP4, MPEG-TS, FLV, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, DNx MOV, MXF, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT, Sun Raster, SGI RGB, TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, JPEG 2000, Netpbm, PSD, GIF, and WebP"
+                "unsupported video container; native decoding supports MP4, MPEG-TS, FLV, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, DNx MOV, MXF, APV, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT, Sun Raster, SGI RGB, TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, JPEG 2000, Netpbm, PSD, GIF, and WebP"
                     .to_string(),
             );
         }
@@ -1547,6 +1551,10 @@ pub(crate) fn decode_audio_supported(
             })?;
             Ok(pcm(audio, "mxf"))
         }
+        ContainerFormat::Apv => Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "APV input is video-only and has no audio stream",
+        )),
         ContainerFormat::OggTheora => Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             "Ogg Theora input is video-only and has no audio stream",
@@ -1554,7 +1562,7 @@ pub(crate) fn decode_audio_supported(
         other => Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "unsupported audio container {:?}; supported audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, AC-3, E-AC-3, WavPack, MP4, MPEG-TS, FLV, AVI, WebM, Matroska, ProRes MOV, DNx MOV, and MXF audio streams",
+                "unsupported audio container {:?}; supported audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, AC-3, E-AC-3, WavPack, MP4, MPEG-TS, FLV, AVI, WebM, Matroska, ProRes MOV, DNx MOV, and MXF audio streams (APV is video-only)",
                 other
             ),
         )),
@@ -1652,6 +1660,7 @@ fn decode_native_audio(
                 .map(|(_, audio)| audio)
                 .map_err(|error| error.to_string())
         }
+        ninocut_codec::ContainerFormat::Apv => Ok(None),
         ninocut_codec::ContainerFormat::Mp3 => ninocut_codec::decode_mp3(&bytes)
             .map(Some)
             .map_err(|error| error.to_string()),
@@ -3310,6 +3319,17 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_frames": 100000, "max_side": 16384, "max_bytes": 1073741824, "max_audio_bytes": 268435456, "max_audio_frames": 64000000, "audio_sample_rates": "8000..=192000", "audio_channels": "1..=8", "audio_codecs": ["pcm"], "max_decoded_bytes": 8589934592u64, "patterns": ["op1a", "op-atom"], "profiles": ["lb", "sq", "hq", "hqx", "444"], "codecs": ["vc3", "dnxhd", "dnxhr", "pcm16"]}
             },
             {
+                "name": "apv",
+                "container_format": "apv",
+                "kind": "video",
+                "extensions": ["apv"],
+                "encode": true,
+                "decode": true,
+                "codecs": ["apv"],
+                "notes": "Raw APV (Advanced Professional Video, RFC 9924) via filmcraft-apv 0.9.0 (default-features=false, single-threaded deterministic): 32-bit big-endian au_size-prefixed Access Units starting with the 'aPv1' signature per Appendix A, or a single direct 'aPv1' Access Unit. Encode via codec apv <png-dir> <out.apv> --profile 422-10|422-12|444-10|444-12|4444-10|4444-12|400-10 (default 422-10; profile aliases such as APV 444-10, p422-10, and numeric profile_idc accepted) with optional --qp fixed quantizer via Encoder::encode_raw_au; 4:2:2 profiles require an even width, 4444 profiles carry straight alpha, non-alpha profiles ignore alpha, and 400-10 encodes monochrome luma. --fps and audio flags are rejected with invalid_argument. Decode validates bounded Access Unit/PBU structure, profile/chroma/depth conformance, dimensions, frame count and decoded RGBA budget, then converts to straight-alpha RGBA8 with BT.709/BT.2020 (matrix 9) limited/full-range handling. Probe reports container_format apv, video_codec apv, width/height, frame_rate null, frame_count (Access Unit count), has_video true, has_audio false. Supported via codec probe/frames/capabilities, scene/timeline .apv assets (asset kind video_apv), and native reference video decode; codec convert rejects APV as video-only. Honest limits: one frame per Access Unit, no container muxing, no audio, no frame rate metadata, no interlaced/field-coded encode, malformed/truncated/trailing input returns typed decode, unsupported profile/dimensions/limits return typed unsupported, and .apv is not a render output extension.",
+                "limits": {"max_frames": 100000, "max_side": 16384, "max_pixels_per_frame": 67108864, "max_bytes": 1073741824, "max_pbus_per_au": 4096, "max_decoded_bytes": 8589934592u64, "profiles": ["422-10", "422-12", "444-10", "444-12", "4444-10", "4444-12", "400-10"]}
+            },
+            {
                 "name": "ogg-theora",
                 "container_format": "ogg-theora",
                 "kind": "video",
@@ -3361,6 +3381,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
             "ProRes MOV (.mov) carries optional PCM16 little-endian audio (sowt version 0 or lpcm version 2 above 65535 Hz; 1-8 channels, 8000..=192000 Hz, <=64000000 sample frames, <=256 MiB PCM) on one soun track with no edit lists; codec prores --audio, codec frames --audio, codec convert audio extraction, audio analyze, timeline audio, and render .mov --audio use it. Compressed/encrypted audio entries, multiple audio tracks, multiple video tracks, and non-ProRes video tracks are rejected with typed errors; existing silent ProRes MOV outputs remain silent when no audio is supplied.",
             "DNx MOV (.mov, container_format dnx) is written by codec dnx <png-dir> <out.mov> --profile lb|sq|hq|hqx|444 (default hq) with optional PCM16 WAV audio (--audio-codec pcm/auto; other codecs and --audio-bitrate rejected) using AVdn sample entries; decoding accepts AVdn/AVdh DNxHD/DNxHR CIDs 1235..=1260 and 1270..=1274 (8/10/12-bit 4:2:0/4:2:2/4:4:4, RGB/YCbCr, interlaced, alpha) via codec frames, codec probe, codec convert audio extraction, audio analyze/timeline audio, scene/timeline .mov video assets, and native reference video decode. Probe video_codec is dnxhd for DNxHD CIDs 1235..=1260, dnxhr for DNxHR CIDs 1270..=1274, or dnx otherwise. Render .mov output remains ProRes 422 HQ; DNx encode is available through codec dnx.",
             "MXF (.mxf, container_format mxf) is written by codec mxf <png-dir> <out.mxf> --profile lb|sq|hq|hqx|444 (default hq) --fps RATE with optional PCM16 WAV audio (--audio-codec pcm/auto; other codecs and --audio-bitrate rejected) as frame-wrapped OP1a, or --op-atom for a single-essence clip-wrapped VC-3 picture file (no audio); package IDs/timecode/metadata are deterministic. Decoding accepts OP1a and OP-Atom frame/clip-wrapped VC-3 (DNxHD/DNxHR) picture tracks and PCM wave/AES3 (ST 331) sound tracks (1-8 channels, 8000..=192000 Hz, <=64000000 sample frames, <=256 MiB PCM) via codec frames (video PNGs and --audio WAV), codec probe (format mxf, video_codec dnxhd/dnxhr), codec convert audio extraction, audio analyze/timeline audio, scene/timeline .mxf video assets (asset kind video_mxf), and native reference video decode. Unsupported picture/sound essence returns typed unsupported; malformed/truncated/cyclic/overlapping KLV/index/sample data returns typed decode; MXF is not a render output extension.",
+            "APV (.apv, container_format apv) is raw Advanced Professional Video (RFC 9924) via filmcraft-apv 0.9.0 (default-features=false, single-threaded deterministic): codec apv <png-dir> <out.apv> --profile 422-10|422-12|444-10|444-12|4444-10|4444-12|400-10 (default 422-10; aliases accepted) with optional --qp fixed quantizer emits the selected profile deterministically through encode_raw_au as 32-bit big-endian au_size-prefixed Access Units; --fps and audio flags are rejected with invalid_argument. Decoding accepts au_size-prefixed sequences or a single direct 'aPv1' Access Unit, validates bounded PBU/AU structure, profile conformance, dimensions, frame count and decoded RGBA budget, and outputs straight-alpha RGBA8 with BT.709/BT.2020 limited/full-range handling via codec frames, codec probe (format apv, video_codec apv, frame_rate null), scene/timeline .apv video assets (asset kind video_apv), and native reference video decode; codec convert rejects APV as video-only. Honest limits: one frame per Access Unit, no container muxing, no audio, no frame rate metadata, no interlaced encode, malformed/truncated/trailing input returns typed decode, unsupported profile/dimensions/limits return typed unsupported, and APV is not a render output extension.",
             "HE-AAC v1 M4A/MP4 uses an explicit hierarchical SBR AudioSpecificConfig (AOT 5) in mp4a/esds and carries decoded encoder priming/flush frames without an edit-list trim; HE-AAC v2/PS and Vorbis >2-channel encoding remain unsupported.",
             "Raw AC-3 (.ac3, bsid 8..=10) and E-AC-3 (.ec3, bsid 11..=16) are decode-only v1 inputs: probe reports container/format ac3/eac3 and audio_codec ac3/eac3; codec convert decodes them to WAV/FLAC/AIFF/AIFC/CAF/MP3/Ogg/HE-AAC/M4A targets through the raw audio path (target encoder constraints apply) but rejects .ac3/.ec3 outputs with a typed decode-only error; audio analyze/master/effect and timeline/editor asset imports accept them (asset kinds audio_ac3/audio_eac3); codec frames rejects them as audio-only. E-AC-3 decodes only independent primary substream 0 (dependent substreams and further programs are skipped, so 7.1 decodes as 5.1); adaptive hybrid transform and enhanced coupling are unsupported.",
             "Raw WavPack (.wv, block version 0x402..=0x410) is decode-only lossless v1: probe reports container/format wavpack and audio_codec wavpack; codec convert decodes mono/stereo 16/24/32-bit PCM and 32-bit float streams to WAV/FLAC/AIFF/AIFC/CAF/MP3/Ogg/HE-AAC/M4A targets through the raw audio path (target encoder constraints apply) but rejects .wv outputs with a typed decode-only error; audio analyze/master/effect and timeline/editor asset imports accept it (asset kind audio_wavpack); codec frames rejects it as audio-only. Hybrid/lossy streams, DSD, .wvc/correction data, >2 channels, pre-4.0 block versions, 8-bit/non-32-bit float formats, malformed/truncated/overrun/no-audio-block/trailing-data input, and limits return typed unsupported/decode errors; no encoder.",
@@ -3748,6 +3769,95 @@ fn dispatch_codec_new_video(
             width,
             height,
             bytes.len()
+        );
+        Ok(())
+    }
+}
+
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_codec_apv(
+    input: PathBuf,
+    output_path: PathBuf,
+    profile: &str,
+    qp: Option<u8>,
+    fps: Option<&str>,
+    audio: Option<PathBuf>,
+    audio_codec: Option<&str>,
+    audio_bitrate: Option<u32>,
+    record: &session::SessionRecord,
+    session_id: &str,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let input = session::ensure_within(&record.folder, &input)?;
+    let destination = session::ensure_within(&record.folder, &output_path)?;
+    if path_extension_lower(&destination) != "apv" {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "codec apv output {} must use the .apv extension",
+                destination.display()
+            ),
+        ));
+    }
+    if let Some(rate) = fps {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "--fps is not supported for APV output (got '{rate}'); raw APV carries no frame rate metadata"
+            ),
+        ));
+    }
+    if audio.is_some() || audio_codec.is_some() || audio_bitrate.is_some() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "codec apv does not support audio flags; raw APV is video-only",
+        ));
+    }
+    let resolved_profile = ninocut_codec::ApvProfile::from_name(profile).map_err(codec_error)?;
+    if let Some(qp) = qp {
+        let max_qp = 51u8 + (resolved_profile.bit_depth() - 8) * 6;
+        if qp > max_qp {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "--qp must be 0..={max_qp} for APV profile '{}' ({}-bit), got {qp}",
+                    resolved_profile.name(),
+                    resolved_profile.bit_depth()
+                ),
+            ));
+        }
+    }
+    let frames = ninocut_codec::read_png_sequence(&input).map_err(codec_error)?;
+    let bytes = ninocut_codec::encode_apv(&frames, resolved_profile, qp).map_err(codec_error)?;
+    write_output_atomically(&destination, &bytes, "apv")?;
+    let width = frames.first().map(ninocut_codec::Frame::width).unwrap_or(0);
+    let height = frames.first().map(ninocut_codec::Frame::height).unwrap_or(0);
+    let mut payload = serde_json::json!({
+        "input": input.display().to_string(),
+        "output": destination.display().to_string(),
+        "frames": frames.len(),
+        "width": width,
+        "height": height,
+        "codec": "apv",
+        "profile": resolved_profile.name(),
+        "bytes": bytes.len(),
+    });
+    if let Some(qp) = qp {
+        payload["qp"] = serde_json::json!(qp);
+    }
+    attach_session(&mut payload, Some(session_id));
+    if output.is_json() {
+        output.success("codec.apv", &payload)
+    } else {
+        println!(
+            "wrote APV {} frame(s) to {} ({}x{}, {} bytes, profile {})",
+            frames.len(),
+            destination.display(),
+            width,
+            height,
+            bytes.len(),
+            resolved_profile.name()
         );
         Ok(())
     }
@@ -4831,6 +4941,28 @@ fn dispatch_codec(
             session_id_value,
             output,
         ),
+        CodecCommand::Apv {
+            input,
+            output: output_path,
+            profile,
+            qp,
+            fps,
+            audio,
+            audio_codec,
+            audio_bitrate,
+        } => dispatch_codec_apv(
+            input,
+            output_path,
+            &profile,
+            qp,
+            fps.as_deref(),
+            audio,
+            audio_codec.as_deref(),
+            audio_bitrate,
+            &record,
+            session_id_value,
+            output,
+        ),
         CodecCommand::Theora {
             input,
             output: output_path,
@@ -5311,6 +5443,16 @@ fn dispatch_codec(
                 ninocut_codec::ContainerFormat::Mxf => {
                     ninocut_codec::decode_mxf_with_audio(&bytes).map_err(codec_error)?
                 }
+                ninocut_codec::ContainerFormat::Apv => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: APV has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frames = ninocut_codec::decode_apv(&bytes).map_err(codec_error)?;
+                    (frames, None)
+                }
                 ninocut_codec::ContainerFormat::OggTheora => {
                     if audio_output.is_some() {
                         return Err(ErrorInfo::new(
@@ -5348,7 +5490,7 @@ fn dispatch_codec(
                 _ => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
-                        "codec frames accepts AVI, MP4, MPEG-TS, FLV, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, DNx MOV, MXF, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT, Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, JPEG 2000, Netpbm, or PSD"
+                        "codec frames accepts AVI, MP4, MPEG-TS, FLV, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, DNx MOV, MXF, APV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT, Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, JPEG 2000, Netpbm, or PSD"
                     ));
                 }
             };
@@ -6901,6 +7043,7 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::ProRes => "prores",
         ninocut_codec::ContainerFormat::Dnx => "dnx",
         ninocut_codec::ContainerFormat::Mxf => "mxf",
+        ninocut_codec::ContainerFormat::Apv => "apv",
         ninocut_codec::ContainerFormat::OggTheora => "ogg-theora",
         ninocut_codec::ContainerFormat::Unknown => "unknown",
     }
@@ -8289,6 +8432,15 @@ fn dispatch_codec_convert(
             }
             ("audio", "mxf")
         }
+        ninocut_codec::ContainerFormat::Apv => {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "codec convert input {} is an APV file (video-only, no audio track)",
+                    input.display()
+                ),
+            ));
+        }
         ninocut_codec::ContainerFormat::Ogg => {
             let format = match detect_ogg_codec(&input_bytes) {
                 Some("opus") => "ogg-opus",
@@ -8302,7 +8454,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT (.pict/.pct), Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, JPEG 2000, Netpbm (PBM/PGM/PPM/PAM/PNM), PSD, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, AC-3, E-AC-3, WavPack, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, WebM/Matroska audio tracks, ProRes MOV audio tracks, DNx MOV audio tracks, and MXF audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, PCX, PICT (.pict/.pct), Sun Raster (.ras/.sun), SGI RGB (.sgi/.rgb/.bw/.rgba), XWD (.xwd), DPX (.dpx), Cineon (.cin), EMF (.emf), WMF (.wmf), TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, JPEG XL, JPEG 2000, Netpbm (PBM/PGM/PPM/PAM/PNM), PSD, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, AC-3, E-AC-3, WavPack, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, WebM/Matroska audio tracks, ProRes MOV audio tracks, DNx MOV audio tracks, and MXF audio tracks (APV is video-only)",
                     input.display()
                 ),
             ));
@@ -17563,7 +17715,7 @@ fn load_reference(
     if matches!(
         extension.as_str(),
         "mp4" | "mov" | "mkv" | "webm" | "avi" | "ogv" | "ivf" | "h264" | "hevc" | "h265"
-            | "ts" | "flv" | "mxf"
+            | "ts" | "flv" | "mxf" | "apv"
     ) {
         let bytes = std::fs::read(path).map_err(|error| ErrorInfo::io("read reference video", error))?;
         let info = ninocut_codec::probe_media(&bytes)
@@ -17592,6 +17744,8 @@ fn load_reference(
                 .map_err(|error| reference_video_error(path, error))?,
             ninocut_codec::ContainerFormat::Mxf => ninocut_codec::decode_mxf(&bytes)
                 .map_err(|error| reference_video_error(path, error))?,
+            ninocut_codec::ContainerFormat::Apv => ninocut_codec::decode_apv(&bytes)
+                .map_err(|error| reference_video_error(path, error))?,
             ninocut_codec::ContainerFormat::OggTheora => ninocut_codec::decode_theora_ogv(&bytes)
                 .map_err(|error| reference_video_error(path, error))?,
             ninocut_codec::ContainerFormat::IvfVp8 => ninocut_codec::decode_vp8_ivf(&bytes)
@@ -17606,7 +17760,7 @@ fn load_reference(
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "reference video {} uses unsupported container `{other:?}`; native references support MP4, MPEG-TS, FLV, MJPEG AVI, VP9/AV1 WebM, Matroska (H.264/HEVC/AV1/VP9), ProRes MOV, DNx MOV, MXF, Ogg Theora, VP8/AV1 IVF, and HEVC Annex-B",
+                        "reference video {} uses unsupported container `{other:?}`; native references support MP4, MPEG-TS, FLV, MJPEG AVI, VP9/AV1 WebM, Matroska (H.264/HEVC/AV1/VP9), ProRes MOV, DNx MOV, MXF, APV, Ogg Theora, VP8/AV1 IVF, and HEVC Annex-B",
                         path.display()
                     ),
                 ));

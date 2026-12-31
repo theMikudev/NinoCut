@@ -1,6 +1,6 @@
 ---
 name: ninocut-video-creation
-description: End-to-end NinoCut workflow to create, author, bulk import, measure text/fonts, import user fonts, animate/evaluate, compose music/master audio, apply audio effect plugins, render (MP4/WebM/PNG/JPEG/GIF/WebP/MOV/OGV/IVF/HEVC) with v3 custom-sized effect plugin output/bounds, all-format split, and dynamic mastering, inspect, and iterate a video project with the headless JSON CLI, including full M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/hardware framework), M35 DNxHD/DNxHR MOV (`codec dnx`) and MXF VC-3/PCM (`codec mxf`), and raw AC-3/E-AC-3 and raw WavPack decode-only v1, dry-run plans, validation, contact sheets, and strict rendering.
+description: End-to-end NinoCut workflow to create, author, bulk import, measure text/fonts, import user fonts, animate/evaluate, compose music/master audio, apply audio effect plugins, render (MP4/WebM/PNG/JPEG/GIF/WebP/MOV/OGV/IVF/HEVC) with v3 custom-sized effect plugin output/bounds, all-format split, and dynamic mastering, inspect, and iterate a video project with the headless JSON CLI, including full M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/hardware framework), M35 DNxHD/DNxHR MOV (`codec dnx`), MXF VC-3/PCM (`codec mxf`), and raw APV (`codec apv`), and raw AC-3/E-AC-3 and raw WavPack decode-only v1, dry-run plans, validation, contact sheets, and strict rendering.
 ---
 
 # NinoCut Video Creation
@@ -119,6 +119,7 @@ ninocut codec mxf .\frames .\out.mxf --profile hq --audio .\sound.wav --audio-co
 ninocut codec mxf .\frames .\out-opatom.mxf --profile hqx --op-atom --session-id <ID> --json
 ninocut codec mxf .\frames .\out.mxf --profile hq --audio .\sound.wav --audio-codec pcm --session-id <ID> --json
 ninocut codec mxf .\frames .\out-opatom.mxf --profile hqx --op-atom --session-id <ID> --json
+ninocut codec apv .\frames .\out.apv --profile 422-10 --qp 20 --session-id <ID> --json
 ninocut codec theora .\frames .\out.ogv --fps 30 --session-id <ID> --json
 ninocut codec convert .\frame.png .\frame.webp --session-id <ID> --json
 ninocut codec convert .\sound.wav .\sound-vorbis.ogg --codec vorbis --quality 80 --session-id <ID> --json
@@ -341,6 +342,8 @@ ninocut codec dnx .\frames .\out-dnx.mov --profile hq --audio .\track.wav --audi
 # M35 MXF: encode with `codec mxf` (OP1a default with PCM16 audio; `--op-atom` picture only), then use as a .mxf video asset
 ninocut codec mxf .\frames .\out.mxf --profile hq --audio .\track.wav --audio-codec pcm --session-id <ID> --json
 ninocut codec mxf .\frames .\out-opatom.mxf --profile hqx --op-atom --session-id <ID> --json
+# raw APV: encode with `codec apv` (profiles 422-10/422-12/444-10/444-12/4444-10/4444-12/400-10; no fps/audio), then use as a .apv video asset
+ninocut codec apv .\frames .\out.apv --profile 422-10 --qp 20 --session-id <ID> --json
 ninocut render start --session-id <ID> --output out.mov --frames 0:300 --fps 30 --audio track.wav --audio-codec pcm --backend cpu --json
 ninocut render start --session-id <ID> --output out.ogv --frames 0:300 --fps 30 --backend cpu --json
 ninocut render start --session-id <ID> --output out.ivf --frames 0:300 --fps 30 --video-codec av1 --backend cpu --json
@@ -378,7 +381,7 @@ ninocut capture --session-id <ID> --frame 30 --output .\captures --backend cpu -
   `.gif` (animated GIF loop infinite, silent), `.webp` (single-frame
   lossless, silent), `.mov` (ProRes 422 HQ with optional PCM16 audio via
   `--audio WAV --audio-codec auto|pcm`; other audio codecs/`--audio-bitrate`
-  rejected typed; silent without audio; DNx MOV is written by `codec dnx` and MXF by `codec mxf`, not render), `.ogv` (silent Ogg
+  rejected typed; silent without audio; DNx MOV is written by `codec dnx`, MXF by `codec mxf`, and raw APV by `codec apv`, not render), `.ogv` (silent Ogg
   Theora), `.ivf` (silent VP8 default or AV1 with `--video-codec av1`), and
   `.hevc` (silent HEVC Annex-B). `--split N` (2-32) works for all formats;
   single-frame PNG/JPEG/WebP fail typed frame-count error with N>=2. Silent
