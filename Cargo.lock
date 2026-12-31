@@ -1275,6 +1275,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "filmcraft-mpeg2v"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e014fdc8f78eff0f4280a829b78f04a561f0ea5caf4a9d3506adb4b00c7819e"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "filmcraft-mxf"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2802,6 +2811,7 @@ dependencies = [
  "filmcraft-apv",
  "filmcraft-dnx",
  "filmcraft-hevc",
+ "filmcraft-mpeg2v",
  "filmcraft-mxf",
  "filmcraft-prores",
  "flacenc",
