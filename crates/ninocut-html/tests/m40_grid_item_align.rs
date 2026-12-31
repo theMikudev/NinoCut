@@ -1258,6 +1258,7 @@ fn grid_item_align_spans_nested_flows_tracks_content_and_descendants() {
         <div id="grid">
             <div id="a"></div>
             <div id="b"></div>
+            <div id="c"></div>
         </div>
     "#;
     let content_align = compile_html(
@@ -1265,12 +1266,13 @@ fn grid_item_align_spans_nested_flows_tracks_content_and_descendants() {
         r#"
         html, body { margin: 0; }
         #grid { display: grid; width: 200px; height: 100px; grid-template-columns: 40px 40px; grid-template-rows: 20px 20px; column-gap: 10px; row-gap: 10px; justify-content: center; align-content: flex-end; }
-        #a, #b { width: 10px; height: 10px; justify-self: flex-end; align-self: center; }
+        #a, #b, #c { width: 10px; height: 10px; justify-self: flex-end; align-self: center; }
         "#,
     );
     assert!(content_align.diagnostics.is_empty(), "{:?}", content_align.diagnostics.as_slice());
     assert_position(&content_align, "a", 85.0, 55.0);
-    assert_position(&content_align, "b", 135.0, 85.0);
+    assert_position(&content_align, "b", 135.0, 55.0);
+    assert_position(&content_align, "c", 85.0, 85.0);
 
     let span_content = compile_html(
         r#"<div id="grid"><div id="span"></div></div>"#,
