@@ -492,7 +492,7 @@ fn place_content_materialization_forced_states_and_semantic_export() {
     </style><body><div id="grid">
         <div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div>
     </div></body>"#;
-    let (appended_scene, _) = scene_with_html("place-content-export-appended", markup, size);
+    let (appended_scene, _) = scene_with_html("pc-export-appended", markup, size);
     let normal = render_cpu(&cpu, &appended_scene);
     assert_no_place_content_warnings(&normal);
     // Columns space-between: x 0 and 160; rows center: y 25 and 55.
@@ -553,7 +553,7 @@ fn place_content_materialization_forced_states_and_semantic_export() {
     );
 
     let (mut materialized_scene, materialized_host) =
-        scene_with_html("place-content-materialize-scene", markup, size);
+        scene_with_html("pc-materialize-scene", markup, size);
     let text = Mutex::new(TextRenderer::new(font_book()));
     let (created, warnings) =
         materialize_html_report(&mut materialized_scene, &materialized_host, &text)
@@ -584,10 +584,10 @@ fn place_content_materialization_forced_states_and_semantic_export() {
     assert_gpu_parity(
         &materialized_scene,
         &materialized.frame,
-        "place-content-materialize-scene",
+        "pc-materialize-scene",
     );
 
-    let (forced_scene, forced_host) = scene_with_html("place-content-forced-scene", markup, size);
+    let (forced_scene, forced_host) = scene_with_html("pc-forced-scene", markup, size);
     let mut forced = ForcedStates::new();
     forced.insert_state("grid", InteractionState::Hover);
     let hovered = render_forced(&cpu, &forced_scene, &forced_host, forced.clone());

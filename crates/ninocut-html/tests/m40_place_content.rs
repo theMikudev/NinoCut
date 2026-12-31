@@ -609,7 +609,8 @@ fn place_content_cascade_is_not_inherited_and_uses_forced_states() {
     assert_justify(&compilation, "var-pair", JustifyContent::SpaceEvenly);
     assert_align_content(&compilation, "var-fallback", AlignContent::FlexStart);
     assert_justify(&compilation, "var-fallback", JustifyContent::FlexStart);
-    assert_align_content(&compilation, "inline", AlignContent::FlexStart);
+    // Inline style wins over the #inline rule: center right.
+    assert_align_content(&compilation, "inline", AlignContent::Center);
     assert_justify(&compilation, "inline", JustifyContent::FlexEnd);
     assert_align_content(&compilation, "sh-override", AlignContent::FlexEnd);
     assert_justify(&compilation, "sh-override", JustifyContent::FlexStart);
