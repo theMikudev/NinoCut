@@ -169,8 +169,8 @@ fn make_picture_unsupported(valid: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// Patch the WAVE_DESCRIPTOR channel count to 9 so the sound descriptor is
-/// unsupported.
+/// Patch every WAVE_DESCRIPTOR channel count (header and footer metadata) to
+/// 9 so the sound descriptor is unsupported.
 fn make_sound_unsupported(valid: &[u8]) -> Vec<u8> {
     let mut bytes = valid.to_vec();
     let descriptor_key: [u8; 16] = [
@@ -178,28 +178,29 @@ fn make_sound_unsupported(valid: &[u8]) -> Vec<u8> {
         0x48, 0x00,
     ];
     let klvs = klv_list(valid);
-    let descriptor = klvs
-        .iter()
-        .find(|klv| klv.key == descriptor_key)
-        .expect("WAVE_DESCRIPTOR set");
-    let mut pos = descriptor.value_start;
-    let mut patched = false;
-    while pos + 4 <= descriptor.end {
-        let tag = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]);
-        let len = usize::from(u16::from_be_bytes([bytes[pos + 2], bytes[pos + 3]]));
-        let value_start = pos + 4;
-        let value_end = value_start + len;
-        assert!(value_end <= descriptor.end, "descriptor property overruns set");
-        if tag == 0x3D07 && len > 0 {
-            for byte in &mut bytes[value_start..value_end] {
-                *byte = 0;
+    let mut patched = 0usize;
+    for descriptor in klvs.iter().filter(|klv| klv.key == descriptor_key) {
+        let mut found = false;
+        let mut pos = descriptor.value_start;
+        while pos + 4 <= descriptor.end {
+            let tag = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]);
+            let len = usize::from(u16::from_be_bytes([bytes[pos + 2], bytes[pos + 3]]));
+            let value_start = pos + 4;
+            let value_end = value_start + len;
+            assert!(value_end <= descriptor.end, "descriptor property overruns set");
+            if tag == 0x3D07 && len > 0 {
+                for byte in &mut bytes[value_start..value_end] {
+                    *byte = 0;
+                }
+                bytes[value_end - 1] = 9;
+                found = true;
             }
-            bytes[value_end - 1] = 9;
-            patched = true;
+            pos = value_end;
         }
-        pos = value_end;
+        assert!(found, "CHANNEL_COUNT property not found");
+        patched += 1;
     }
-    assert!(patched, "CHANNEL_COUNT property not found");
+    assert!(patched > 0, "WAVE_DESCRIPTOR set not found");
     bytes
 }
 
