@@ -2783,6 +2783,7 @@ dependencies = [
  "jxl-oxide",
  "oxideav-aac",
  "oxideav-core",
+ "oxideav-jpeg2000",
  "oxideav-theora",
  "png 0.18.1",
  "rav1d",
@@ -3208,6 +3209,12 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "oxideav-jpeg2000"
+version = "0.0.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0aa08f764d5f2ec02922aa12f6354a292d4adf31c05ccf2b1e53d1cde6092145"
 
 [[package]]
 name = "oxideav-theora"
