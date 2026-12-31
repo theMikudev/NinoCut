@@ -22,8 +22,8 @@ fn make_frame(width: u32, height: u32, index: u32, with_alpha: bool) -> Frame {
         for x in 0..w {
             let xf = if w > 1 { x * 255 / (w - 1) } else { 128 };
             let yf = if h > 1 { y * 255 / (h - 1) } else { 128 };
-            let r = (xf / 2 + 40 + index * 5) as u8;
-            let g = (yf / 2 + 50 + index * 3) as u8;
+            let r = (xf / 2 + 40 + index as usize * 5) as u8;
+            let g = (yf / 2 + 50 + index as usize * 3) as u8;
             let b = (((xf + yf) / 4 + 60) % 256) as u8;
             let alpha = if with_alpha {
                 ((x * 7 + y * 5 + index as usize * 11) % 256) as u8
@@ -256,6 +256,17 @@ fn apv_profiles_aliases_and_qp_rules() {
                 "alias {alias}"
             );
         }
+        let max_frame = make_frame(16, 16, 0, false);
+        let max_encoded = encode_apv(std::slice::from_ref(&max_frame), profile, Some(max_qp))
+            .expect("profile max qp");
+        assert_eq!(decode_apv(&max_encoded).expect("decode max qp").len(), 1);
+        let max_above = encode_apv(
+            std::slice::from_ref(&max_frame),
+            profile,
+            Some(max_qp + 1),
+        )
+        .expect_err("qp above profile max");
+        assert_eq!(max_above.code(), "encode", "{name}");
     }
     for bogus in ["", "apv", "422", "422-8", "4444-8", "100", "apv-400-12"] {
         let error = ApvProfile::from_name(bogus).expect_err("unknown profile");
