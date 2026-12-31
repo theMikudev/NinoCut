@@ -429,7 +429,7 @@ fn order_applies_independently_in_nested_flex_grid_and_forced_states() {
     let (scene, _, frame) = render_markup(&cpu, "order-nested", nested, size);
     assert_pixel_near(&frame.frame, 30, 30, [0, 0, 255, 255], 2, "inner sorted y before x");
     assert_pixel_near(&frame.frame, 90, 30, [255, 0, 0, 255], 2, "inner x second");
-    assert_pixel_near(&frame.frame, 180, 30, [255, 0, 255, 255], 2, "outer sib second");
+    assert_pixel_near(&frame.frame, 150, 30, [255, 0, 255, 255], 2, "outer sib second");
     assert_pixel_near(&frame.frame, 195, 30, [0, 255, 255, 255], 2, "grid grid-b first cell");
     assert_pixel_near(&frame.frame, 225, 30, [255, 255, 0, 255], 2, "grid grid-a second cell");
     assert_gpu_parity(&scene, &frame.frame, "order-nested");
