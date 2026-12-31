@@ -412,7 +412,7 @@ fn grid_justify_content_spans_implicit_tracks_and_column_flow_pixels() {
     let implicit_size = Vec2::new(220.0, 30.0);
     let implicit_markup = r#"<style>
         html, body { margin: 0; }
-        #grid { display: grid; width: 200px; grid-template-columns: 50px; grid-auto-columns: 30px; column-gap: 10px; justify-content: center; }
+        #grid { display: grid; grid-auto-flow: column; width: 200px; height: 20px; grid-template-rows: 20px; grid-template-columns: 40px; grid-auto-columns: 30px; column-gap: 10px; justify-content: center; }
         .item { height: 20px; }
         #a { background: #ff0000; }
         #b { background: #00ff00; }
@@ -422,10 +422,11 @@ fn grid_justify_content_spans_implicit_tracks_and_column_flow_pixels() {
     </div></body>"#;
     let (_, _, implicit_frame) =
         render_markup(&cpu, "grid-justify-implicit", implicit_markup, implicit_size);
+    // Used = 40 + 30 + 10 = 80; free = 120; center offset = 60.
     assert_pixel_near(&implicit_frame.frame, 80, 10, [255, 0, 0, 255], 2, "implicit a");
-    assert_pixel_near(&implicit_frame.frame, 130, 10, [0, 255, 0, 255], 2, "implicit b");
+    assert_pixel_near(&implicit_frame.frame, 125, 10, [0, 255, 0, 255], 2, "implicit b");
     assert_pixel_near(&implicit_frame.frame, 40, 10, [0, 0, 0, 255], 2, "implicit leading space");
-    assert_pixel_near(&implicit_frame.frame, 110, 10, [0, 0, 0, 255], 2, "implicit base gap");
+    assert_pixel_near(&implicit_frame.frame, 105, 10, [0, 0, 0, 255], 2, "implicit base gap");
 
     let column_size = Vec2::new(220.0, 30.0);
     let column_markup = r#"<style>

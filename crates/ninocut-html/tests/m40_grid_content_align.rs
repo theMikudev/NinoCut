@@ -853,22 +853,22 @@ fn grid_justify_content_spans_and_implicit_tracks_include_alignment_spacing() {
     assert_position(&between, "a", 0.0, 30.0);
     assert_position(&between, "b", 170.0, 30.0);
 
-    // Row flow grows one implicit column using grid-auto-columns; alignment
-    // applies to explicit plus implicit tracks.
-    let implicit_row_flow = compile_html(
+    // Column flow grows one implicit column using grid-auto-columns;
+    // alignment applies to explicit plus implicit tracks.
+    let explicit_and_implicit = compile_html(
         two_item_grid(),
         r#"
         html, body { margin: 0; }
-        #grid { display: grid; width: 200px; grid-template-columns: 50px; grid-auto-columns: 30px; column-gap: 10px; justify-content: center; }
+        #grid { display: grid; grid-auto-flow: column; width: 200px; height: 20px; grid-template-rows: 20px; grid-template-columns: 40px; grid-auto-columns: 30px; column-gap: 10px; justify-content: center; }
         #a, #b { height: 10px; }
         "#,
     );
-    assert!(implicit_row_flow.diagnostics.is_empty(), "{:?}", implicit_row_flow.diagnostics.as_slice());
-    // Used = 50 + 30 + 10 = 90; free = 110; center offset = 55.
-    assert_position(&implicit_row_flow, "a", 55.0, 0.0);
-    assert_position(&implicit_row_flow, "b", 115.0, 0.0);
-    assert_size(&implicit_row_flow, "a", 50.0, 10.0);
-    assert_size(&implicit_row_flow, "b", 30.0, 10.0);
+    assert!(explicit_and_implicit.diagnostics.is_empty(), "{:?}", explicit_and_implicit.diagnostics.as_slice());
+    // Used = 40 + 30 + 10 = 80; free = 120; center offset = 60.
+    assert_position(&explicit_and_implicit, "a", 60.0, 0.0);
+    assert_position(&explicit_and_implicit, "b", 110.0, 0.0);
+    assert_size(&explicit_and_implicit, "a", 40.0, 10.0);
+    assert_size(&explicit_and_implicit, "b", 30.0, 10.0);
 
     // Column flow cycles grid-auto-columns across implicit columns (30, 40, 30).
     let column_markup = r#"
