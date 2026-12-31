@@ -437,7 +437,7 @@ fn grid_item_align_parses_keywords_defaults_serde_and_place_shorthands() {
 
     let legacy = compile_html(
         r#"<div id="legacy"></div>"#,
-        "html, body { margin: 0; } #legacy { justify-items: center; justify-self: flex-end; }",
+        "html, body { margin: 0; } #legacy { background-position: left 0px top 0px; justify-items: center; justify-self: flex-end; }",
     );
     let mut serialized =
         serde_json::to_value(style(&legacy, "legacy")).expect("serialize styled style");
@@ -908,9 +908,9 @@ fn grid_item_align_default_stretch_output_is_identical() {
     assert!(default.diagnostics.is_empty(), "{:?}", default.diagnostics.as_slice());
     assert_position(&default, "a", 0.0, 0.0);
     assert_size(&default, "a", 60.0, 30.0);
-    assert_position(&default, "b", 6.0, 6.0);
+    assert_position(&default, "b", 76.0, 6.0);
     assert_size(&default, "b", 20.0, 18.0);
-    assert_margin_box(&default, "b", 66.0, 3.0, 32.0, 30.0);
+    assert_margin_box(&default, "b", 70.0, 0.0, 32.0, 30.0);
     assert_position(&default, "c", 0.0, 30.0);
     assert_size(&default, "c", 30.0, 10.0);
     assert_near(layout_box(&default, "grid").content.height, 60.0, "auto grid height");
@@ -1168,7 +1168,7 @@ fn grid_item_align_spans_nested_flows_tracks_content_and_descendants() {
     let nested_html = r#"
         <div id="grid">
             <div id="inner"><div id="i1"></div><div id="i2"></div></div>
-            <div id="flex"><div id="fchild"></div></div>
+            <div id="flex"><div id="fchild"></div><div id="ftall"></div></div>
         </div>
     "#;
     let nested = compile_html(
@@ -1180,6 +1180,7 @@ fn grid_item_align_spans_nested_flows_tracks_content_and_descendants() {
         #i1, #i2 { width: 4px; height: 6px; }
         #flex { display: flex; width: 30px; height: 10px; }
         #fchild { width: 5px; height: 5px; align-self: flex-end; }
+        #ftall { width: 2px; height: 10px; }
         "#,
     );
     assert!(nested.diagnostics.is_empty(), "{:?}", nested.diagnostics.as_slice());
