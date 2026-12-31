@@ -1232,16 +1232,27 @@ fn grid_item_align_spans_nested_flows_tracks_content_and_descendants() {
     assert_position(&column, "b", 30.0, 30.0);
     assert_position(&column, "c", 80.0, 0.0);
 
-    let implicit = compile_html(
+    let implicit_row = compile_html(
         r#"<div id="grid"><div id="imp"></div></div>"#,
         r#"
         html, body { margin: 0; }
-        #grid { display: grid; width: 100px; grid-template-columns: 40px; grid-auto-columns: 30px; grid-template-rows: 20px; grid-auto-rows: 30px; }
-        #imp { grid-column: 2; grid-row: 2; width: 10px; height: 10px; justify-self: flex-end; align-self: center; }
+        #grid { display: grid; width: 100px; grid-template-columns: 40px; grid-template-rows: 20px; grid-auto-rows: 30px; }
+        #imp { grid-column: 1 / 2; grid-row: 2; width: 10px; height: 10px; justify-self: flex-end; align-self: center; }
         "#,
     );
-    assert!(implicit.diagnostics.is_empty(), "{:?}", implicit.diagnostics.as_slice());
-    assert_position(&implicit, "imp", 60.0, 30.0);
+    assert!(implicit_row.diagnostics.is_empty(), "{:?}", implicit_row.diagnostics.as_slice());
+    assert_position(&implicit_row, "imp", 30.0, 30.0);
+
+    let implicit_column = compile_html(
+        r#"<div id="grid"><div id="imp"></div></div>"#,
+        r#"
+        html, body { margin: 0; }
+        #grid { display: grid; grid-auto-flow: column; width: 100px; grid-template-columns: 40px; grid-auto-columns: 30px; grid-template-rows: 20px; }
+        #imp { grid-column: 2; grid-row: 1; width: 10px; height: 10px; justify-self: flex-end; align-self: center; }
+        "#,
+    );
+    assert!(implicit_column.diagnostics.is_empty(), "{:?}", implicit_column.diagnostics.as_slice());
+    assert_position(&implicit_column, "imp", 60.0, 5.0);
 
     let content_align_html = r#"
         <div id="grid">
