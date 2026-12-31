@@ -64,7 +64,39 @@
 //!   align-items/self, align-content, gap, grow/shrink, flex-basis. Item
 //!   intrinsic heights are estimated for auto sizing.
 //! * CSS Grid: fixed/percent/fr/auto tracks, \`repeat(<n>, ...)\`, row/column
-//!   gaps, explicit line and \`span\` placement, row-flow auto placement.
+//!   gaps, explicit line and \`span\` placement, and \`grid-auto-flow\` v1:
+//!   non-inherited (initial \`row\`, computed \`GridAutoFlow::Row\`/\`Column\`/
+//!   \`RowDense\`/\`ColumnDense\`, exposed as \`ComputedStyle::grid_auto_flow\`;
+//!   serde names are kebab-case \`row\`/\`column\`/\`row-dense\`/\`column-dense\`,
+//!   while \`as_str\` returns the CSS keyword sequence). Case-insensitive one
+//!   or two whitespace-separated keywords in any order (\`row\`, \`column\`,
+//!   \`dense\`; lone \`dense\` means \`row dense\`). Empty, malformed, non-keyword,
+//!   duplicate-direction, duplicate-dense, and more-than-two-keyword values
+//!   report \`invalid_value\`; CSS-wide keywords, functions, and unknown
+//!   identifiers report \`unsupported_value\`; both fall back to the previous
+//!   declaration or initial \`row\`, and supported values never report
+//!   \`unsupported_property\`. Row flow takes columns from
+//!   \`grid-template-columns\` (one \`auto\` column when empty) and grows
+//!   implicit \`auto\` rows; column flow is symmetric (rows from
+//!   \`grid-template-rows\`, one \`auto\` row when empty, implicit \`auto\`
+//!   columns) with fixed/percent/fr/auto sizing, gaps, spans, intrinsic auto
+//!   sizing, and nested grids/flex. Placement uses order-modified document
+//!   order: both-definite items first (overlap reports \`layout_fallback\`
+//!   \`"explicit grid placement overlaps; the item is auto-placed"\` and the
+//!   item is auto-placed), then partially definite items respecting the
+//!   definite axis (no-fit fallback \`"grid placement does not fit the definite
+//!   row; the item is auto-placed"\` in row flow and \`"grid placement does not
+//!   fit the definite column; the item is auto-placed"\` in column flow), then
+//!   fully automatic items. Sparse packing advances a monotonic row-major or
+//!   column-major cursor without revisiting holes; dense packing resets the
+//!   cursor for each item and fills the earliest available slot/hole.
+//!   Deterministic limits: \`MAX_GRID_TRACKS\` = 10,000 tracks per axis;
+//!   oversized templates and implicit growth clamp with \`layout_fallback\`
+//!   \`"grid has N columns; limiting to 10000"\` or \`"grid has N rows; limiting
+//!   to 10000"\`, and placement beyond 10,000 rows/columns aborts with
+//!   \`"grid auto-placement aborted after 10000 rows"\` or \`"grid auto-placement
+//!   aborted after 10000 columns"\` (remaining items are skipped). Row sparse
+//!   output stays pixel-identical to the previous default.
 //! * CSS \`order\` v1: non-inherited \`order\` (initial \`0\`) accepts a single
 //!   signed decimal integer within the \`i32\` range (\`0\`, \`-1\`, \`+2\`;
 //!   \`-2147483648..=2147483647\`). Empty, malformed, floating-point, exponent,
@@ -82,18 +114,18 @@
 //!   pixel-identical. Flex layout stably sorts items by \`(order, DOM index)\`
 //!   before \`flex-direction\` reversal, so positions, wrapping, alignment,
 //!   gap, intrinsic sizing, paint order, and materialization use the
-//!   order-modified sequence; grid auto-placement uses the order-modified
-//!   document order while explicitly placed items keep their grid area, and
-//!   paint/materialization follow the same order-modified sequence. \`z-index\`
+//!   order-modified sequence; grid auto placement uses the order-modified
+//!   document order for every \`grid-auto-flow\` v1 flow and packing mode while
+//!   explicitly placed items keep their grid area, and paint/materialization
+//!   follow the same order-modified sequence. \`z-index\`
 //!   stacking precedence is unchanged, with ties keeping deterministic
 //!   order-modified sequence order. Materialized direct child groups and
 //!   appended paint order use the order-modified sequence (nested containers
 //!   independently), with no extra warning or order parity feature. HTML frame
 //!   semantic export emits computed non-zero \`order\` CSS on flattened
 //!   elements (omitting \`0\`) and traverses children in order-modified
-//!   sequence. Limits: direct in-flow flex/grid children only; dense grid
-//!   auto-flow, \`grid-auto-flow: column\` (parsed with a layout warning, row
-//!   flow used), and subgrid are outside v1.
+//!   sequence. Limits: direct in-flow flex/grid children only; subgrid is
+//!   outside v1.
 //! * Typography: font family/size/weight/style, line height, inherited
 //!   `letter-spacing`/`word-spacing`/`text-indent`, text alignment and transform;
 //!   shapes come from the measurer, no font files are loaded here. Font sizes
@@ -377,7 +409,9 @@
 //!   leading or trailing collapsed whitespace.
 //! * Each text node is a single box whose fragments span lines; inline element
 //!   boxes are represented by one union box plus per-line fragments.
-//! * Grid `auto-flow: column` falls back to row flow with a diagnostic.
+//! * Grid auto-flow v1 implements only the documented row/column sparse/dense
+//!   subset with its deterministic 10,000-track limits and warning/fallback
+//!   diagnostics; subgrid and other grid auto-flow features are not modeled.
 //! * No rendering, font loading, shaping, or bidi are part of this crate.
 //!   Line breaking is simplified to whitespace/explicit breaks plus
 //!   `overflow-wrap`/`word-break` character-boundary breaking (no full

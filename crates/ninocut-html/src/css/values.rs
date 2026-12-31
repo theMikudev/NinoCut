@@ -4066,23 +4066,87 @@ fn parse_align_self(components: &[Component], property: &str) -> Result<Property
 }
 
 fn parse_grid_auto_flow(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
-    let words = split_whitespace(components);
-    let mut flow = None;
-    for word in words {
-        match single(&word).and_then(|component| match component {
-            Component::Ident(value) => Some(value.to_ascii_lowercase()),
-            _ => None,
-        }) {
-            Some(value) if value == "row" => flow = Some(GridAutoFlow::Row),
-            Some(value) if value == "column" => flow = Some(GridAutoFlow::Column),
-            Some(value) if value == "dense" => {
-                return Err(ValueError::unsupported(property, "dense auto-placement is not supported"))
+    if trim(components).is_empty() {
+        return Err(ValueError::invalid(
+            property,
+            "expected a grid-auto-flow keyword",
+        ));
+    }
+    let groups = split_whitespace(components);
+    if groups.len() > 2 {
+        return Err(ValueError::invalid(
+            property,
+            "grid-auto-flow accepts at most two keywords",
+        ));
+    }
+    let mut direction: Option<bool> = None;
+    let mut dense = false;
+    for group in &groups {
+        let Some(component) = single(group) else {
+            return Err(ValueError::invalid(
+                property,
+                "expected grid-auto-flow keywords",
+            ));
+        };
+        match component {
+            Component::Ident(value) => {
+                let keyword = value.to_ascii_lowercase();
+                match keyword.as_str() {
+                    "row" | "column" => {
+                        if direction.is_some() {
+                            return Err(ValueError::invalid(
+                                property,
+                                "grid-auto-flow accepts at most one direction keyword",
+                            ));
+                        }
+                        direction = Some(keyword == "column");
+                    }
+                    "dense" => {
+                        if dense {
+                            return Err(ValueError::invalid(
+                                property,
+                                "grid-auto-flow accepts dense at most once",
+                            ));
+                        }
+                        dense = true;
+                    }
+                    other if is_css_wide_keyword(other) => {
+                        return Err(ValueError::unsupported(
+                            property,
+                            format!(
+                                "grid-auto-flow: {value} CSS-wide keyword is outside the supported subset"
+                            ),
+                        ));
+                    }
+                    other => {
+                        return Err(ValueError::unsupported(
+                            property,
+                            format!("grid-auto-flow: {other} is outside the supported subset"),
+                        ));
+                    }
+                }
             }
-            _ => return Err(ValueError::invalid(property, "expected row or column")),
+            Component::Function(name, _) => {
+                return Err(ValueError::unsupported(
+                    property,
+                    format!("grid-auto-flow: {name}() is outside the supported subset"),
+                ));
+            }
+            _ => {
+                return Err(ValueError::invalid(
+                    property,
+                    "expected grid-auto-flow keywords",
+                ));
+            }
         }
     }
-    flow.map(PropertyValue::GridAutoFlow)
-        .ok_or_else(|| ValueError::invalid(property, "expected a grid auto-flow"))
+    let column = direction.unwrap_or(false);
+    Ok(PropertyValue::GridAutoFlow(match (column, dense) {
+        (false, false) => GridAutoFlow::Row,
+        (true, false) => GridAutoFlow::Column,
+        (false, true) => GridAutoFlow::RowDense,
+        (true, true) => GridAutoFlow::ColumnDense,
+    }))
 }
 
 fn parse_radius(components: &[Component], context: ResolveContext, property: &str) -> Result<PropertyValue, ValueError> {

@@ -1157,6 +1157,42 @@ pivot:
   isolation, will-change, and extra stacking contexts from transform,
   filter, contain, or other properties (beyond the existing opacity paint
   group boundary) are not modeled. See the `html-scenes` skill.
+  CSS grid-auto-flow v1 supports the non-inherited `grid-auto-flow` property
+  (initial `row`, computed `GridAutoFlow::Row`/`Column`/`RowDense`/`ColumnDense`,
+  exposed as `ComputedStyle::grid_auto_flow`; serde names are kebab-case
+  `row`/`column`/`row-dense`/`column-dense`, while `as_str` returns the CSS
+  keyword sequence). Case-insensitive one- or two-keyword values in any order
+  accept `row`, `column`, and `dense`; a lone `dense` means `row dense`.
+  Empty, malformed, non-keyword, duplicate-direction, duplicate-dense, and
+  more-than-two-keyword values report `html_invalid_value`; CSS-wide keywords
+  (`inherit`/`initial`/`unset`/`revert`/`revert-layer`), functions, and
+  unknown identifiers report `html_unsupported_value`; both fall back to the
+  previous declaration or initial `row`, and supported values never emit
+  `html_unsupported_property`. Duplicate declarations, `!important`, specificity,
+  `var()`, and forced states use the existing cascade. Row flow takes columns
+  from `grid-template-columns` (one `auto` column when empty) and grows
+  implicit `auto` rows; column flow is symmetric with rows from
+  `grid-template-rows` (one `auto` row when empty) and implicit `auto` columns,
+  with fixed/percent/fr/auto track sizing, gaps, spans, intrinsic auto sizing,
+  and nested grids/flex. Auto-placement uses order-modified document order:
+  both-definite items are placed first and an overlap emits `html_layout_fallback`
+  `"explicit grid placement overlaps; the item is auto-placed"` and falls back
+  to auto-placement; partially definite items follow, respecting the definite
+  axis (a definite-row no-fit emits `html_layout_fallback` `"grid placement
+  does not fit the definite row; the item is auto-placed"` in row flow; a
+  definite-column no-fit emits `"grid placement does not fit the definite
+  column; the item is auto-placed"` in column flow); fully automatic items are
+  placed last. Sparse packing advances a monotonic row-major or column-major
+  cursor without revisiting holes; dense packing resets the cursor to the start
+  for each item and fills the earliest available slot/hole. Deterministic
+  limits: `MAX_GRID_TRACKS` = 10,000 tracks per axis; oversized templates or
+  implicit growth clamp with `html_layout_fallback` `"grid has N columns;
+  limiting to 10000"` or `"grid has N rows; limiting to 10000"`, and placement
+  beyond 10,000 rows/columns aborts with `html_layout_fallback` `"grid
+  auto-placement aborted after 10000 rows"` or `"grid auto-placement aborted
+  after 10000 columns"` (remaining items are skipped). Default row-sparse output
+  stays pixel-identical. Limits: subgrid and other grid auto-flow features
+  beyond this subset are not modeled. See the `html-scenes` skill.
   CSS order v1 supports the non-inherited `order` property (initial `0`) with a
   single signed decimal integer within the `i32` range (`0`, `-1`, `+2`;
   `-2147483648..=2147483647`). Empty, malformed, floating-point, exponent,
@@ -1173,10 +1209,12 @@ pivot:
   pixel-identical. Flex layout stably sorts items by `(order, DOM index)`
   before `flex-direction` reversal, so positions, wrapping, alignment, gap,
   intrinsic sizing, paint order, and materialization use the order-modified
-  sequence. Grid auto-placement uses the order-modified document order while
-  explicitly placed items keep their grid area; paint/materialization follow
-  the same order-modified sequence. `z-index` stacking precedence is
-  unchanged, with ties keeping deterministic order-modified sequence order.
+  sequence. Grid auto-placement uses the order-modified document order for
+  every implemented `grid-auto-flow` flow and packing mode (`row`, `column`,
+  `row dense`, `column dense`); explicitly placed items keep their grid area,
+  and paint/materialization follow the same order-modified sequence.
+  `z-index` stacking precedence is unchanged, with ties keeping deterministic
+  order-modified sequence order.
   Nested flex/grid containers apply `order` independently to their own direct
   children. Materialization reorders direct child element groups of flex/grid
   containers by the same order-modified sequence (nested containers keep their
@@ -1185,9 +1223,7 @@ pivot:
   feature. HTML frame semantic export emits computed non-zero `order` CSS on
   flattened elements and omits `0`, traversing children in order-modified
   sequence, without adding an order parity feature. Limits: direct in-flow
-  flex/grid children only; dense grid auto-flow, `grid-auto-flow: column`
-  (parsed with a layout warning and laid out with row flow), and subgrid are
-  outside v1. See the `html-scenes` skill.
+  flex/grid children only; subgrid is outside v1. See the `html-scenes` skill.
   CSS borders v1 supports `border`, per-side `border-top/right/bottom/left`,
   `border-width/style/color` shorthands and longhands with `solid`,
   `dashed`, `dotted`, `none`, and `hidden` (`hidden` behaves as `none`;

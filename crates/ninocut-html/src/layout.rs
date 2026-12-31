@@ -3279,9 +3279,6 @@ impl<'a> Engine<'a> {
         available_height: Option<f32>,
         depth: usize,
     ) -> f32 {
-        if matches!(style.grid_auto_flow, GridAutoFlow::Column) {
-            self.fallback(id, "grid-auto-flow: column is not implemented; row flow is used");
-        }
         let children = self.boxes[id.index()].children.clone();
         let mut items = Vec::new();
         for child in children {
@@ -3328,107 +3325,557 @@ impl<'a> Engine<'a> {
         }
         // Stable order-modified document order for placement and painting.
         items.sort_by_key(|item| self.computed_style(*item).map_or(0, |style| style.order));
+        let flow = style.grid_auto_flow;
+        let dense = flow.is_dense();
+        let column_flow = flow.is_column();
+
         let mut columns = style.grid_template_columns.clone();
-        if columns.is_empty() {
-            columns.push(TrackSize::Auto);
-        }
-        let column_count = columns.len().max(1);
-        let gap_x = resolve(&style.column_gap, content_width).unwrap_or(0.0);
-        let gap_y = resolve(&style.row_gap, content_width).unwrap_or(0.0);
-        let mut placed: Vec<(BoxId, usize, usize, usize, usize)> = Vec::new();
-        let mut occupied: std::collections::BTreeSet<(usize, usize)> = std::collections::BTreeSet::new();
-        let mut pending: Vec<BoxId> = Vec::new();
-        for item in items {
-            let item_style = self.style_of(item);
-            let column = resolve_placement(item_style.grid_column.start, item_style.grid_column.end, column_count);
-            let row = resolve_placement(
-                item_style.grid_row.start,
-                item_style.grid_row.end,
-                MAX_GRID_TRACKS,
-            );
-            if let (Some(column_start), Some(row_start)) = (column.0, row.0) {
-                let span = column.1.min(column_count.saturating_sub(column_start).max(1));
-                let row_span = row.1.max(1).min(MAX_GRID_TRACKS);
-                let mut collision = false;
-                for row_index in row_start..row_start + row_span {
-                    for column_index in column_start..column_start + span {
-                        if occupied.contains(&(row_index, column_index)) {
-                            collision = true;
-                        }
-                    }
-                }
-                if collision {
-                    self.fallback(item, "explicit grid placement overlaps; the item is auto-placed");
-                    pending.push(item);
-                    continue;
-                }
-                for row_index in row_start..row_start + row_span {
-                    for column_index in column_start..column_start + span {
-                        occupied.insert((row_index, column_index));
-                    }
-                }
-                placed.push((item, column_start, span, row_start, row_span));
-            } else {
-                pending.push(item);
+        let mut rows = style.grid_template_rows.clone();
+        let column_count: usize;
+        let row_count: usize;
+        let placed: Vec<(BoxId, usize, usize, usize, usize)>;
+
+        if column_flow {
+            if rows.is_empty() {
+                rows.push(TrackSize::Auto);
             }
-        }
-        for item in pending {
-            let item_style = self.style_of(item);
-            let column = resolve_placement(item_style.grid_column.start, item_style.grid_column.end, column_count);
-            let row = resolve_placement(
-                item_style.grid_row.start,
-                item_style.grid_row.end,
-                MAX_GRID_TRACKS,
-            );
-            let span = column.1.min(column_count).max(1);
-            let row_span = row.1.max(1).min(MAX_GRID_TRACKS);
-            let mut row = 0usize;
-            loop {
-                let mut found = None;
-                for column_start in 0..=column_count.saturating_sub(span) {
-                    let mut free = true;
-                    for row_index in row..row + row_span {
-                        for column_index in column_start..column_start + span {
-                            if occupied.contains(&(row_index, column_index)) {
-                                free = false;
-                            }
+            let mut fixed_rows = rows.len().max(1);
+            if fixed_rows > MAX_GRID_TRACKS {
+                self.fallback(
+                    id,
+                    format!("grid has {fixed_rows} rows; limiting to {MAX_GRID_TRACKS}"),
+                );
+                fixed_rows = MAX_GRID_TRACKS;
+                rows.truncate(fixed_rows);
+            }
+            let mut placed_items: Vec<(BoxId, usize, usize, usize, usize)> = Vec::new();
+            let mut occupied = OccupiedGrid::default();
+            let mut partial: Vec<GridPartialItem> = Vec::new();
+            let mut automatic: Vec<GridAutoItem> = Vec::new();
+            for item in items {
+                let item_style = self.style_of(item);
+                let (row_start, row_span_raw) = resolve_placement(
+                    item_style.grid_row.start,
+                    item_style.grid_row.end,
+                    fixed_rows,
+                );
+                let (column_start, column_span_raw) = resolve_placement(
+                    item_style.grid_column.start,
+                    item_style.grid_column.end,
+                    MAX_GRID_TRACKS,
+                );
+                let column_span = column_span_raw.max(1).min(MAX_GRID_TRACKS);
+                let auto_row_span = row_span_raw.min(fixed_rows).max(1);
+                let definite_row_span = row_start.map_or(auto_row_span, |start| {
+                    row_span_raw
+                        .min(fixed_rows.saturating_sub(start).max(1))
+                        .max(1)
+                });
+                match (column_start, row_start) {
+                    (Some(column), Some(row)) => {
+                        if occupied.is_free(
+                            row,
+                            definite_row_span,
+                            column,
+                            column_span,
+                        ) {
+                            occupied.occupy(
+                                row,
+                                definite_row_span,
+                                column,
+                                column_span,
+                            );
+                            placed_items.push((
+                                item,
+                                column,
+                                column_span,
+                                row,
+                                definite_row_span,
+                            ));
+                        } else {
+                            self.fallback(
+                                item,
+                                "explicit grid placement overlaps; the item is auto-placed",
+                            );
+                            automatic.push(GridAutoItem {
+                                item,
+                                column_span,
+                                row_span: auto_row_span,
+                            });
                         }
                     }
-                    if free {
-                        found = Some(column_start);
-                        break;
+                    (Some(column), None) => {
+                        partial.push(GridPartialItem {
+                            item,
+                            column_start: Some(column),
+                            column_span,
+                            row_start: None,
+                            row_span: auto_row_span,
+                        });
                     }
-                }
-                if let Some(column_start) = found {
-                    for row_index in row..row + row_span {
-                        for column_index in column_start..column_start + span {
-                            occupied.insert((row_index, column_index));
-                        }
+                    (None, Some(row)) => {
+                        partial.push(GridPartialItem {
+                            item,
+                            column_start: None,
+                            column_span,
+                            row_start: Some(row),
+                            row_span: definite_row_span,
+                        });
                     }
-                    placed.push((item, column_start, span, row, row_span));
-                    break;
-                }
-                row = row.saturating_add(1);
-                if row > 10_000 {
-                    self.fallback(item, "grid auto-placement aborted after 10000 rows");
-                    break;
+                    (None, None) => {
+                        automatic.push(GridAutoItem {
+                            item,
+                            column_span,
+                            row_span: auto_row_span,
+                        });
+                    }
                 }
             }
+
+            let mut column_cursors: BTreeMap<usize, usize> = BTreeMap::new();
+            let mut row_cursors: BTreeMap<usize, usize> = BTreeMap::new();
+            for entry in partial {
+                if let Some(column) = entry.column_start {
+                    // Definite column: place within that column, scanning rows in
+                    // the fixed row axis.
+                    let first_row = if dense {
+                        0
+                    } else {
+                        *column_cursors.get(&column).unwrap_or(&0)
+                    };
+                    if let Some(row) = column_flow_column_slot_rows(
+                        &occupied,
+                        fixed_rows,
+                        entry.row_span,
+                        column,
+                        entry.column_span,
+                        first_row,
+                    ) {
+                        occupied.occupy(
+                            row,
+                            entry.row_span,
+                            column,
+                            entry.column_span,
+                        );
+                        placed_items.push((
+                            entry.item,
+                            column,
+                            entry.column_span,
+                            row,
+                            entry.row_span,
+                        ));
+                        if !dense {
+                            column_cursors
+                                .insert(column, row.saturating_add(entry.row_span));
+                        }
+                    } else if let Some((placed_column, row)) = column_flow_slot(
+                        &occupied,
+                        fixed_rows,
+                        entry.row_span,
+                        entry.column_span,
+                        0,
+                        0,
+                    ) {
+                        // The definite column has no free fixed-row slot; keep
+                        // the item in flow by growing implicit columns.
+                        self.fallback(
+                            entry.item,
+                            "grid placement does not fit the definite column; the item is auto-placed",
+                        );
+                        occupied.occupy(
+                            row,
+                            entry.row_span,
+                            placed_column,
+                            entry.column_span,
+                        );
+                        placed_items.push((
+                            entry.item,
+                            placed_column,
+                            entry.column_span,
+                            row,
+                            entry.row_span,
+                        ));
+                    } else {
+                        self.fallback(
+                            entry.item,
+                            "grid auto-placement aborted after 10000 columns",
+                        );
+                    }
+                } else if let Some(row) = entry.row_start {
+                    // Definite row: keep the fixed row and scan implicit columns.
+                    let first_column = if dense {
+                        0
+                    } else {
+                        *row_cursors.get(&row).unwrap_or(&0)
+                    };
+                    if let Some(column) = column_flow_row_slot_columns(
+                        &occupied,
+                        entry.row_span,
+                        entry.column_span,
+                        row,
+                        first_column,
+                    ) {
+                        occupied.occupy(
+                            row,
+                            entry.row_span,
+                            column,
+                            entry.column_span,
+                        );
+                        placed_items.push((
+                            entry.item,
+                            column,
+                            entry.column_span,
+                            row,
+                            entry.row_span,
+                        ));
+                        if !dense {
+                            row_cursors
+                                .insert(row, column.saturating_add(entry.column_span));
+                        }
+                    } else {
+                        self.fallback(
+                            entry.item,
+                            "grid auto-placement aborted after 10000 columns",
+                        );
+                    }
+                }
+            }
+
+            let mut cursor_column = 0usize;
+            let mut cursor_row = 0usize;
+            for entry in automatic {
+                let (first_column, first_row) = if dense {
+                    (0, 0)
+                } else {
+                    (cursor_column, cursor_row)
+                };
+                if let Some((column, row)) = column_flow_slot(
+                    &occupied,
+                    fixed_rows,
+                    entry.row_span,
+                    entry.column_span,
+                    first_column,
+                    first_row,
+                ) {
+                    occupied.occupy(
+                        row,
+                        entry.row_span,
+                        column,
+                        entry.column_span,
+                    );
+                    placed_items.push((
+                        entry.item,
+                        column,
+                        entry.column_span,
+                        row,
+                        entry.row_span,
+                    ));
+                    if !dense {
+                        cursor_column = column;
+                        cursor_row = row;
+                    }
+                } else {
+                    self.fallback(
+                        entry.item,
+                        "grid auto-placement aborted after 10000 columns",
+                    );
+                }
+            }
+
+            let mut growing_columns = placed_items
+                .iter()
+                .map(|(_, column, span, _, _)| column.saturating_add(*span))
+                .max()
+                .unwrap_or(1)
+                .max(columns.len().max(1));
+            if growing_columns > MAX_GRID_TRACKS {
+                self.fallback(
+                    id,
+                    format!(
+                        "grid has {growing_columns} columns; limiting to {MAX_GRID_TRACKS}"
+                    ),
+                );
+                growing_columns = MAX_GRID_TRACKS;
+            }
+            while columns.len() < growing_columns {
+                columns.push(TrackSize::Auto);
+            }
+            columns.truncate(growing_columns);
+            column_count = growing_columns;
+            row_count = fixed_rows;
+            placed = placed_items;
+        } else {
+            if columns.is_empty() {
+                columns.push(TrackSize::Auto);
+            }
+            let mut fixed_columns = columns.len().max(1);
+            if fixed_columns > MAX_GRID_TRACKS {
+                self.fallback(
+                    id,
+                    format!("grid has {fixed_columns} columns; limiting to {MAX_GRID_TRACKS}"),
+                );
+                fixed_columns = MAX_GRID_TRACKS;
+                columns.truncate(fixed_columns);
+            }
+            let mut placed_items: Vec<(BoxId, usize, usize, usize, usize)> = Vec::new();
+            let mut occupied = OccupiedGrid::default();
+            let mut partial: Vec<GridPartialItem> = Vec::new();
+            let mut automatic: Vec<GridAutoItem> = Vec::new();
+            for item in items {
+                let item_style = self.style_of(item);
+                let (column_start, column_span_raw) = resolve_placement(
+                    item_style.grid_column.start,
+                    item_style.grid_column.end,
+                    fixed_columns,
+                );
+                let (row_start, row_span_raw) = resolve_placement(
+                    item_style.grid_row.start,
+                    item_style.grid_row.end,
+                    MAX_GRID_TRACKS,
+                );
+                let row_span = row_span_raw.max(1).min(MAX_GRID_TRACKS);
+                let auto_column_span = column_span_raw.min(fixed_columns).max(1);
+                let definite_column_span = column_start.map_or(auto_column_span, |start| {
+                    column_span_raw
+                        .min(fixed_columns.saturating_sub(start).max(1))
+                        .max(1)
+                });
+                match (column_start, row_start) {
+                    (Some(column), Some(row)) => {
+                        if occupied.is_free(
+                            row,
+                            row_span,
+                            column,
+                            definite_column_span,
+                        ) {
+                            occupied.occupy(
+                                row,
+                                row_span,
+                                column,
+                                definite_column_span,
+                            );
+                            placed_items.push((
+                                item,
+                                column,
+                                definite_column_span,
+                                row,
+                                row_span,
+                            ));
+                        } else {
+                            self.fallback(
+                                item,
+                                "explicit grid placement overlaps; the item is auto-placed",
+                            );
+                            automatic.push(GridAutoItem {
+                                item,
+                                column_span: auto_column_span,
+                                row_span,
+                            });
+                        }
+                    }
+                    (Some(column), None) => {
+                        partial.push(GridPartialItem {
+                            item,
+                            column_start: Some(column),
+                            column_span: definite_column_span,
+                            row_start: None,
+                            row_span,
+                        });
+                    }
+                    (None, Some(row)) => {
+                        partial.push(GridPartialItem {
+                            item,
+                            column_start: None,
+                            column_span: auto_column_span,
+                            row_start: Some(row),
+                            row_span,
+                        });
+                    }
+                    (None, None) => {
+                        automatic.push(GridAutoItem {
+                            item,
+                            column_span: auto_column_span,
+                            row_span,
+                        });
+                    }
+                }
+            }
+
+            let mut row_cursors: BTreeMap<usize, usize> = BTreeMap::new();
+            let mut column_cursors: BTreeMap<usize, usize> = BTreeMap::new();
+            for entry in partial {
+                if let Some(row) = entry.row_start {
+                    // Definite row: keep that row and scan the fixed columns.
+                    let first_column = if dense {
+                        0
+                    } else {
+                        *row_cursors.get(&row).unwrap_or(&0)
+                    };
+                    if let Some(column) = row_flow_row_slot(
+                        &occupied,
+                        fixed_columns,
+                        entry.column_span,
+                        entry.row_span,
+                        row,
+                        first_column,
+                    ) {
+                        occupied.occupy(
+                            row,
+                            entry.row_span,
+                            column,
+                            entry.column_span,
+                        );
+                        placed_items.push((
+                            entry.item,
+                            column,
+                            entry.column_span,
+                            row,
+                            entry.row_span,
+                        ));
+                        if !dense {
+                            row_cursors
+                                .insert(row, column.saturating_add(entry.column_span));
+                        }
+                    } else if let Some((placed_row, column)) = row_flow_slot(
+                        &occupied,
+                        fixed_columns,
+                        entry.column_span,
+                        entry.row_span,
+                        0,
+                        0,
+                    ) {
+                        // The definite row has no free fixed-column slot; keep
+                        // the item in flow by growing implicit rows.
+                        self.fallback(
+                            entry.item,
+                            "grid placement does not fit the definite row; the item is auto-placed",
+                        );
+                        occupied.occupy(
+                            placed_row,
+                            entry.row_span,
+                            column,
+                            entry.column_span,
+                        );
+                        placed_items.push((
+                            entry.item,
+                            column,
+                            entry.column_span,
+                            placed_row,
+                            entry.row_span,
+                        ));
+                    } else {
+                        self.fallback(
+                            entry.item,
+                            "grid auto-placement aborted after 10000 rows",
+                        );
+                    }
+                } else if let Some(column) = entry.column_start {
+                    // Definite column: keep that column and scan implicit rows.
+                    let first_row = if dense {
+                        0
+                    } else {
+                        *column_cursors.get(&column).unwrap_or(&0)
+                    };
+                    if let Some(row) = row_flow_column_slot(
+                        &occupied,
+                        column,
+                        entry.column_span,
+                        entry.row_span,
+                        first_row,
+                    ) {
+                        occupied.occupy(
+                            row,
+                            entry.row_span,
+                            column,
+                            entry.column_span,
+                        );
+                        placed_items.push((
+                            entry.item,
+                            column,
+                            entry.column_span,
+                            row,
+                            entry.row_span,
+                        ));
+                        if !dense {
+                            column_cursors
+                                .insert(column, row.saturating_add(entry.row_span));
+                        }
+                    } else {
+                        self.fallback(
+                            entry.item,
+                            "grid auto-placement aborted after 10000 rows",
+                        );
+                    }
+                }
+            }
+
+            let mut cursor_row = 0usize;
+            let mut cursor_column = 0usize;
+            for entry in automatic {
+                let (first_row, first_column) = if dense {
+                    (0, 0)
+                } else {
+                    (cursor_row, cursor_column)
+                };
+                if let Some((row, column)) = row_flow_slot(
+                    &occupied,
+                    fixed_columns,
+                    entry.column_span,
+                    entry.row_span,
+                    first_row,
+                    first_column,
+                ) {
+                    occupied.occupy(
+                        row,
+                        entry.row_span,
+                        column,
+                        entry.column_span,
+                    );
+                    placed_items.push((
+                        entry.item,
+                        column,
+                        entry.column_span,
+                        row,
+                        entry.row_span,
+                    ));
+                    if !dense {
+                        cursor_row = row;
+                        cursor_column = column;
+                    }
+                } else {
+                    self.fallback(
+                        entry.item,
+                        "grid auto-placement aborted after 10000 rows",
+                    );
+                }
+            }
+
+            let explicit_rows = style.grid_template_rows.len().max(1);
+            let mut final_rows = placed_items
+                .iter()
+                .map(|(_, _, _, row, span)| row.saturating_add(*span))
+                .max()
+                .unwrap_or(1)
+                .max(explicit_rows);
+            if final_rows > MAX_GRID_TRACKS {
+                self.fallback(
+                    id,
+                    format!("grid has {final_rows} rows; limiting to {MAX_GRID_TRACKS}"),
+                );
+                final_rows = MAX_GRID_TRACKS;
+            }
+            while rows.len() < final_rows {
+                rows.push(TrackSize::Auto);
+            }
+            rows.truncate(final_rows);
+            column_count = fixed_columns;
+            row_count = final_rows;
+            placed = placed_items;
         }
 
-        let mut row_count = placed
-            .iter()
-            .map(|(_, _, _, row, span)| row + span)
-            .max()
-            .unwrap_or(1)
-            .max(style.grid_template_rows.len().max(1));
-        if row_count > MAX_GRID_TRACKS {
-            self.fallback(
-                id,
-                format!("grid has {row_count} rows; limiting to {MAX_GRID_TRACKS}"),
-            );
-            row_count = MAX_GRID_TRACKS;
-        }
+        let gap_x = resolve(&style.column_gap, content_width).unwrap_or(0.0);
+        let gap_y = resolve(&style.row_gap, content_width).unwrap_or(0.0);
+
         let mut column_widths = vec![0.0f32; column_count];
         let mut fraction_columns = Vec::new();
         for (index, track) in columns.iter().enumerate() {
@@ -3459,6 +3906,42 @@ impl<'a> Engine<'a> {
                 }
             }
         }
+        for (item, column, span, _, _) in &placed {
+            if *span <= 1 {
+                continue;
+            }
+            let mut auto_tracks = Vec::new();
+            let mut spanned = 0.0f32;
+            for offset in 0..*span {
+                let track_index = column.saturating_add(offset);
+                if let Some(track) = columns.get(track_index) {
+                    spanned += column_widths.get(track_index).copied().unwrap_or(0.0);
+                    if matches!(track, TrackSize::Auto) {
+                        auto_tracks.push(track_index);
+                    }
+                }
+            }
+            if auto_tracks.is_empty() {
+                continue;
+            }
+            spanned += gap_x * span.saturating_sub(1) as f32;
+            let item_style = self.style_of(*item);
+            let margins = used_margins(&item_style, content_width);
+            let padding = used_padding(&item_style, content_width);
+            let border = border_widths(&item_style);
+            let required = self.max_content_width(*item, content_width, depth + 1)
+                + margins.horizontal_f32()
+                + padding.horizontal_f32()
+                + border.horizontal_f32();
+            if required > spanned {
+                let share = (required - spanned) / auto_tracks.len() as f32;
+                for track_index in auto_tracks {
+                    if let Some(width) = column_widths.get_mut(track_index) {
+                        *width += share;
+                    }
+                }
+            }
+        }
         if !fraction_columns.is_empty() {
             let used: f32 = column_widths.iter().sum::<f32>()
                 + gap_x * column_count.saturating_sub(1) as f32;
@@ -3479,10 +3962,6 @@ impl<'a> Engine<'a> {
             }
         }
 
-        let mut rows = style.grid_template_rows.clone();
-        while rows.len() < row_count {
-            rows.push(TrackSize::Auto);
-        }
         let definite_height = available_height;
         let mut row_heights = vec![0.0f32; row_count];
         let mut fraction_rows = Vec::new();
@@ -3515,6 +3994,42 @@ impl<'a> Engine<'a> {
                         }
                     }
                     row_heights[index] = height;
+                }
+            }
+        }
+        for (item, _, _, row, span) in &placed {
+            if *span <= 1 {
+                continue;
+            }
+            let mut auto_tracks = Vec::new();
+            let mut spanned = 0.0f32;
+            for offset in 0..*span {
+                let track_index = row.saturating_add(offset);
+                if let Some(track) = rows.get(track_index) {
+                    spanned += row_heights.get(track_index).copied().unwrap_or(0.0);
+                    if matches!(track, TrackSize::Auto) {
+                        auto_tracks.push(track_index);
+                    }
+                }
+            }
+            if auto_tracks.is_empty() {
+                continue;
+            }
+            spanned += gap_y * span.saturating_sub(1) as f32;
+            let item_style = self.style_of(*item);
+            let margins = used_margins(&item_style, content_width);
+            let padding = used_padding(&item_style, content_width);
+            let border = border_widths(&item_style);
+            let required = self.intrinsic_height(*item, content_width, depth + 1)
+                + margins.vertical_f32()
+                + padding.vertical_f32()
+                + border.vertical_f32();
+            if required > spanned {
+                let share = (required - spanned) / auto_tracks.len() as f32;
+                for track_index in auto_tracks {
+                    if let Some(height) = row_heights.get_mut(track_index) {
+                        *height += share;
+                    }
                 }
             }
         }
@@ -5647,6 +6162,202 @@ fn finite_text_indent(style: &ComputedStyle) -> f32 {
     } else {
         0.0
     }
+}
+
+#[derive(Clone, Copy)]
+struct GridPartialItem {
+    item: BoxId,
+    column_start: Option<usize>,
+    column_span: usize,
+    row_start: Option<usize>,
+    row_span: usize,
+}
+
+#[derive(Clone, Copy)]
+struct GridAutoItem {
+    item: BoxId,
+    column_span: usize,
+    row_span: usize,
+}
+
+#[derive(Default)]
+struct OccupiedGrid {
+    rows: BTreeMap<usize, Vec<(usize, usize)>>,
+}
+
+impl OccupiedGrid {
+    fn is_free(&self, row: usize, row_span: usize, column: usize, column_span: usize) -> bool {
+        if row_span == 0 || column_span == 0 {
+            return true;
+        }
+        let column_end = column.saturating_add(column_span);
+        for row_index in row..row.saturating_add(row_span) {
+            if let Some(intervals) = self.rows.get(&row_index) {
+                for &(start, end) in intervals {
+                    if start >= column_end {
+                        break;
+                    }
+                    if column < end {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn occupy(&mut self, row: usize, row_span: usize, column: usize, column_span: usize) {
+        if row_span == 0 || column_span == 0 {
+            return;
+        }
+        let column_end = column.saturating_add(column_span);
+        for row_index in row..row.saturating_add(row_span) {
+            let intervals = self.rows.entry(row_index).or_default();
+            intervals.push((column, column_end));
+            intervals.sort_unstable();
+            let mut write = 0usize;
+            for read in 0..intervals.len() {
+                let (start, end) = intervals[read];
+                if write > 0 && start <= intervals[write - 1].1 {
+                    if end > intervals[write - 1].1 {
+                        intervals[write - 1].1 = end;
+                    }
+                } else {
+                    intervals[write] = (start, end);
+                    write += 1;
+                }
+            }
+            intervals.truncate(write);
+        }
+    }
+}
+
+fn row_flow_slot(
+    occupied: &OccupiedGrid,
+    column_count: usize,
+    column_span: usize,
+    row_span: usize,
+    first_row: usize,
+    first_column: usize,
+) -> Option<(usize, usize)> {
+    let max_column = column_count.checked_sub(column_span)?;
+    let mut row = first_row;
+    while row <= MAX_GRID_TRACKS {
+        let column_start = if row == first_row {
+            first_column.min(column_count)
+        } else {
+            0
+        };
+        let mut column = column_start;
+        while column <= max_column {
+            if occupied.is_free(row, row_span, column, column_span) {
+                return Some((row, column));
+            }
+            column += 1;
+        }
+        row += 1;
+    }
+    None
+}
+
+fn row_flow_row_slot(
+    occupied: &OccupiedGrid,
+    column_count: usize,
+    column_span: usize,
+    row_span: usize,
+    row: usize,
+    first_column: usize,
+) -> Option<usize> {
+    let max_column = column_count.checked_sub(column_span)?;
+    let mut column = first_column;
+    while column <= max_column {
+        if occupied.is_free(row, row_span, column, column_span) {
+            return Some(column);
+        }
+        column += 1;
+    }
+    None
+}
+
+fn row_flow_column_slot(
+    occupied: &OccupiedGrid,
+    column: usize,
+    column_span: usize,
+    row_span: usize,
+    first_row: usize,
+) -> Option<usize> {
+    let mut row = first_row;
+    while row <= MAX_GRID_TRACKS {
+        if occupied.is_free(row, row_span, column, column_span) {
+            return Some(row);
+        }
+        row += 1;
+    }
+    None
+}
+
+fn column_flow_slot(
+    occupied: &OccupiedGrid,
+    row_count: usize,
+    row_span: usize,
+    column_span: usize,
+    first_column: usize,
+    first_row: usize,
+) -> Option<(usize, usize)> {
+    let max_row = row_count.checked_sub(row_span)?;
+    let mut column = first_column;
+    while column <= MAX_GRID_TRACKS {
+        let row_start = if column == first_column {
+            first_row.min(row_count)
+        } else {
+            0
+        };
+        let mut row = row_start;
+        while row <= max_row {
+            if occupied.is_free(row, row_span, column, column_span) {
+                return Some((column, row));
+            }
+            row += 1;
+        }
+        column += 1;
+    }
+    None
+}
+
+fn column_flow_row_slot_columns(
+    occupied: &OccupiedGrid,
+    row_span: usize,
+    column_span: usize,
+    row: usize,
+    first_column: usize,
+) -> Option<usize> {
+    let mut column = first_column;
+    while column <= MAX_GRID_TRACKS {
+        if occupied.is_free(row, row_span, column, column_span) {
+            return Some(column);
+        }
+        column += 1;
+    }
+    None
+}
+
+fn column_flow_column_slot_rows(
+    occupied: &OccupiedGrid,
+    row_count: usize,
+    row_span: usize,
+    column: usize,
+    column_span: usize,
+    first_row: usize,
+) -> Option<usize> {
+    let max_row = row_count.checked_sub(row_span)?;
+    let mut row = first_row;
+    while row <= max_row {
+        if occupied.is_free(row, row_span, column, column_span) {
+            return Some(row);
+        }
+        row += 1;
+    }
+    None
 }
 
 fn resolve_placement(

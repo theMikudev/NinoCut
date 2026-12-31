@@ -1543,15 +1543,47 @@ pub enum AlignSelf {
     Center,
 }
 
-/// Grid auto-placement direction.
+/// Grid auto-placement direction and packing mode.
+///
+/// Serialized values use kebab-case (`row`, `column`, `row-dense`,
+/// `column-dense`); `as_str` returns the CSS keyword sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GridAutoFlow {
-    /// Fill rows first.
+    /// Fill rows first with sparse packing.
     #[default]
     Row,
-    /// Fill columns first.
+    /// Fill columns first with sparse packing.
     Column,
+    /// Fill rows first with dense packing.
+    RowDense,
+    /// Fill columns first with dense packing.
+    ColumnDense,
+}
+
+impl GridAutoFlow {
+    /// Whether auto-placement fills columns first.
+    #[must_use]
+    pub const fn is_column(self) -> bool {
+        matches!(self, Self::Column | Self::ColumnDense)
+    }
+
+    /// Whether auto-placement resets the cursor for each item and fills holes.
+    #[must_use]
+    pub const fn is_dense(self) -> bool {
+        matches!(self, Self::RowDense | Self::ColumnDense)
+    }
+
+    /// Canonical CSS keyword sequence for the computed value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Row => "row",
+            Self::Column => "column",
+            Self::RowDense => "row dense",
+            Self::ColumnDense => "column dense",
+        }
+    }
 }
 
 /// A grid track size.
