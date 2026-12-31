@@ -2518,7 +2518,8 @@ ninocut codec frames .\clip.mxf .\frames-out --audio .\audio.wav --session-id <I
   `--audio-codec`, `--audio-bitrate` are rejected typed `invalid_argument`
   (raw APV is video-only). Payload reports `input`, `output`, `frames`,
   `width`, `height`, `codec: "apv"`, `profile` (short name), `bytes`, and
-  `qp` when supplied.
+  `qp` when supplied. Because raw APV carries no frame rate metadata, scene
+  and timeline video sampling falls back to the render frame rate.
 - `codec heaac <input> <output> [--bitrate KBPS default 96, 8..=192]`: WAV ->
   HE-AAC v1 ADTS `.aac` or M4A `.m4a`, or `.aac`/`.m4a`/`.mp4` -> WAV
   decode; payload reports `profile: "heaac_v1"` (`container: "m4a"` for

@@ -1852,7 +1852,7 @@ impl MediaContext {
                     assets.image_at(&asset, sample.source_time).cloned()
                 }
                 ninocut_anim::ClipKind::Video => {
-                    match self.decode_video_frame(&asset, sample.source_time) {
+                    match self.decode_video_frame(&asset, sample.source_time, frame_rate) {
                         Ok(frame) => frame.map(std::sync::Arc::new),
                         Err(error) => {
                             warnings.push(RenderWarning {
@@ -1909,6 +1909,7 @@ impl MediaContext {
         &mut self,
         asset: &ninocut_core::AssetId,
         source_time: ninocut_core::Time,
+        fallback_frame_rate: FrameRate,
     ) -> Result<Option<ninocut_render::Frame>, ErrorInfo> {
         let Some(path) = self.asset_paths.get(asset).cloned() else {
             return Ok(None);
@@ -1925,9 +1926,7 @@ impl MediaContext {
             .and_then(|(numerator, denominator)| FrameRate::new(numerator, denominator).ok())
         {
             Some(rate) => rate,
-            None => FrameRate::new(30, 1).map_err(|error| {
-                ErrorInfo::new(ErrorCode::Internal, format!("default frame rate: {error}"))
-            })?,
+            None => fallback_frame_rate,
         };
         let index = source_time.frame_at(rate).max(0) as u64;
         self.frame_at(asset, &path, index)

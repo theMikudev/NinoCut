@@ -4119,7 +4119,9 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   Unit with bounded PBU/AU/profile validation and strict trailing-data
   rejection; malformed/truncated/trailing typed `decode` ->
   `invalid_argument`, unsupported profile/chroma/depth/dimensions/limits
-  typed `unsupported` -> `not_implemented`.
+  typed `unsupported` -> `not_implemented`. Because raw APV carries no frame
+  rate metadata, scene and timeline video sampling falls back to the render
+  frame rate.
 - `codec heaac <input> <output> [--bitrate KBPS default 96, range 8..=192]`
   encodes WAV to HE-AAC v1 ADTS `.aac` or M4A `.m4a` (mono/stereo; payload
   includes `profile: "heaac_v1"`, M4A adds `container: "m4a"`);

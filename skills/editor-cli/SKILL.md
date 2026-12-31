@@ -1957,7 +1957,8 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   pixels/1 GiB stream/8 GiB RGBA; decode `au_size`-prefixed or direct
   `aPv1` Access Unit to straight RGBA8 with <=4096 PBUs/AU, strict trailing
   rejection, malformed/truncated/trailing typed decode, unsupported
-  profile/layout/limit typed unsupported; video-only). `--fps RATE` default 30; `--quality 1..=100` default 80
+  profile/layout/limit typed unsupported; video-only; scene/timeline video
+  sampling falls back to the render fps). `--fps RATE` default 30; `--quality 1..=100` default 80
   for VP8/AV1/HEVC/Theora; ProRes `--profile
   proxy|lt|standard|422|422hq|4444|4444xq` (default 422hq; 4444 preserves
   alpha). 8-bit 4:2:0 opaque except 4444; deterministic; bounded (<=100000
