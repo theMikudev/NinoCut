@@ -63,6 +63,7 @@ pub enum ContainerFormat {
     ProRes,
     Dnx,
     Mxf,
+    Apv,
     OggTheora,
     Unknown,
 }
@@ -81,6 +82,8 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         ContainerFormat::Jpeg2000
     } else if crate::mxf::is_mxf_prefix(prefix) {
         ContainerFormat::Mxf
+    } else if crate::apv::is_apv_prefix(prefix) {
+        ContainerFormat::Apv
     } else if prefix.starts_with(crate::qoi::QOI_MAGIC) {
         ContainerFormat::Qoi
     } else if prefix.starts_with(crate::psd::PSD_SIGNATURE) {

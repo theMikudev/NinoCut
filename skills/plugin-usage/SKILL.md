@@ -463,7 +463,7 @@ AAC-LC/HE-AAC), `.png`
 (VP9/Opus default or AV1 with `--video-codec av1`, or silent), `.gif` (animated, silent), `.webp` (single-frame
 lossless, silent), `.mov` (ProRes 422 HQ with optional PCM16 audio via
 `--audio WAV --audio-codec auto|pcm`; silent without audio; DNx MOV is
-encoded by `codec dnx` and MXF by `codec mxf` and decodes as a `.mov`/`.mxf` asset), `.ogv` (silent Ogg Theora),
+encoded by `codec dnx` and MXF by `codec mxf` and decodes as a `.mov`/`.mxf` asset; raw APV is written by `codec apv` and decodes as a `.apv` video asset, not render), `.ogv` (silent Ogg Theora),
 `.ivf` (silent VP8 by default; `--video-codec av1` selects AV1), or `.hevc`
 (silent HEVC Annex-B). `--video-codec auto|vp8|av1|hevc` (vp8 only for `.ivf`,
 av1 for `.ivf`/`.webm`/`.mp4`, hevc only for `.mp4`);
@@ -479,7 +479,7 @@ and `audio.mastering` when enabled. Codec commands include `codec
 capabilities` and `codec hardware` (global; deterministic pure-Rust hardware
 framework probe reports available:false/supported:false in CI with `backends`,
 `reason`, `software_codecs`, `extension_point`; optional H.264/HEVC dispatch
-falls back to byte-identical software), `codec vp8|av1|hevc|prores|dnx|mxf|theora`,
+falls back to byte-identical software), `codec vp8|av1|hevc|prores|dnx|mxf|apv|theora`,
 `codec heaac`, `codec jpeg`, `codec ogg` (Opus/Vorbis/FLAC encode+decode;
 `--codec flac` writes deterministic `.ogg`/`.oga` mapping version 1.0 and
 preserves PCM bit depth on decode; WAV decode `--stream INDEX` or `--serial U32`

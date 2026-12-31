@@ -315,3 +315,28 @@
   OP1a and OP-Atom coverage, all encoder profiles, PCM16 audio mux/demux,
   malformed/unsupported/limit rejection, and byte-identical encode determinism
   checks.
+
+## APV (`.apv`) test streams
+
+- No static binary APV fixture is committed. Valid raw APV (Advanced
+  Professional Video, RFC 9924) test streams are generated deterministically at
+  test runtime by NinoCut's own crate encoder (`encode_apv`, pure-Rust
+  `filmcraft-apv` 0.9.0, `default-features = false`) from synthetic RGBA
+  solid/box frames in `crates/ninocut-codec/tests/m35_apv.rs` and
+  `crates/ninocut-cli/tests/m35_apv.rs`. All inputs are original synthetic
+  project test data under the repository MIT license; no third-party media,
+  copyrighted sample material, network access, or external binaries are used.
+- Invalid/malformed APV inputs are deterministic in-memory mutations of those
+  generated streams or small hand-built byte arrays (empty input, truncated
+  au_size/record/AU/PBU/payload, trailing bytes, zero or oversized au_size, zero
+  PBU size, malformed PBU/header fields, reserved-bit header, unsupported
+  profile_idc, profile/chroma/bit-depth mismatch, dimensions over 16384 or zero,
+  pixel-budget, 100,000-frame and 4096-PBU-per-AU limits, repeated/absent
+  primary frame PBUs, mismatched group IDs, and alpha/PBU metadata cases).
+- SHA-256: not applicable (no committed binary fixture files).
+- Purpose: deterministic offline APV single-threaded probe/decode/encode
+  round-trip, all seven RFC 9924 profiles, profile aliases/QP bounds, direct
+  `aPv1` Access Unit and `au_size`-prefixed raw bitstream handling,
+  4:2:2 even-width and 4:4:4/4:4:4:4/4:0:0 raster coverage, straight-alpha and
+  limited-range monochrome conversion, malformed/truncated/trailing/unsupported
+  typed rejection, limits, and byte-identical encode determinism checks.

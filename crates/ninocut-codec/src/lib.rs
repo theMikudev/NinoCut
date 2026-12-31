@@ -15,7 +15,9 @@
 //! AAC-LC or HE-AAC v1 ADTS audio, H.264/AAC-LC/HE-AAC v1 FLV
 //! (with optional deterministic onMetaData metadata), ProRes MOV (optional
 //! PCM16 audio), MXF (SMPTE ST 377-1 OP1a/OP-Atom with VC-3/DNxHD/DNxHR video and
-//! optional Broadcast Wave PCM16 audio), Ogg Theora,
+//! optional Broadcast Wave PCM16 audio), raw APV (RFC 9924 `.apv` Access Units,
+//! profiles `422-10`/`422-12`/`444-10`/`444-12`/`4444-10`/`4444-12`/`400-10`),
+//! Ogg Theora,
 //! PCM WAV, Ogg Opus mono/stereo and mapping-family-1 multichannel
 //! encode/decode, Ogg Vorbis mono/stereo encode and 1-8 channel decode, Ogg
 //! multi-logical-stream decode, Ogg FLAC mapping version 1.0 mux/demux
@@ -95,6 +97,7 @@ mod ac3;
 mod alac;
 mod aiff;
 mod apng;
+mod apv;
 mod av1;
 mod avif;
 #[allow(unsafe_code)]
@@ -180,6 +183,10 @@ pub use alac::{
     decode_alac_frames, encode_alac_frames,
 };
 pub use apng::encode_apng;
+pub use apv::{
+    ApvProfile, MAX_APV_BYTES, MAX_APV_DIMENSION, MAX_APV_FRAMES, MAX_APV_PBUS_PER_AU,
+    MAX_APV_PIXELS, decode_apv, encode_apv, probe_apv,
+};
 pub use av1::{decode_av1_ivf, encode_av1_ivf};
 pub use avif::{
     MAX_AVIF_DIMENSION, MAX_AVIF_INPUT_BYTES, MAX_AVIF_OUTPUT_BYTES, MAX_AVIF_PIXELS, decode_avif,
