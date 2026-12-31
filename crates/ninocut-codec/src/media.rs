@@ -776,18 +776,14 @@ mod tests {
             ),
             (
                 "image.ras",
-                padded(
-                    crate::encode_sunraster(&crate::Frame::black(64, 32).expect("sun frame"))
-                        .expect("encode Sun Raster"),
-                ),
+                crate::encode_sunraster(&crate::Frame::black(192, 128).expect("sun frame"))
+                    .expect("encode Sun Raster"),
                 ContainerFormat::SunRaster,
             ),
             (
                 "image.ktx2",
-                padded(
-                    crate::encode_ktx2(&crate::Frame::black(64, 64).expect("ktx2 frame"))
-                        .expect("encode KTX2"),
-                ),
+                crate::encode_ktx2(&crate::Frame::black(160, 128).expect("ktx2 frame"))
+                    .expect("encode KTX2"),
                 ContainerFormat::Ktx2,
             ),
         ];
