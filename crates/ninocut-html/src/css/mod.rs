@@ -254,7 +254,7 @@ fn parse_declarations(
                     }
                 };
                 let (value_components, important) = strip_important(value_components);
-                if trim(&value_components).is_empty() {
+                if trim(&value_components).is_empty() && name_lower != "place-content" {
                     diagnostics.push(diagnostic(
                         Severity::Warning,
                         DiagnosticCode::InvalidValue,

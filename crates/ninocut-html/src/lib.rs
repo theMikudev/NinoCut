@@ -143,7 +143,8 @@
 //!   emits flattened transforms/order only and no grid-template/grid-auto CSS
 //!   or new grid parity feature.
 //! * CSS grid content alignment v1: non-inherited `justify-content` and
-//!   `align-content` (flex parser extended consistently). `justify-content`
+//!   `align-content` (flex parser extended consistently; the `place-content`
+//!   shorthand expands to these longhands as documented in the next bullet). `justify-content`
 //!   accepts case-insensitive single keywords `normal`/`flex-start`/`start`/
 //!   `left` (computed `JustifyContent::FlexStart`), `flex-end`/`end`/`right`
 //!   (`FlexEnd`), `center`, `space-between`, `space-around`, `space-evenly`,
@@ -192,6 +193,43 @@
 //!   with no new grid warning or grid parity feature; semantic export emits
 //!   no `justify-content`/`align-content` CSS. Limits: auto-column
 //!   stretching for `justify-content: stretch` is not modeled.
+//! * **CSS `place-content` shorthand v1:** supported shorthand that expands
+//!   to non-inherited `align-content` (first keyword) and `justify-content`
+//!   (optional second keyword) without adding a computed style field;
+//!   `is_supported_property("place-content")` is true while
+//!   `PropertyId::from_name("place-content")` is none. Accepts one or two
+//!   case-insensitive whitespace-separated keywords: one keyword must be
+//!   valid for both longhands and sets both to the same computed value
+//!   (`normal`, `flex-start`, `start`, `flex-end`, `end`, `center`,
+//!   `space-between`, `space-around`, `space-evenly`, `stretch`; `normal`
+//!   maps to `FlexStart` on both, matching the longhand parsers). Two
+//!   keywords set `align-content` then `justify-content`; `align-content`
+//!   accepts the same set without `left`/`right`, while `justify-content`
+//!   also accepts `left`/`right`. Empty values (including empty
+//!   custom-property fallbacks) and more than two keywords emit
+//!   `html_invalid_value` (`"expected one or two keywords"`); non-keyword
+//!   tokens, comma-separated or multi-token groups emit `html_invalid_value`
+//!   (`"expected a place-content keyword"`); unsupported single keywords
+//!   (including single `left`/`right`) and CSS-wide keywords
+//!   (`inherit`/`initial`/`unset`/`revert`/`revert-layer`) emit
+//!   `html_unsupported_value` (`"place-content: {value}"`). Any error applies
+//!   neither longhand, emits one shorthand diagnostic, and falls back to the
+//!   previous declarations or initial `flex-start`; supported values never
+//!   emit `html_unsupported_property`. Duplicate declarations, `!important`,
+//!   specificity, `var()`, inline styles, and forced states use the existing
+//!   cascade, including shorthand-versus-longhand order. Grid and multi-line
+//!   flex layout behavior is exactly the existing `align-content`/
+//!   `justify-content` behavior (including grid stretch, `space-*`,
+//!   definite/auto height, all auto-flow modes, flex wrap, and single-line
+//!   flex ignoring `align-content`); non-flex/non-grid containers parse and
+//!   expose computed values but ignore them in layout, and default output
+//!   stays pixel-identical. Forced states, materialization, semantic HTML
+//!   frame export flattened transforms, and CPU/GPU parity follow the
+//!   resulting positions with no new place-content warning or parity
+//!   feature; semantic export emits no `place-content`/`justify-content`/
+//!   `align-content` CSS. Limits: no CSS-wide keyword support, no
+//!   safe/unsafe/baseline content keywords, and auto-column stretching for
+//!   `justify-content: stretch` remains unmodeled.
 //! * **CSS grid item alignment v1:** non-inherited `justify-items` (initial
 //!   `stretch`; `ComputedStyle::justify_items`,
 //!   `JustifyItems::{Stretch, FlexStart, FlexEnd, Center}`) and

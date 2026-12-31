@@ -427,6 +427,7 @@ pub(crate) enum Shorthand {
     ListStyle,
     PlaceItems,
     PlaceSelf,
+    PlaceContent,
 }
 
 /// Map a shorthand name.
@@ -459,6 +460,7 @@ pub(crate) fn shorthand(name: &str) -> Option<Shorthand> {
         "list-style" => Some(Shorthand::ListStyle),
         "place-items" => Some(Shorthand::PlaceItems),
         "place-self" => Some(Shorthand::PlaceSelf),
+        "place-content" => Some(Shorthand::PlaceContent),
         _ => None,
     }
 }
@@ -932,7 +934,7 @@ fn keyword_value(components: &[Component]) -> Option<&str> {
 }
 
 fn expected_keyword_error(property: &str) -> ValueError {
-    let article = if matches!(property, "align-items" | "align-self") {
+    let article = if matches!(property, "align-items" | "align-self" | "align-content") {
         "an"
     } else {
         "a"
@@ -4067,22 +4069,25 @@ fn parse_flex_wrap(components: &[Component], property: &str) -> Result<PropertyV
 }
 
 fn parse_justify(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    justify_content_value(components, property).map(PropertyValue::JustifyContent)
+}
+
+fn justify_content_value(
+    components: &[Component],
+    property: &str,
+) -> Result<JustifyContent, ValueError> {
     match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
         Some(value) => match value.as_str() {
-            "normal" | "flex-start" | "start" | "left" => {
-                Ok(PropertyValue::JustifyContent(JustifyContent::FlexStart))
-            }
-            "flex-end" | "end" | "right" => {
-                Ok(PropertyValue::JustifyContent(JustifyContent::FlexEnd))
-            }
-            "center" => Ok(PropertyValue::JustifyContent(JustifyContent::Center)),
-            "space-between" => Ok(PropertyValue::JustifyContent(JustifyContent::SpaceBetween)),
-            "space-around" => Ok(PropertyValue::JustifyContent(JustifyContent::SpaceAround)),
-            "space-evenly" => Ok(PropertyValue::JustifyContent(JustifyContent::SpaceEvenly)),
-            "stretch" => Ok(PropertyValue::JustifyContent(JustifyContent::Stretch)),
-            other => Err(ValueError::unsupported(property, format!("justify-content: {other}"))),
+            "normal" | "flex-start" | "start" | "left" => Ok(JustifyContent::FlexStart),
+            "flex-end" | "end" | "right" => Ok(JustifyContent::FlexEnd),
+            "center" => Ok(JustifyContent::Center),
+            "space-between" => Ok(JustifyContent::SpaceBetween),
+            "space-around" => Ok(JustifyContent::SpaceAround),
+            "space-evenly" => Ok(JustifyContent::SpaceEvenly),
+            "stretch" => Ok(JustifyContent::Stretch),
+            other => Err(ValueError::unsupported(property, format!("{property}: {other}"))),
         },
-        None => Err(ValueError::invalid(property, "expected a justify-content keyword")),
+        None => Err(expected_keyword_error(property)),
     }
 }
 
@@ -4104,20 +4109,25 @@ fn align_items_value(components: &[Component], property: &str) -> Result<AlignIt
 }
 
 fn parse_align_content(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    align_content_value(components, property).map(PropertyValue::AlignContent)
+}
+
+fn align_content_value(
+    components: &[Component],
+    property: &str,
+) -> Result<AlignContent, ValueError> {
     match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
         Some(value) => match value.as_str() {
-            "normal" | "flex-start" | "start" => {
-                Ok(PropertyValue::AlignContent(AlignContent::FlexStart))
-            }
-            "flex-end" | "end" => Ok(PropertyValue::AlignContent(AlignContent::FlexEnd)),
-            "center" => Ok(PropertyValue::AlignContent(AlignContent::Center)),
-            "space-between" => Ok(PropertyValue::AlignContent(AlignContent::SpaceBetween)),
-            "space-around" => Ok(PropertyValue::AlignContent(AlignContent::SpaceAround)),
-            "space-evenly" => Ok(PropertyValue::AlignContent(AlignContent::SpaceEvenly)),
-            "stretch" => Ok(PropertyValue::AlignContent(AlignContent::Stretch)),
-            other => Err(ValueError::unsupported(property, format!("align-content: {other}"))),
+            "normal" | "flex-start" | "start" => Ok(AlignContent::FlexStart),
+            "flex-end" | "end" => Ok(AlignContent::FlexEnd),
+            "center" => Ok(AlignContent::Center),
+            "space-between" => Ok(AlignContent::SpaceBetween),
+            "space-around" => Ok(AlignContent::SpaceAround),
+            "space-evenly" => Ok(AlignContent::SpaceEvenly),
+            "stretch" => Ok(AlignContent::Stretch),
+            other => Err(ValueError::unsupported(property, format!("{property}: {other}"))),
         },
-        None => Err(ValueError::invalid(property, "expected an align-content keyword")),
+        None => Err(expected_keyword_error(property)),
     }
 }
 
@@ -5820,6 +5830,39 @@ pub(crate) fn expand_shorthand(
             Ok(vec![
                 (PropertyId::AlignSelf, PropertyValue::AlignSelf(align)),
                 (PropertyId::JustifySelf, PropertyValue::JustifySelf(justify)),
+            ])
+        }
+        Shorthand::PlaceContent => {
+            let groups = split_whitespace(components);
+            let (align, justify) = match groups.as_slice() {
+                [align_group] => {
+                    let align = align_content_value(align_group, "place-content")?;
+                    let justify = match align {
+                        AlignContent::FlexStart => JustifyContent::FlexStart,
+                        AlignContent::FlexEnd => JustifyContent::FlexEnd,
+                        AlignContent::Center => JustifyContent::Center,
+                        AlignContent::SpaceBetween => JustifyContent::SpaceBetween,
+                        AlignContent::SpaceAround => JustifyContent::SpaceAround,
+                        AlignContent::SpaceEvenly => JustifyContent::SpaceEvenly,
+                        AlignContent::Stretch => JustifyContent::Stretch,
+                    };
+                    (align, justify)
+                }
+                [align_group, justify_group] => {
+                    let align = align_content_value(align_group, "place-content")?;
+                    let justify = justify_content_value(justify_group, "place-content")?;
+                    (align, justify)
+                }
+                _ => {
+                    return Err(ValueError::invalid(
+                        "place-content",
+                        "expected one or two keywords",
+                    ))
+                }
+            };
+            Ok(vec![
+                (PropertyId::AlignContent, PropertyValue::AlignContent(align)),
+                (PropertyId::JustifyContent, PropertyValue::JustifyContent(justify)),
             ])
         }
     }
