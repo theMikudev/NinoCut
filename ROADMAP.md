@@ -1569,7 +1569,7 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   `psd`/image_color_mode/image_compression, CLI convert/probe/frames/
   capabilities, `.psd` assets; PSB/layers/ZIP compression/bitmap/indexed/
   Lab/duotone/multichannel unsupported, bounds 256 MiB/16,384 side/64 Mi px),
-  JPEG 2000 (JP2/J2K), AVIF/HEIF sequences and 10-bit/HDR
+  AVIF/HEIF sequences and 10-bit/HDR
   variants, **DDS BC4 + KTX2 compressed BC1/BC3/BC4/BC5 decode implemented**
   (branch CI 51484550755; DDS legacy `ATI1`/`BC4U` + DX10 BC4_UNORM 8-byte
   blocks -> `[r,0,0,255]`, signed BC4S/BC4_SNORM/BC5_SNORM typed unsupported;
@@ -1599,7 +1599,7 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   validation; probe `video_pixel_format` + `image_compression: etc2|etc2a`,
   bits-per-pixel 4/8, CLI convert/frames; encoder stays uncompressed RGBA8;
   149/150 punchthrough, 153-156 EAC R/R11, ASTC/Basis/Zstd/ZLIB/cubemaps/
-  arrays/3D/premultiplied/other supercompression remain unsupported), - **JPEG XL decode-only v1 (implemented, branch CI 52613910045):** pure-Rust `jxl-oxide =0.12.6` (`default-features = false`, no rayon/threads/CMS/C/FFI; MIT OR Apache-2.0 notice bundled) decodes raw JPEG XL codestreams (`ff 0a`) and JXL box containers to straight-alpha RGBA8: frame 0/first displayed frame only (later frames/timing ignored; probe `frame_count` 1 for stills, none for animated, `has_video` true, `video_codec` `jxl`), color requested as sRGB with orientation applied, grayscale/RGB expanded opaque, first alpha extra channel kept straight (associated alpha un-premultiplied), extra channels after first alpha (including spot colors) ignored, CMYK/Black extra channel, CMS/ICC/unsupported colour encodings and allocation limits typed `unsupported`; malformed/truncated/bad-box/missing-frame input typed `decode`. Limits: side <=16,384 px, <=64 Mi pixels, I/O <=256 MiB, working allocations <=512 MiB (`AllocTracker`). CLI probe/convert/frames/capabilities, decode-only `.jxl` target rejection, `codec frames --audio` rejection, editor/engine `.jxl` assets (`image_jxl`), offline raw/box/grayscale/straight+associated-alpha fixtures, codec/CLI tests, docs/README/skills/third-party notice updated; Linux+Windows targeted CI green; `Cargo.lock` updated.
+  arrays/3D/premultiplied/other supercompression remain unsupported), - **JPEG XL decode-only v1 (implemented, branch CI 52613910045):** pure-Rust `jxl-oxide =0.12.6` (`default-features = false`, no rayon/threads/CMS/C/FFI; MIT OR Apache-2.0 notice bundled) decodes raw JPEG XL codestreams (`ff 0a`) and JXL box containers to straight-alpha RGBA8: frame 0/first displayed frame only (later frames/timing ignored; probe `frame_count` 1 for stills, none for animated, `has_video` true, `video_codec` `jxl`), color requested as sRGB with orientation applied, grayscale/RGB expanded opaque, first alpha extra channel kept straight (associated alpha un-premultiplied), extra channels after first alpha (including spot colors) ignored, CMYK/Black extra channel, CMS/ICC/unsupported colour encodings and allocation limits typed `unsupported`; malformed/truncated/bad-box/missing-frame input typed `decode`. Limits: side <=16,384 px, <=64 Mi pixels, I/O <=256 MiB, working allocations <=512 MiB (`AllocTracker`). CLI probe/convert/frames/capabilities, decode-only `.jxl` target rejection, `codec frames --audio` rejection, editor/engine `.jxl` assets (`image_jxl`), offline raw/box/grayscale/straight+associated-alpha fixtures, codec/CLI tests, docs/README/skills/third-party notice updated; Linux+Windows targeted CI green; `Cargo.lock` updated. - **JPEG 2000 decode and lossless encode v1 (implemented, branch CI 52877338131):** pure-Rust `oxideav-jpeg2000 =0.0.22` (`default-features = false`, MIT notice bundled) decodes raw Annex-A J2K (`FF 4F FF 51` SOC+SIZ) and JP2/JPH files (12-byte signature box) to straight-alpha RGBA8 frame 0: reversible 5-3 and irreversible 9-7, 1-16-bit scaling, Gray/RGB/YCbCr/RGBA/palette, JP2 straight opacity alpha and un-premultiplied premultiplied alpha, strict/malformed/truncated/SIZ-mismatch/trailing typed decode, limits (16,384 side, 64M pixels, 512 MiB working set, 256 MiB I/O) and unsupported features typed unsupported; deterministic lossless RGBA8 encode writes JP2 (sRGB `colr`, opacity `cdef` for four channels) or raw J2K for `.j2k`/`.j2c` targets, `.jph` decode-only target rejected; probe `jpeg2000` metadata (`image_bits_per_channel`/`image_color_type`/`image_channels`/`image_colorspace`), CLI probe/convert/frames/capabilities, editor/engine `.jp2/.j2k/.j2c/.jph` assets (`image_jpeg2000`), offline Pillow/libopenjp2 fixtures with SHA-256 provenance, docs/README/skills/third-party notice updated, tests and Linux+Windows targeted CI green, `Cargo.lock` updated.
   remaining DDS/KTX2 compressed formats (Basis/Zstd),
   newly identified missing classic raster codecs (codec search 2026-12-23):
   **PCX implemented** (branch CI 51456305261; pure-Rust no deps, header
@@ -1755,6 +1755,7 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   `.ktx2` still assets; BasisLZ/Zstd/ZLIB/vendor supercompression, arrays/
   cubemaps/3D/1D/premultiplied unsupported, bounded tests/docs), **HEIF/HEIC
   implemented** (branch CI 50686894263), JPEG HDR or 16-bit variants.
+- **Codec search 2026-12-30 (not yet implemented):** missing video/container/audio/image codecs found on crates.io with permissive licenses and Rust 1.95-compatible pure-Rust crates: **DNxHD/DNxHR** `.mov` (`filmcraft-dnx =0.9.0`, default-features=false, MIT/Apache-2.0, next), **MXF** (`filmcraft-mxf =0.9.0`, MIT/Apache-2.0), **MPEG-2/MPEG-1 video** (`filmcraft-mpeg2v =0.9.0` decode-only, `oxideav-mpeg12video 0.0.16`), **APV/RFC 9924** (`filmcraft-apv =0.9.0`, MIT/Apache-2.0, `.apv`/`apvC`), **MPEG-4 Part 2** (`oxideav-mpeg4video 0.1.13`), **H.263** (`oxideav-h263 0.0.13`), **DTS** (`oxideav-dts 0.0.5`/`0.0.2`), **Speex** (`oxideav-speex 0.0.14`/`0.0.10`, `soundkit-speex 0.14.0`), **MP2/MP1** (`oxideav-mp2 0.0.13`, `oxideav-mp1 0.0.9`), **WMA** (`oxideav-wma 0.0.7`), **APE** (`oxideav-ape 0.0.7`), **TTA** (`oxideav-tta 0.0.6`), **Shorten** (`oxideav-shorten 0.0.6`), **HEIF/AVIF sequences** (`oxideav-heif 0.0.18`, `oxideav-avif 0.0.22`), **DNG** (`filmcraft-dng 0.9.0`), **JBIG2** (`jbig2-decoder 0.3.4`), **DSF** (`dsf 0.2.2`), **Musepack** (`musepack-rs 0.2.0`), **TrueHD** (`truehdd 0.8.0`), plus further `oxideav-*` image/video/audio candidates (Farbfeld, WBMP, VC-2, FFV1, UtVideo, HuffYUV, Lagarith, MagicYUV, Cinepak, Indeo, VP6, Dirac, EVC, JPEG XS, H.266, AC-4, GSM, G.711, G.722, G.723.1, G.728, G.729, ADPCM, aptX). Excluded for GPL/AGPL licenses: `djvu 0.1.0` (GPL-3.0), `qoa 1.0.1` (AGPL-3.0).
 - Existing documented codec limits remain (HEVC Main 8-bit, AV1/VP8 8-bit
   4:2:0, alpha rules, hardware-only Windows MF H.264/HEVC; AV1/VP9/audio
   hardware not wired).
@@ -1811,12 +1812,13 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
    implemented** (branch CI 51795046298); **raw AC-3/E-AC-3 decode-only
    implemented** (branch CI 52659341865, `filmcraft-ac3 =0.9.0`); **raw
    WavPack decode-only implemented** (branch CI 52843068307, `wavicle =0.1.0`);
-   remaining DTS/Speex/FLAC-container/Vorbis >2ch/HE-AAC v2 audio containers
+   **JPEG 2000 decode/lossless encode implemented** (branch CI 52877338131,
+   `oxideav-jpeg2000 =0.0.22`); remaining DTS/Speex/FLAC-container/Vorbis >2ch/HE-AAC v2 audio containers
    (codec crates with license checks and CI-generated lockfiles).
 3. **MPEG-TS implemented** (branch CI 50487473299; H.264/HEVC + AAC-LC/
    HE-AAC ADTS 188-byte TS mux/demux, probe label `mpegts`, CLI/`.ts` assets;
    `.m2ts` and PCM-in-TS remain unsupported); remaining: MPEG-2 video, MPEG-4
-   Part 2, MXF/DNx; **AV1 in WebM implemented** (branch CI 50599860147),
+   Part 2, MXF/DNx, APV, H.263; **AV1 in WebM implemented** (branch CI 50599860147),
    **AV1 in MP4 implemented** (branch CI 50612174101), **full Matroska/MKV
    implemented** (branch CI 50670376560), **FLV implemented** (branch CI
    50667499338); remaining audio profiles and hardware
