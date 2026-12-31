@@ -79,12 +79,18 @@ Record "update-marker" (Test-Path (Join-Path $installRoot "app/$targetVersion/re
 # process instead of replacing the running executable in place.
 $r = Invoke-Ninocut $engine @("update", "--path", $installRoot, "--version", $scheduledVersion, "--from", $payload4, "--json")
 Record "self-update-scheduled" ($r.ExitCode -eq 0 -and $r.Json.ok -eq $true -and $r.Json.data.outcome -eq "scheduled") "outcome=$($r.Json.data.outcome)"
+# The helper writes current.json before it cleans old version directories and
+# rewrites install-manifest.json. Wait for the helper to exit and the manifest to
+# match the scheduled version so later steps never observe a half-applied update.
 $deadline = (Get-Date).AddSeconds(30)
 do {
     Start-Sleep -Milliseconds 300
     $current = Get-Content (Join-Path $installRoot "current.json") -Raw | ConvertFrom-Json
-} while ($current.version -ne $scheduledVersion -and (Get-Date) -lt $deadline)
-Record "self-update-applied" ($current.version -eq $scheduledVersion) "current=$($current.version)"
+    $manifest = Get-Content (Join-Path $installRoot "install-manifest.json") -Raw | ConvertFrom-Json
+    $helpers = @(Get-Process -Name ninocut-updater -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path.StartsWith($installRoot, [System.StringComparison]::OrdinalIgnoreCase) })
+} while (($current.version -ne $scheduledVersion -or $manifest.version -ne $scheduledVersion -or $helpers.Count -gt 0) -and (Get-Date) -lt $deadline)
+Record "self-update-applied" ($current.version -eq $scheduledVersion -and $manifest.version -eq $scheduledVersion -and $helpers.Count -eq 0) "current=$($current.version) manifest=$($manifest.version) helper=$($helpers.Count)"
 
 # 4. Failed update to the next version must keep the active version
 $r = Invoke-Ninocut $Exe @("update", "--path", $installRoot, "--version", $brokenVersion, "--from", $payload3, "--json")
@@ -97,12 +103,12 @@ Record "rollback-engine-runs" ($version.ExitCode -eq 0 -and $version.Json.ok -eq
 # install root; wait for it and stop only processes whose path is under that root
 # so a font file cannot stay locked during removal.
 Start-Sleep -Seconds 2
-Get-Process ninocut -ErrorAction SilentlyContinue |
+Get-Process -Name ninocut, ninocut-updater -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -and $_.Path.StartsWith($installRoot, [System.StringComparison]::OrdinalIgnoreCase) } |
     Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 500
 $r = Invoke-Ninocut $Exe @("uninstall", "--path", $installRoot, "--json")
-Record "uninstall" ($r.ExitCode -eq 0 -and $r.Json.ok -eq $true -and $r.Json.data.residue_clean -eq $true -and $r.Json.data.root_removed -eq $true) "removed=$($r.Json.data.removed_files) failures=$($r.Json.data.failures.Count) residue_clean=$($r.Json.data.residue_clean)"
+Record "uninstall" ($r.ExitCode -eq 0 -and $r.Json.ok -eq $true -and $r.Json.data.residue_clean -eq $true -and $r.Json.data.root_removed -eq $true) "removed=$($r.Json.data.removed_files) missing=$($r.Json.data.missing_files) failures=$($r.Json.data.failures.Count) residue_clean=$($r.Json.data.residue_clean) root_removed=$($r.Json.data.root_removed)"
 Record "no-residue" (-not (Test-Path $installRoot)) "install root removed"
 
 # 6. Portable single-EXE copy works without any sidecar files or install
