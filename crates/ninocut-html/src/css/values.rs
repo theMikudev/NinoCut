@@ -2988,19 +2988,23 @@ fn parse_track_list(components: &[Component], context: ResolveContext, property:
 }
 
 fn parse_grid_placement(components: &[Component], property: &str) -> Result<GridPlacement, ValueError> {
-    let component = single(components)
-        .ok_or_else(|| ValueError::invalid(property, "expected a grid placement"))?;
-    if is_ident(component, "auto") {
-        return Ok(GridPlacement::Auto);
-    }
-    if let Some(value) = integer(component) {
-        if value == 0 {
-            return Err(ValueError::invalid(property, "grid lines are one-based"));
+    if let Some(component) = single(components) {
+        if is_ident(component, "auto") {
+            return Ok(GridPlacement::Auto);
         }
-        if value < 0 {
-            return Err(ValueError::unsupported(property, "negative grid lines are not supported"));
+        if let Some(value) = integer(component) {
+            if value == 0 {
+                return Err(ValueError::invalid(property, "grid lines are one-based"));
+            }
+            if value < 0 {
+                return Err(ValueError::unsupported(property, "negative grid lines are not supported"));
+            }
+            return Ok(GridPlacement::Line(value));
         }
-        return Ok(GridPlacement::Line(value));
+        return Err(ValueError::unsupported(
+            property,
+            "supported grid placements are auto, <line> and span <count>",
+        ));
     }
     let words = split_whitespace(components);
     if words.len() == 2
@@ -3012,10 +3016,7 @@ fn parse_grid_placement(components: &[Component], property: &str) -> Result<Grid
             }
         }
     }
-    Err(ValueError::unsupported(
-        property,
-        "supported grid placements are auto, <line> and span <count>",
-    ))
+    Err(ValueError::invalid(property, "expected a grid placement"))
 }
 
 fn parse_grid_line(components: &[Component], property: &str) -> Result<GridLine, ValueError> {
