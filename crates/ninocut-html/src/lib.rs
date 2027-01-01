@@ -294,11 +294,16 @@
 //!   parity use the resulting geometry with no new grid diagnostics or parity
 //!   feature, and semantic export emits no item alignment CSS. Non-grid
 //!   containers and out-of-flow children ignore item alignment (computed
-//!   values still exposed). Alignment applies after intrinsic auto-track
-//!   sizing; auto rows still size from the item's intrinsic content height at
-//!   container content width (a non-stretch item that wraps narrower inside a
-//!   fixed column may not expand an auto row), and auto-width non-stretch
-//!   hints resolve percentages against the cell width. Limits:
+//!   values still exposed).
+//!   After column sizing and alignment, auto rows estimate each item's
+//!   intrinsic height at its resolved content width. The cell spans the
+//!   covered columns, intervening gaps, and any distributed spacing. Explicit
+//!   widths, `min-width` and `max-width` constraints, and stretch or fit-content
+//!   sizing for auto widths determine how text wraps. Percentage margins and
+//!   padding use the cell width on both axes for row measurement and final
+//!   placement. Complex inline runs and nested layouts still use simplified
+//!   height estimates.
+//!   Limits:
 //!   baseline/`first baseline`/`last baseline`, `self-start`/`self-end`,
 //!   safe/unsafe and `space-*` item keywords, grid row
 //!   stretching with auto container height, and subgrid are not modeled.

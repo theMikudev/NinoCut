@@ -45,6 +45,13 @@ may contain breaking changes.
 
 - **Raw WavPack decode-only v1 (M35, branch CI 52843068307):** pure-Rust `wavicle =0.1.0` with `default-features = false, features = ["decode"]` (MIT OR Apache-2.0 notice bundled) decodes raw lossless WavPack v5 `wvpk` block streams (versions `0x402..=0x410`) mono/stereo including false/joint stereo, 16/24/32-bit integer PCM and 32-bit float with custom sample rate via `ID_SAMPLE_RATE` to deterministic PCM16 (16-bit bit-exact, 24-bit `>>8`, 32-bit `>>16`, float scaled/rounded/clamped). Bounds: coded input <=256 MiB, <=64,000,000 interleaved PCM samples, <=1,000,000 blocks (including metadata-only blocks); rejects hybrid/lossy, DSD, `.wvc`/correction, >2 channels, pre-4.0 versions and 8-bit/other float widths as typed `Unsupported`; empty/no-audio, truncation, trailing data, bad magic/size, format/channel change, non-contiguous blocks, CRC/magnitude errors, non-finite floats and declared-sample mismatches as typed `Decode` with no panics. Probe `wavpack`/`audio_codec: wavpack` (`has_video=false`), CLI probe/convert/frames/audio analyze/master/effect/capabilities with decode-only `.wv` targets rejected typed, `codec frames` audio-only rejection, and editor/engine `.wv` asset kind `audio_wavpack`; offline deterministic fixtures with provenance/SHA-256, codec/CLI tests, docs/README/skills and third-party notice updated; Linux+Windows targeted CI green; `Cargo.lock` updated.
 
+### Fixed
+
+- **Grid rows with wrapped text (M40)**. Automatic rows now measure each
+  item at its actual content width. Narrow columns, width constraints,
+  and padding can move the next row down as text wraps. Spanning items
+  include gaps and distributed spacing in the available width.
+
 ## [1.12.0] - 2026-12-30
 
 ### Added

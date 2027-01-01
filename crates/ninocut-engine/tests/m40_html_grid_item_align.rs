@@ -476,6 +476,42 @@ fn grid_item_align_fit_content_and_content_sized_rows_match_gpu() {
 }
 
 #[test]
+fn grid_auto_row_sizes_wrapped_text_at_the_padded_item_width() {
+    let cpu = renderer();
+    let size = Vec2::new(320.0, 100.0);
+    let narrow = r#"<style>
+        html, body { margin: 0; }
+        #grid { display: grid; width: 320px; grid-template-columns: 128px;
+                grid-template-rows: auto 16px; row-gap: 4px; }
+        #copy { padding: 0 44px; font-family: 'Noto Sans'; font-size: 16px;
+                line-height: 24px; color: #ffffff; background: #0000ff; }
+        #next { background: #00ff00; }
+    </style><body><div id="grid">
+        <div id="copy">grid grid grid</div><div id="next"></div>
+    </div></body>"#;
+    let wide = narrow.replace("grid-template-columns: 128px", "grid-template-columns: 320px");
+    let (_, _, single) = render_markup(&cpu, "grid-text-wide", &wide, size);
+    let (mut scene, host, wrapped) = render_markup(&cpu, "grid-text-narrow", narrow, size);
+
+    // Sample in the padding, away from glyphs. The 4px row gap follows one or three lines.
+    let green = [0, 255, 0, 255];
+    assert_pixel_near(&single.frame, 10, 36, green, 2, "next row after one line");
+    assert_pixel_near(&wrapped.frame, 10, 36, [0, 0, 255, 255], 2, "second line");
+    assert_pixel_near(&wrapped.frame, 10, 74, [0, 0, 0, 255], 2, "gap after third line");
+    assert_pixel_near(&wrapped.frame, 10, 84, green, 2, "next row after wrapping");
+    assert_gpu_parity(&scene, &wrapped.frame, "grid-text-narrow");
+
+    let text = Mutex::new(TextRenderer::new(font_book()));
+    let (created, _) =
+        materialize_html_report(&mut scene, &host, &text).expect("materialize wrapped grid");
+    assert!(created.contains(&id("html:copy:text-2")));
+    assert!(!created.contains(&id("html:copy:text-3")));
+    let materialized = render_cpu(&cpu, &scene);
+    assert_no_item_align_warnings(&materialized);
+    assert_pixel_near(&materialized.frame, 10, 84, green, 2, "materialized next row");
+}
+
+#[test]
 fn materialized_grid_item_align_preserves_positions_order_and_matches_gpu() {
     let cpu = renderer();
     let size = Vec2::new(220.0, 120.0);

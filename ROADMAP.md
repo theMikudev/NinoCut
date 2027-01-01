@@ -2570,6 +2570,14 @@ diagnostics. space keeps image size, floor(area/image) tiles pinned to origin-
   regression suites cover placement, spans, overflow, forced states,
   rendered pixels, materialization, and semantic frame export.
 
+- **Grid auto-row measurement (implemented, CI pending)**. Column sizing
+  and alignment run before automatic row measurement. Each item contributes
+  its intrinsic height at its resolved content width, including multi-row
+  spans. Percentage padding and margins use the cell width. Regression
+  cases cover wrapping, width constraints, border boxes, distributed
+  spacing, and the position of the following row after materialization.
+  Complex nested layouts still use the existing intrinsic height estimates.
+
 ### Cross-milestone audit hardening (implemented 2026-12-24)
 
 Seven read-only audits on M37–M40 work and four fix branches landed:

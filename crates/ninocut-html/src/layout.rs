@@ -3278,6 +3278,51 @@ impl<'a> Engine<'a> {
         used_height
     }
 
+    /// Resolve the content width once for both row measurement and final layout.
+    /// Percentage edges use the cell width even when the item itself is narrower.
+    fn measure_grid_item(
+        &mut self,
+        item: BoxId,
+        justify_items: JustifyItems,
+        cell_width: f32,
+        measure_height: bool,
+        depth: usize,
+    ) -> (f32, f32) {
+        let style = self.style_of(item);
+        let margins = used_margins(&style, cell_width);
+        let padding = used_padding(&style, cell_width);
+        let border = border_widths(&style);
+        let extra_h = padding.horizontal_f32() + border.horizontal_f32();
+        let width = if let Some(specified) = resolve(&style.width, cell_width) {
+            content_from_specified(&style, specified, extra_h)
+        } else {
+            let available = (cell_width - margins.horizontal_f32() - extra_h).max(0.0);
+            if !style.margin.left.is_auto()
+                && !style.margin.right.is_auto()
+                && matches!(grid_item_justify(&style, justify_items), JustifyItems::Stretch)
+            {
+                available
+            } else {
+                let min = self.intrinsic_width(item, cell_width, depth).max(0.0);
+                let max = self.max_content_width(item, cell_width, depth).max(0.0);
+                min.max(max.min(available))
+            }
+        };
+        let width = clamp_dimension(width, &style.min_width, &style.max_width, cell_width);
+        if !measure_height {
+            return (width, 0.0);
+        }
+        let height = if let Some(specified) = resolve(&style.height, 0.0) {
+            let extra_v = padding.vertical_f32() + border.vertical_f32();
+            content_from_specified(&style, specified, extra_v)
+        } else {
+            self.intrinsic_height(item, width, depth)
+        };
+        let outer_height =
+            height + margins.vertical_f32() + padding.vertical_f32() + border.vertical_f32();
+        (width, outer_height)
+    }
+
     fn layout_grid(
         &mut self,
         id: BoxId,
@@ -3976,6 +4021,54 @@ impl<'a> Engine<'a> {
             }
         }
 
+        // Column stretch and distributed spacing both affect wrapping in auto rows.
+        let column_used =
+            column_widths.iter().sum::<f32>() + gap_x * column_count.saturating_sub(1) as f32;
+        let (column_start, column_between) = align_grid_tracks(
+            ContentAlignment::from_justify(style.justify_content),
+            &columns,
+            &mut column_widths,
+            content_width - column_used,
+        );
+        let mut column_offsets = vec![0.0f32; column_count];
+        let mut cursor = column_start;
+        for index in 0..column_count {
+            column_offsets[index] = cursor;
+            cursor += column_widths[index] + gap_x;
+            if index + 1 < column_count {
+                cursor += column_between;
+            }
+        }
+        let measured: Vec<_> = placed
+            .into_iter()
+            .map(|(item, column, span, row, row_span)| {
+                let cell_x = content_x + column_offsets.get(column).copied().unwrap_or(0.0);
+                let cell_width = column_widths.iter().skip(column).take(span).sum::<f32>()
+                    + (gap_x + column_between) * span.saturating_sub(1) as f32;
+                let measure_height = rows
+                    .iter()
+                    .skip(row)
+                    .take(row_span)
+                    .any(|track| matches!(track, TrackSize::Auto));
+                let (width, outer_height) = self.measure_grid_item(
+                    item,
+                    style.justify_items,
+                    cell_width,
+                    measure_height,
+                    depth + 1,
+                );
+                GridMeasuredItem {
+                    item,
+                    row,
+                    row_span,
+                    cell_x,
+                    cell_width,
+                    width,
+                    outer_height,
+                }
+            })
+            .collect();
+
         let definite_height = available_height;
         let mut row_heights = vec![0.0f32; row_count];
         let mut fraction_rows = Vec::new();
@@ -3991,34 +4084,22 @@ impl<'a> Engine<'a> {
                         fraction_rows.push(index);
                     }
                 }
-                TrackSize::Auto => {
-                    let mut height = 0.0f32;
-                    for (item, _, _, row, span) in &placed {
-                        if *row == index && *span == 1 {
-                            let item_style = self.style_of(*item);
-                            let margins = used_margins(&item_style, content_width);
-                            let padding = used_padding(&item_style, content_width);
-                            let border = border_widths(&item_style);
-                            height = height.max(
-                                self.intrinsic_height(*item, content_width, depth + 1)
-                                    + margins.vertical_f32()
-                                    + padding.vertical_f32()
-                                    + border.vertical_f32(),
-                            );
-                        }
-                    }
-                    row_heights[index] = height;
-                }
+                TrackSize::Auto => {}
             }
         }
-        for (item, _, _, row, span) in &placed {
-            if *span <= 1 {
+        for item in &measured {
+            if item.row_span == 1 && matches!(rows.get(item.row), Some(TrackSize::Auto)) {
+                row_heights[item.row] = row_heights[item.row].max(item.outer_height);
+            }
+        }
+        for item in &measured {
+            if item.row_span <= 1 {
                 continue;
             }
             let mut auto_tracks = Vec::new();
             let mut spanned = 0.0f32;
-            for offset in 0..*span {
-                let track_index = row.saturating_add(offset);
+            for offset in 0..item.row_span {
+                let track_index = item.row.saturating_add(offset);
                 if let Some(track) = rows.get(track_index) {
                     spanned += row_heights.get(track_index).copied().unwrap_or(0.0);
                     if matches!(track, TrackSize::Auto) {
@@ -4029,17 +4110,9 @@ impl<'a> Engine<'a> {
             if auto_tracks.is_empty() {
                 continue;
             }
-            spanned += gap_y * span.saturating_sub(1) as f32;
-            let item_style = self.style_of(*item);
-            let margins = used_margins(&item_style, content_width);
-            let padding = used_padding(&item_style, content_width);
-            let border = border_widths(&item_style);
-            let required = self.intrinsic_height(*item, content_width, depth + 1)
-                + margins.vertical_f32()
-                + padding.vertical_f32()
-                + border.vertical_f32();
-            if required > spanned {
-                let share = (required - spanned) / auto_tracks.len() as f32;
+            spanned += gap_y * item.row_span.saturating_sub(1) as f32;
+            if item.outer_height > spanned {
+                let share = (item.outer_height - spanned) / auto_tracks.len() as f32;
                 for track_index in auto_tracks {
                     if let Some(height) = row_heights.get_mut(track_index) {
                         *height += share;
@@ -4085,29 +4158,12 @@ impl<'a> Engine<'a> {
             size.is_finite().then_some(size)
         };
         let row_free = align_block_size.map_or(0.0, |size| size - used_rows);
-        let column_used =
-            column_widths.iter().sum::<f32>() + gap_x * column_count.saturating_sub(1) as f32;
-        let (column_start, column_between) = align_grid_tracks(
-            ContentAlignment::from_justify(style.justify_content),
-            &columns,
-            &mut column_widths,
-            content_width - column_used,
-        );
         let (row_start, row_between) = align_grid_tracks(
             ContentAlignment::from_align_content(style.align_content),
             &rows,
             &mut row_heights,
             row_free,
         );
-        let mut column_offsets = vec![0.0f32; column_count];
-        let mut cursor = column_start;
-        for index in 0..column_count {
-            column_offsets[index] = cursor;
-            cursor += column_widths[index] + gap_x;
-            if index + 1 < column_count {
-                cursor += column_between;
-            }
-        }
         let mut row_offsets = vec![0.0f32; row_count];
         cursor = row_start;
         for index in 0..row_count {
@@ -4118,15 +4174,18 @@ impl<'a> Engine<'a> {
             }
         }
 
-        for (item, column, span, row, row_span) in placed {
-            let item_style = self.style_of(item);
-            let justify = match item_style.justify_self {
-                JustifySelf::Auto => style.justify_items,
-                JustifySelf::Stretch => JustifyItems::Stretch,
-                JustifySelf::FlexStart => JustifyItems::FlexStart,
-                JustifySelf::FlexEnd => JustifyItems::FlexEnd,
-                JustifySelf::Center => JustifyItems::Center,
-            };
+        for GridMeasuredItem {
+            item,
+            row,
+            row_span,
+            cell_x,
+            cell_width,
+            width,
+            ..
+        } in measured
+        {
+            let item_style = self.computed_style(item).map(Cow::Borrowed).unwrap_or_default();
+            let justify = grid_item_justify(&item_style, style.justify_items);
             let align = match item_style.align_self {
                 AlignSelf::Auto => style.align_items,
                 AlignSelf::Stretch => AlignItems::Stretch,
@@ -4138,57 +4197,20 @@ impl<'a> Engine<'a> {
             let auto_right = item_style.margin.right.is_auto();
             let auto_top = item_style.margin.top.is_auto();
             let auto_bottom = item_style.margin.bottom.is_auto();
-            let inline_stretch =
-                !auto_left && !auto_right && matches!(justify, JustifyItems::Stretch);
             let block_stretch = !auto_top && !auto_bottom && matches!(align, AlignItems::Stretch);
-            let margins = used_margins(&item_style, content_width);
-            let padding = used_padding(&item_style, content_width);
-            let border = border_widths(&item_style);
-            let cell_x = content_x + column_offsets.get(column).copied().unwrap_or(0.0);
             let cell_y = content_y + row_offsets.get(row).copied().unwrap_or(0.0);
-            let cell_width: f32 = (0..span)
-                .filter_map(|offset| column_widths.get(column + offset))
-                .copied()
-                .sum::<f32>()
-                + (gap_x + column_between) * span.saturating_sub(1) as f32;
             let cell_height: f32 = (0..row_span)
                 .filter_map(|offset| row_heights.get(row + offset))
                 .copied()
                 .sum::<f32>()
                 + (gap_y + row_between) * row_span.saturating_sub(1) as f32;
-            let extra_h = padding.horizontal_f32() + border.horizontal_f32();
-            let extra_v = padding.vertical_f32() + border.vertical_f32();
-            let width_auto = resolve(&item_style.width, content_width).is_none();
             let height_auto =
                 resolve(&item_style.height, available_height.unwrap_or(0.0)).is_none();
-            let hint_width = if width_auto {
-                if inline_stretch {
-                    Some((cell_width - margins.horizontal_f32() - extra_h).max(0.0))
-                } else {
-                    let base_width = cell_width.max(1.0);
-                    let actual_margins = used_margins(&item_style, base_width);
-                    let actual_padding = used_padding(&item_style, base_width);
-                    let actual_border = border_widths(&item_style);
-                    let available_content = (cell_width
-                        - actual_margins.horizontal_f32()
-                        - actual_padding.horizontal_f32()
-                        - actual_border.horizontal_f32())
-                    .max(0.0);
-                    let min_content = self.intrinsic_width(item, base_width, depth + 1).max(0.0);
-                    let max_content =
-                        self.max_content_width(item, base_width, depth + 1).max(0.0);
-                    let fitted = min_content.max(max_content.min(available_content));
-                    Some(clamp_dimension(
-                        fitted,
-                        &item_style.min_width,
-                        &item_style.max_width,
-                        base_width,
-                    ))
-                }
-            } else {
-                None
-            };
             let hint_height = if block_stretch && height_auto {
+                let margins = used_margins(&item_style, cell_width);
+                let padding = used_padding(&item_style, cell_width);
+                let border = border_widths(&item_style);
+                let extra_v = padding.vertical_f32() + border.vertical_f32();
                 Some((cell_height - margins.vertical_f32() - extra_v).max(0.0))
             } else {
                 None
@@ -4197,10 +4219,10 @@ impl<'a> Engine<'a> {
                 item,
                 cell_x,
                 cell_y,
-                cell_width.max(1.0),
+                cell_width,
                 available_height,
                 SizeHint {
-                    width: hint_width,
+                    width: Some(width),
                     height: hint_height,
                 },
                 false,
@@ -6318,6 +6340,28 @@ fn finite_text_indent(style: &ComputedStyle) -> f32 {
         style.text_indent
     } else {
         0.0
+    }
+}
+
+struct GridMeasuredItem {
+    item: BoxId,
+    row: usize,
+    row_span: usize,
+    cell_x: f32,
+    cell_width: f32,
+    /// Final content width, excluding the item's margins, borders and padding.
+    width: f32,
+    /// Row sizing contribution, skipped for items without an auto row.
+    outer_height: f32,
+}
+
+fn grid_item_justify(style: &ComputedStyle, default: JustifyItems) -> JustifyItems {
+    match style.justify_self {
+        JustifySelf::Auto => default,
+        JustifySelf::Stretch => JustifyItems::Stretch,
+        JustifySelf::FlexStart => JustifyItems::FlexStart,
+        JustifySelf::FlexEnd => JustifyItems::FlexEnd,
+        JustifySelf::Center => JustifyItems::Center,
     }
 }
 

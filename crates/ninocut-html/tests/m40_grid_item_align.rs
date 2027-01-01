@@ -1139,6 +1139,86 @@ fn grid_item_align_auto_width_fit_content_wrapping_and_auto_height() {
 }
 
 #[test]
+fn grid_auto_rows_measure_wrapping_at_the_resolved_item_width() {
+    let markup = r#"<div id="grid"><div id="text">aaaa bbbb</div><div id="next"></div></div>"#;
+    // At 8px per character both words fit on one line at 72px.
+    for (column, item, width, lines) in [
+        ("50px", "", 50.0, 2),
+        ("50px", "justify-self: start", 50.0, 2),
+        ("50px", "margin-left: auto", 50.0, 2),
+        ("100px", "width: 50%", 50.0, 2),
+        ("100px", "width: calc(60% - 10px)", 50.0, 2),
+        ("100px", "max-width: 50px", 50.0, 2),
+        ("50px", "min-width: 80px", 80.0, 1),
+        ("50px", "white-space: nowrap", 50.0, 1),
+        ("1fr", "", 200.0, 1),
+    ] {
+        let css = format!(
+            r#"
+            html, body {{ margin: 0; font-size: 16px; line-height: 20px; }}
+            #grid {{ display: grid; width: 200px; grid-template-columns: {column}; row-gap: 6px; }}
+            #text {{ {item} }}
+            #next {{ height: 8px; }}
+            "#
+        );
+        let result = compile_html(markup, &css);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics.as_slice());
+        assert_eq!(text_run(&result, "text").lines.len(), lines, "{column} {item}");
+        let height = lines as f32 * 20.0;
+        assert_size(&result, "text", width, height);
+        assert_position(&result, "next", 0.0, height + 6.0);
+        assert_size(&result, "grid", 200.0, height + 14.0);
+    }
+}
+
+#[test]
+fn grid_auto_rows_use_cell_percentages_for_margins_padding_and_border_boxes() {
+    let result = compile_html(
+        r#"<div id="grid"><div id="text">aaaa bbbb</div><div id="box"></div><div id="next"></div></div>"#,
+        r#"
+        html, body { margin: 0; font-size: 16px; line-height: 20px; }
+        #grid { display: grid; width: 240px; grid-template-columns: 100px; }
+        #text { margin: 5%; padding: 10%; border: 1px solid #000; }
+        #box { box-sizing: border-box; width: 80px; height: 50px; padding: 10%; }
+        #next { height: 8px; }
+        "#,
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics.as_slice());
+    assert_eq!(text_run(&result, "text").lines.len(), 2);
+    assert_position(&result, "text", 16.0, 16.0);
+    assert_size(&result, "text", 68.0, 40.0);
+    assert_margin_box(&result, "text", 0.0, 0.0, 100.0, 72.0);
+    assert_size(&result, "box", 60.0, 30.0);
+    assert_margin_box(&result, "box", 0.0, 72.0, 80.0, 50.0);
+    assert_position(&result, "next", 0.0, 122.0);
+}
+
+#[test]
+fn grid_auto_rows_include_column_gaps_and_alignment_space_in_spans() {
+    let markup = r#"<div id="grid"><div id="text">aaaa bbbb</div><div id="next"></div></div>"#;
+    for (gap, alignment, width, height) in [
+        (10, "start", 70.0, 40.0),
+        (20, "start", 80.0, 20.0),
+        (10, "space-between", 180.0, 20.0),
+    ] {
+        let css = format!(
+            r#"
+            html, body {{ margin: 0; font-size: 16px; line-height: 20px; }}
+            #grid {{ display: grid; width: 180px; grid-template-columns: 30px 30px;
+                    column-gap: {gap}px; row-gap: 6px; justify-content: {alignment}; }}
+            #text {{ grid-row: span 2; grid-column: span 2; }}
+            #next {{ height: 8px; }}
+            "#
+        );
+        let result = compile_html(markup, &css);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics.as_slice());
+        assert_size(&result, "text", width, height);
+        assert_position(&result, "next", 0.0, height + 6.0);
+        assert_size(&result, "grid", 180.0, height + 14.0);
+    }
+}
+
+#[test]
 fn grid_auto_margins_share_free_space_after_padding_borders_and_fixed_margins() {
     let markup = r#"<div id="grid"><div id="item"></div></div>"#;
     // A 30 × 10 content box with this padding and border occupies 40 × 16.
