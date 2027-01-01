@@ -213,12 +213,12 @@ fn grid_template_areas_parses_and_serializes() {
     assert!(!single.is_none());
     assert_eq!(area_bounds(&single, "a"), (0, 0, 1, 1));
 
-    let two = parse_areas(r#""a b" "b c""#);
+    let two = parse_areas(r#""a b" "c b""#);
     assert_eq!(two.row_count(), 2);
     assert_eq!(two.column_count(), 2);
     assert_eq!(area_bounds(&two, "a"), (0, 0, 1, 1));
     assert_eq!(area_bounds(&two, "b"), (0, 1, 2, 2));
-    assert_eq!(area_bounds(&two, "c"), (1, 1, 2, 2));
+    assert_eq!(area_bounds(&two, "c"), (1, 0, 2, 1));
     let b = *two.area("b").expect("area b");
     assert_eq!(b.row_span(), 2);
     assert_eq!(b.column_span(), 1);
