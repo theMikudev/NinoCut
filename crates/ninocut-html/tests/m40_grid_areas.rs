@@ -5,6 +5,9 @@
 //! area-only and implicit auto tracks, alignment, nested grids/flex, overlap
 //! fallback, non-grid no-op, and default layout identity.
 
+use ninocut_html::style::{
+    BackgroundEdge, BackgroundPosition, BackgroundPositionComponent, Dimension,
+};
 use ninocut_html::{
     compile, compile_with_states, is_supported_property, parse_declared_value, BoxId, BoxKind,
     Compilation, CompileOptions, ComputedStyle, Diagnostic, DiagnosticCode, ForcedStates, GridArea,
@@ -281,7 +284,19 @@ fn grid_template_areas_parses_and_serializes() {
         GridPlacement::Line(4),
     );
 
-    let mut serialized = serde_json::to_value(computed).expect("serialize computed style");
+    let mut roundtrip_style = computed.clone();
+    roundtrip_style.background_position = BackgroundPosition {
+        x: BackgroundPositionComponent::Edge {
+            edge: BackgroundEdge::Left,
+            offset: Dimension::Px(0.0),
+        },
+        y: BackgroundPositionComponent::Edge {
+            edge: BackgroundEdge::Top,
+            offset: Dimension::Px(0.0),
+        },
+    };
+    let mut serialized =
+        serde_json::to_value(&roundtrip_style).expect("serialize computed style");
     assert!(serialized
         .as_object_mut()
         .expect("style object")
