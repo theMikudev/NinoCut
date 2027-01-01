@@ -1,0 +1,39 @@
+name: M40 grid column stretch verification
+
+on:
+  push:
+    branches: [feat/m40-grid-column-stretch]
+
+permissions:
+  contents: read
+
+jobs:
+  grid:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      RUST_TEST_THREADS: "1"
+      NINOCUT_REQUIRE_GPU: ${{ matrix.os == 'ubuntu-latest' && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Install software Vulkan driver
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+      - name: Test HTML layout
+        run: cargo test --locked -p ninocut-html
+      - name: Test grid rendering and export
+        run: >-
+          cargo test --locked -p ninocut-engine
+          --test m40_html_grid_content_align --test m40_html_grid_item_align
+          --test m40_html_grid_auto_tracks --test m40_html_grid_auto_flow
+          --test m40_html_place_content
