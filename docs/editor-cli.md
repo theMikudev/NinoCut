@@ -572,6 +572,70 @@ at origin: legacy `x = -2*anchor.x*box.width`, `y =
 (fixed box height); rendering maps the last two to the `text_truncated`
 RenderWarning code. No rasterization or file output occurs.
 
+## Image editor mode
+
+Use `image create` to open a layered still in a fresh session. It uses the
+standard project schema and scene renderer. Edits persist through the existing
+node and project commands. No timeline setup is required. `image export` also
+works on existing projects and can select a frame from an animation.
+
+```pwsh
+# The folder already exists and contains the source file.
+$id = (ninocut session start --folder ./photos --json | ConvertFrom-Json).data.id
+ninocut image create Poster --input ./photos/photo.jpg --width 1200 --height 900 --fit cover --session-id $id --json
+ninocut node effect add base --type color_adjust --saturation 0.6 --session-id $id --json
+ninocut node create --kind rect --id stripe --size 1200,12 --fill "#ffa24a" --session-id $id --json
+ninocut node list --session-id $id --json
+ninocut image export --crop 150,0,900,900 --output ./photos/square.png --session-id $id --json
+```
+
+Both commands require `--session-id`. Use paths inside that session folder.
+Run `capabilities image.create --json` or `capabilities image.export --json`
+for flag metadata.
+
+### Create an editable still
+
+`image create NAME [--input FILE] [--width W] [--height H] [--fit MODE] [--background HEX]`
+
+- Creation reserves a new folder under the session root using the sanitized
+  project name. The session must have no existing project.
+- With `--input`, the engine decodes a private copy of the image in
+  `assets/source.EXT` (256 MiB input limit). See [image assets](#asset-commands)
+  for supported formats. The source dimensions set the default canvas size.
+  One supplied dimension preserves aspect ratio with nearest-integer rounding.
+  With two dimensions the image fits that canvas using `contain` (default),
+  `cover`, `fill`, or `none`. Animated assets sample the selected frame at export.
+- Without input, supply both dimensions and omit `--fit`. The new canvas has
+  no layers. The background defaults to transparent `#00000000` in both modes.
+- The JSON data includes `session`, `project`, `root`, `opened`, `width`, `height`,
+  `background`, and `source`. A blank canvas has a null source. Otherwise
+  `source` holds the asset ID `source`, node ID `base`, and project-relative `path`.
+- Use `node update base`, `node mask`, `node effect`, or `node plugin-effect` to
+  edit the source layer. Use `asset import` and `node create` for new layers.
+  Inspect with `project info`, `node tree`, and `inspect --frame 0`.
+
+### Export a still
+
+`image export --output FILE [--project FILE] [--frame N] [--backend cpu|gpu|auto] [--width W] [--height H] [--crop X,Y,W,H] [--flip horizontal|vertical] [--rotate 0|90|180|270]`
+
+1. Render frame zero by default, using the open project and CPU. Set one
+   dimension to scale proportionally or both to render at an exact size.
+   Canvas and render sizes are limited to 1–16,384 per side and 67,108,864
+   pixels in total. Nonblank render warnings block export.
+2. Crop in rendered pixels from the top left. The rectangle must be nonempty
+   and completely inside the frame.
+3. Mirror horizontally (left/right) or vertically (top/bottom), then rotate
+   clockwise. Quarter turns exchange width and height.
+4. Write a new sRGB file. PNG and lossless WebP preserve straight RGBA8 alpha.
+   JPEG (`.jpg` or `.jpeg`, quality 95) requires opaque pixels. For transparent
+   content choose PNG/WebP or set an opaque `project update --background` first.
+
+Export leaves the project unchanged. Existing destinations are refused with
+`invalid_state`. Invalid geometry, unsupported extensions, and JPEG alpha loss
+return `invalid_argument`. JSON data reports `session`, `project`, `output`,
+`format`, `frame`, final `width` and `height`, `backend`, `bytes`, and the lowercase
+`sha256` of the encoded file.
+
 ## Node commands
 
 `node create --kind <group|rect|ellipse|image|text|video|html|mesh3d|path>

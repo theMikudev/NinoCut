@@ -92,7 +92,7 @@ fn parse_blend_mode(value: &str) -> Result<ninocut_core::BlendMode, ErrorInfo> {
     }
 }
 
-fn parse_image_fit(value: &str) -> Result<ImageFit, ErrorInfo> {
+pub(super) fn parse_image_fit(value: &str) -> Result<ImageFit, ErrorInfo> {
     match value.trim().to_ascii_lowercase().as_str() {
         "contain" => Ok(ImageFit::Contain),
         "cover" => Ok(ImageFit::Cover),

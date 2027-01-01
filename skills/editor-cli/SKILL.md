@@ -575,6 +575,28 @@ timestamps, no external sources.
   `--metadata-file`, `--commands-file`, and all outputs must stay inside the
   active session folder.
 
+### Image editor mode
+
+For a still, start a fresh session in an existing folder. Use `image.create`
+to open a normal editable project and `image.export` for a single frame.
+
+```pwsh
+$id = (ninocut session start --folder ./photos --json | ConvertFrom-Json).data.id
+ninocut image create Cover --input ./photos/photo.jpg --session-id $id --json
+ninocut node effect add base --type color_adjust --saturation 0 --session-id $id --json
+ninocut image export --width 1200 --output ./photos/cover.webp --session-id $id --json
+```
+
+The copied asset is `source` and the editable image node is `base`. Set both
+`--width` and `--height` with optional `--fit contain|cover|fill|none` for a custom
+canvas. Omit input and fit for a blank canvas with both dimensions. Background
+defaults to transparent. Add text, shapes, masks and effects with node commands.
+Export also accepts an existing `--project`, defaults to CPU and frame 0, and
+applies sizing, `--crop X,Y,W,H`, `--flip horizontal|vertical`, then clockwise
+`--rotate 0|90|180|270`. Use a new PNG or lossless WebP path for alpha, or
+JPEG for opaque pixels. Check final dimensions and `data.sha256`. Render
+warnings block export. Use `inspect` to investigate them.
+
 ## 3. Nodes, anchor/pivot, text, and paths
 
 ### Node kinds and common commands

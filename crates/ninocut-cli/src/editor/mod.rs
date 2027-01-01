@@ -8,6 +8,7 @@ pub mod collect;
 pub mod common;
 pub mod context;
 pub mod doctor;
+pub mod image;
 pub mod memory;
 pub mod node;
 pub mod patch;

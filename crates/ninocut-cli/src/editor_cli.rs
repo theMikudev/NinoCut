@@ -9,6 +9,68 @@ use clap::{Args, Subcommand};
 
 pub use crate::editor::common::ProjectArg;
 
+#[derive(Debug, Subcommand)]
+pub enum ImageCommand {
+    /// Open a new editable project from an image or a blank canvas.
+    Create {
+        /// Project name and folder stem.
+        name: String,
+        /// Image to copy into the project as the base layer.
+        #[arg(long, value_name = "FILE")]
+        input: Option<PathBuf>,
+        /// Canvas width in pixels (required for a blank canvas).
+        #[arg(long, required_unless_present = "input")]
+        width: Option<u32>,
+        /// Canvas height in pixels (required for a blank canvas).
+        #[arg(long, required_unless_present = "input")]
+        height: Option<u32>,
+        /// Source fit inside the canvas (default contain).
+        #[arg(long, requires = "input", value_parser = ["contain", "cover", "fill", "none"])]
+        fit: Option<String>,
+        /// Canvas color in sRGB hex, transparent by default.
+        #[arg(long, default_value = "#00000000")]
+        background: String,
+    },
+    /// Render a single frame, resize, crop, flip and rotate without changing the project.
+    Export {
+        #[command(flatten)]
+        project: ProjectArg,
+        /// New PNG, lossless WebP or JPEG file. Existing files are protected.
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+        /// Zero-based frame index.
+        #[arg(long, default_value_t = 0)]
+        frame: u64,
+        /// Render width before cropping. One dimension preserves aspect ratio.
+        #[arg(long)]
+        width: Option<u32>,
+        /// Render height before cropping.
+        #[arg(long)]
+        height: Option<u32>,
+        /// Pixel rectangle inside the rendered frame, measured from top left.
+        #[arg(long, value_name = "X,Y,W,H")]
+        crop: Option<String>,
+        /// Mirror after cropping, before rotation.
+        #[arg(long, value_parser = ["horizontal", "vertical"])]
+        flip: Option<String>,
+        /// Clockwise rotation in degrees.
+        #[arg(long, default_value = "0", value_parser = ["0", "90", "180", "270"])]
+        rotate: String,
+        /// Renderer selection.
+        #[arg(long, default_value = "cpu", value_parser = ["cpu", "gpu", "auto"])]
+        backend: String,
+    },
+}
+
+impl ImageCommand {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::Create { .. } => "image.create",
+            Self::Export { .. } => "image.export",
+        }
+    }
+}
+
 /// Shared node property edit flags used by `node create` and `node update`.
 #[derive(Debug, Clone, Args)]
 pub struct NodeEditArgs {

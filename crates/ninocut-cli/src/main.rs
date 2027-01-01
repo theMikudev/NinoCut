@@ -370,6 +370,7 @@ fn dispatch(
         Command::Font { command } => dispatch_font(command, output),
         Command::Text { command } => dispatch_text(command, output),
         Command::Project { command } => dispatch_project(command, session_id, output),
+        Command::Image { command } => editor::image::dispatch(command, session_id, output),
         Command::Node { command } => editor::dispatch_node(command, session_id, output),
         Command::Precomp { command } => editor::dispatch_precomp(command, session_id, output),
         Command::Asset { command } => editor::dispatch_asset(command, session_id, output),
@@ -726,6 +727,7 @@ fn capability_path_is_mutating(path: &str) -> bool {
     if matches!(
         path,
         "project"
+            | "image"
             | "node"
             | "node.mask"
             | "node.effect"
@@ -891,6 +893,8 @@ fn capabilities() -> Vec<Capability> {
         "workflow.run",
         "workflow.status",
         "workflow.resume",
+        "image.create",
+        "image.export",
         "node.create",
         "node.list",
         "node.show",
@@ -2155,7 +2159,11 @@ fn resolve_project_file(path: PathBuf, folder: &Path) -> Result<PathBuf, ErrorIn
 fn load_input(path: &Path) -> Result<LoadedInput, ErrorInfo> {
     let raw = std::fs::read_to_string(path)
         .map_err(|error| ErrorInfo::io("read project or scene", error))?;
-    let value: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
+    load_input_json(path, &raw)
+}
+
+fn load_input_json(path: &Path, raw: &str) -> Result<LoadedInput, ErrorInfo> {
+    let value: serde_json::Value = serde_json::from_str(raw).map_err(|error| {
         ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!("invalid JSON document: {error}"),
@@ -2166,7 +2174,7 @@ fn load_input(path: &Path) -> Result<LoadedInput, ErrorInfo> {
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
     if schema == PROJECT_SCHEMA {
-        let project = Project::from_json(&raw).map_err(engine_error)?;
+        let project = Project::from_json(raw).map_err(engine_error)?;
         let directory = path.parent().unwrap_or_else(|| Path::new("."));
         let (assets, _asset_warnings) = project.load_assets(directory);
         let asset_paths = project
@@ -2183,7 +2191,7 @@ fn load_input(path: &Path) -> Result<LoadedInput, ErrorInfo> {
             asset_paths,
         })
     } else {
-        let scene = Scene::from_json(&raw).map_err(|error| {
+        let scene = Scene::from_json(raw).map_err(|error| {
             ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!("invalid scene document: {error}"),
@@ -8983,6 +8991,21 @@ fn dispatch_codec_convert(
     }
 }
 
+fn new_project_session(session_id: Option<&str>) -> Result<session::SessionRecord, ErrorInfo> {
+    let record = active_session(session_id)?;
+    if let Some(existing) = record.project.as_ref().or(record.project_file.as_ref()) {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!(
+                "project folder {} already has a project at {}; only one project per folder is allowed; reopen it with project open or use a different folder",
+                record.folder.display(),
+                existing.display()
+            ),
+        ));
+    }
+    Ok(record)
+}
+
 fn dispatch_project(
     command: ProjectCommand,
     session_id: Option<&str>,
@@ -8990,17 +9013,7 @@ fn dispatch_project(
 ) -> Result<(), ErrorInfo> {
     match command {
         ProjectCommand::Create { name, path } => {
-            let record = active_session(session_id)?;
-            if let Some(existing) = record.project.as_ref().or(record.project_file.as_ref()) {
-                return Err(ErrorInfo::new(
-                    ErrorCode::InvalidState,
-                    format!(
-                        "project folder {} already has a project at {}; only one project per folder is allowed; reopen it with project open or use a different folder",
-                        record.folder.display(),
-                        existing.display()
-                    ),
-                ));
-            }
+            let record = new_project_session(session_id)?;
             let base = match path {
                 Some(path) => session::ensure_within(&record.folder, &path)?,
                 None => record.folder.clone(),

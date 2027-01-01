@@ -154,6 +154,22 @@ ninocut project validate --session-id <ID> --json
 ninocut render start --session-id <ID> --output frame.png --frame 0 --backend cpu --json
 ```
 
+### Image editor mode
+
+Start a fresh session in a folder containing `photo.jpg`. Use the session ID
+to create an editable still, adjust its base layer, and export a new file.
+
+```pwsh
+$id = (ninocut session start --folder ./photos --json | ConvertFrom-Json).data.id
+ninocut image create Cover --input ./photos/photo.jpg --session-id $id --json
+ninocut node effect add base --type color_adjust --saturation 0 --session-id $id --json
+ninocut image export --width 1200 --output ./photos/cover.png --session-id $id --json
+```
+
+For a blank canvas use `image create Cover --width 1200 --height 800` with
+the session flags. See [Image editor mode](docs/editor-cli.md#image-editor-mode)
+for layers, masks, cropping, flipping, rotation, and export formats.
+
 ### Plugins in one line
 
 ```pwsh

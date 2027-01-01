@@ -130,6 +130,12 @@ pub enum Command {
         command: ProjectCommand,
     },
 
+    /// Create layered still images and export a single edited frame.
+    Image {
+        #[command(subcommand)]
+        command: crate::editor_cli::ImageCommand,
+    },
+
     /// Create, inspect, and edit scene nodes.
     Node {
         #[command(subcommand)]
@@ -467,6 +473,7 @@ impl Command {
             Self::Font { command } => command.path(),
             Self::Text { command } => command.path(),
             Self::Project { command } => command.path(),
+            Self::Image { command } => command.path(),
             Self::Node { command } => command.path(),
             Self::Precomp { command } => command.path(),
             Self::Asset { command } => command.path(),
