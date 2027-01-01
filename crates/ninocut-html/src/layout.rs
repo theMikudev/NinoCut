@@ -10,7 +10,7 @@ use crate::diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use crate::dom::{Dom, NodeId, SceneId};
 use crate::style::{
     AlignContent, AlignItems, AlignSelf, BoxSizing, Clear, ComputedStyle, Dimension, Display,
-    FlexWrap, Float, GridAutoFlow, GridPlacement, JustifyContent, JustifyItems, JustifySelf,
+    FlexWrap, Float, GridAutoFlow, GridPlacement, GridTemplateAreas, JustifyContent, JustifyItems, JustifySelf,
     ListStylePosition, ListStyleType,
     OverflowWrap, Position, TextAlign, TextDecoration, TextTransform, TextStyle, TrackSize,
     VerticalAlign, WhiteSpace, WordBreak,
@@ -3338,6 +3338,9 @@ impl<'a> Engine<'a> {
         let flow = style.grid_auto_flow;
         let dense = flow.is_dense();
         let column_flow = flow.is_column();
+        let areas = &style.grid_template_areas;
+        let area_rows = areas.row_count();
+        let area_columns = areas.column_count();
 
         let mut columns = style.grid_template_columns.clone();
         let mut rows = style.grid_template_rows.clone();
@@ -3348,8 +3351,12 @@ impl<'a> Engine<'a> {
         let placed: Vec<(BoxId, usize, usize, usize, usize)>;
 
         if column_flow {
-            if rows.is_empty() {
+            if rows.is_empty() && area_rows == 0 {
                 rows.push(grid_auto_track(&style.grid_auto_rows, 0));
+            }
+            while rows.len() < area_rows {
+                let implicit_index = rows.len().saturating_sub(template_row_count);
+                rows.push(grid_auto_track(&style.grid_auto_rows, implicit_index));
             }
             let mut fixed_rows = rows.len().max(1);
             if fixed_rows > MAX_GRID_TRACKS {
@@ -3366,15 +3373,19 @@ impl<'a> Engine<'a> {
             let mut automatic: Vec<GridAutoItem> = Vec::new();
             for item in items {
                 let item_style = self.style_of(item);
-                let (row_start, row_span_raw) = resolve_placement(
-                    item_style.grid_row.start,
-                    item_style.grid_row.end,
+                let (row_start, row_span_raw) = resolve_area_placement(
+                    &item_style.grid_row.start,
+                    &item_style.grid_row.end,
                     fixed_rows,
+                    areas,
+                    GridAxis::Rows,
                 );
-                let (column_start, column_span_raw) = resolve_placement(
-                    item_style.grid_column.start,
-                    item_style.grid_column.end,
+                let (column_start, column_span_raw) = resolve_area_placement(
+                    &item_style.grid_column.start,
+                    &item_style.grid_column.end,
                     MAX_GRID_TRACKS,
+                    areas,
+                    GridAxis::Columns,
                 );
                 let column_span = column_span_raw.max(1).min(MAX_GRID_TRACKS);
                 let auto_row_span = row_span_raw.min(fixed_rows).max(1);
@@ -3599,7 +3610,8 @@ impl<'a> Engine<'a> {
                 .map(|(_, column, span, _, _)| column.saturating_add(*span))
                 .max()
                 .unwrap_or(1)
-                .max(columns.len().max(1));
+                .max(columns.len().max(1))
+                .max(area_columns);
             if growing_columns > MAX_GRID_TRACKS {
                 self.fallback(
                     id,
@@ -3618,8 +3630,12 @@ impl<'a> Engine<'a> {
             row_count = fixed_rows;
             placed = placed_items;
         } else {
-            if columns.is_empty() {
+            if columns.is_empty() && area_columns == 0 {
                 columns.push(grid_auto_track(&style.grid_auto_columns, 0));
+            }
+            while columns.len() < area_columns {
+                let implicit_index = columns.len().saturating_sub(template_column_count);
+                columns.push(grid_auto_track(&style.grid_auto_columns, implicit_index));
             }
             let mut fixed_columns = columns.len().max(1);
             if fixed_columns > MAX_GRID_TRACKS {
@@ -3636,15 +3652,19 @@ impl<'a> Engine<'a> {
             let mut automatic: Vec<GridAutoItem> = Vec::new();
             for item in items {
                 let item_style = self.style_of(item);
-                let (column_start, column_span_raw) = resolve_placement(
-                    item_style.grid_column.start,
-                    item_style.grid_column.end,
+                let (column_start, column_span_raw) = resolve_area_placement(
+                    &item_style.grid_column.start,
+                    &item_style.grid_column.end,
                     fixed_columns,
+                    areas,
+                    GridAxis::Columns,
                 );
-                let (row_start, row_span_raw) = resolve_placement(
-                    item_style.grid_row.start,
-                    item_style.grid_row.end,
+                let (row_start, row_span_raw) = resolve_area_placement(
+                    &item_style.grid_row.start,
+                    &item_style.grid_row.end,
                     MAX_GRID_TRACKS,
+                    areas,
+                    GridAxis::Rows,
                 );
                 let row_span = row_span_raw.max(1).min(MAX_GRID_TRACKS);
                 let auto_column_span = column_span_raw.min(fixed_columns).max(1);
@@ -3863,7 +3883,7 @@ impl<'a> Engine<'a> {
                 }
             }
 
-            let explicit_rows = template_row_count.max(1);
+            let explicit_rows = template_row_count.max(area_rows).max(1);
             let mut final_rows = placed_items
                 .iter()
                 .map(|(_, _, _, row, span)| row.saturating_add(*span))
@@ -6607,22 +6627,83 @@ fn content_alignment_offsets(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GridAxis {
+    Rows,
+    Columns,
+}
+
+fn grid_area_axis_span(area: &crate::style::GridArea, axis: GridAxis) -> (usize, usize) {
+    match axis {
+        GridAxis::Rows => (area.row_start, area.row_end),
+        GridAxis::Columns => (area.column_start, area.column_end),
+    }
+}
+
+fn resolve_area_placement(
+    start: &GridPlacement,
+    end: &GridPlacement,
+    count: usize,
+    areas: &GridTemplateAreas,
+    axis: GridAxis,
+) -> (Option<usize>, usize) {
+    let start_area = match start {
+        GridPlacement::NamedArea(name) => areas.area(name),
+        _ => None,
+    };
+    let end_area = match end {
+        GridPlacement::NamedArea(name) => areas.area(name),
+        _ => None,
+    };
+    if let Some(area) = start_area {
+        let (area_start, _) = grid_area_axis_span(area, axis);
+        let clamped_start = area_start.min(count.saturating_sub(1));
+        let span = match end {
+            GridPlacement::NamedArea(_) => end_area.map_or(1, |area| {
+                let (_, area_end) = grid_area_axis_span(area, axis);
+                area_end.saturating_sub(area_start)
+            }),
+            GridPlacement::Span(span) => (*span as usize).max(1),
+            GridPlacement::Line(line) if *line > 0 => {
+                (*line as usize - 1).saturating_sub(area_start)
+            }
+            _ => 1,
+        };
+        return (Some(clamped_start), span.max(1));
+    }
+    if let Some(area) = end_area {
+        match start {
+            GridPlacement::Line(line) if *line > 0 => {
+                let start_index = (*line as usize - 1).min(count.saturating_sub(1));
+                let (_, area_end) = grid_area_axis_span(area, axis);
+                return (
+                    Some(start_index),
+                    area_end.saturating_sub(start_index).max(1),
+                );
+            }
+            GridPlacement::Span(span) => return (None, (*span as usize).max(1)),
+            _ => {}
+        }
+    }
+    resolve_placement(start, end, count)
+}
+
 fn resolve_placement(
-    start: GridPlacement,
-    end: GridPlacement,
+    start: &GridPlacement,
+    end: &GridPlacement,
     count: usize,
 ) -> (Option<usize>, usize) {
     let start_index = match start {
-        GridPlacement::Line(line) if line > 0 => {
-            Some((line as usize - 1).min(count.saturating_sub(1)))
+        GridPlacement::Line(line) if *line > 0 => {
+            Some((*line as usize - 1).min(count.saturating_sub(1)))
         }
-        GridPlacement::Span(span) => return (None, (span as usize).max(1)),
+        GridPlacement::Span(span) => return (None, (*span as usize).max(1)),
         _ => None,
     };
     let span = match end {
-        GridPlacement::Span(span) => (span as usize).max(1),
-        GridPlacement::Line(line) if line > 0 => {
-            let end_index = line as usize - 1;
+        GridPlacement::Span(span) => (*span as usize).max(1),
+        GridPlacement::Line(line) if *line > 0 => {
+            let end_index = *line as usize - 1;
             start_index.map_or(1, |start| end_index.saturating_sub(start).max(1))
         }
         _ => 1,
@@ -7532,15 +7613,15 @@ mod tests {
     #[test]
     fn grid_placement_spans() {
         assert_eq!(
-            resolve_placement(GridPlacement::Line(2), GridPlacement::Auto, 4),
+            resolve_placement(&GridPlacement::Line(2), &GridPlacement::Auto, 4),
             (Some(1), 1)
         );
         assert_eq!(
-            resolve_placement(GridPlacement::Auto, GridPlacement::Span(2), 4),
+            resolve_placement(&GridPlacement::Auto, &GridPlacement::Span(2), 4),
             (None, 2)
         );
         assert_eq!(
-            resolve_placement(GridPlacement::Line(1), GridPlacement::Line(3), 4),
+            resolve_placement(&GridPlacement::Line(1), &GridPlacement::Line(3), 4),
             (Some(0), 2)
         );
     }

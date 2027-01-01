@@ -11,7 +11,8 @@ use crate::style::{
     BackgroundEdge, BackgroundImage, BackgroundOrigin, BackgroundPosition,
     BackgroundPositionComponent, BackgroundRepeat, BackgroundRepeatAxis, BackgroundSize,
     BorderStyle, BoxShadow, BoxSizing, Clear, Dimension, Display, Easing, FlexDirection, Float,
-    FlexWrap, FontStyle, GradientStop, GridAutoFlow, GridLine, GridPlacement, IterationCount,
+    FlexWrap, FontStyle, GradientStop, GridAutoFlow, GridLine, GridPlacement, GridTemplateAreas,
+    IterationCount,
     JustifyContent, JustifyItems, JustifySelf, LineHeight, LinearGradient, ListStylePosition,
     ListStyleType, OutlineStyle,
     Overflow, OverflowWrap, Position, RadialGradient, RadialShape, Radius, TextAlign,
@@ -131,6 +132,7 @@ pub enum PropertyId {
     GridAutoColumns,
     GridAutoRows,
     GridAutoFlow,
+    GridTemplateAreas,
     GridColumnStart,
     GridColumnEnd,
     GridRowStart,
@@ -252,6 +254,7 @@ impl PropertyId {
             Self::GridAutoColumns => "grid-auto-columns",
             Self::GridAutoRows => "grid-auto-rows",
             Self::GridAutoFlow => "grid-auto-flow",
+            Self::GridTemplateAreas => "grid-template-areas",
             Self::GridColumnStart => "grid-column-start",
             Self::GridColumnEnd => "grid-column-end",
             Self::GridRowStart => "grid-row-start",
@@ -373,6 +376,7 @@ impl PropertyId {
             "grid-auto-columns" => Self::GridAutoColumns,
             "grid-auto-rows" => Self::GridAutoRows,
             "grid-auto-flow" => Self::GridAutoFlow,
+            "grid-template-areas" => Self::GridTemplateAreas,
             "grid-column-start" => Self::GridColumnStart,
             "grid-column-end" => Self::GridColumnEnd,
             "grid-row-start" => Self::GridRowStart,
@@ -422,6 +426,7 @@ pub(crate) enum Shorthand {
     Gap,
     GridColumn,
     GridRow,
+    GridArea,
     Transition,
     Animation,
     ListStyle,
@@ -455,6 +460,7 @@ pub(crate) fn shorthand(name: &str) -> Option<Shorthand> {
         "gap" => Some(Shorthand::Gap),
         "grid-column" => Some(Shorthand::GridColumn),
         "grid-row" => Some(Shorthand::GridRow),
+        "grid-area" => Some(Shorthand::GridArea),
         "transition" => Some(Shorthand::Transition),
         "animation" => Some(Shorthand::Animation),
         "list-style" => Some(Shorthand::ListStyle),
@@ -534,6 +540,7 @@ pub enum PropertyValue {
     Number(f32),
     TrackList(Vec<TrackSize>),
     GridAutoFlow(GridAutoFlow),
+    GridTemplateAreas(GridTemplateAreas),
     GridPlacement(GridPlacement),
     StringList(Vec<String>),
     DurationList(Vec<f64>),
@@ -3046,10 +3053,280 @@ fn parse_grid_auto_tracks(
     Ok(PropertyValue::TrackList(tracks))
 }
 
+/// Maximum number of rows accepted in a `grid-template-areas` template.
+const MAX_GRID_AREA_ROWS: usize = 1_000;
+
+/// Maximum number of columns accepted in a `grid-template-areas` template.
+const MAX_GRID_AREA_COLUMNS: usize = 1_000;
+
+/// Maximum number of distinct named areas accepted in a
+/// `grid-template-areas` template.
+const MAX_GRID_AREA_NAMES: usize = 1_000;
+
+/// Maximum length in Unicode scalar values of one area name.
+const MAX_GRID_AREA_NAME_CHARS: usize = 128;
+
+struct GridAreaBounds {
+    row_start: usize,
+    row_end: usize,
+    column_start: usize,
+    column_end: usize,
+    cells: usize,
+}
+
+fn is_grid_area_ident_char(character: char) -> bool {
+    character.is_ascii_alphanumeric()
+        || character == '-'
+        || character == '_'
+        || !character.is_ascii()
+}
+
+fn is_grid_area_ident_start(character: char) -> bool {
+    character == '_' || character.is_ascii_alphabetic() || !character.is_ascii()
+}
+
+fn is_valid_grid_area_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if first == '-' {
+        match chars.next() {
+            Some(second) if second == '-' || is_grid_area_ident_start(second) => {}
+            _ => return false,
+        }
+    } else if !is_grid_area_ident_start(first) {
+        return false;
+    }
+    chars.all(is_grid_area_ident_char)
+}
+
+fn parse_grid_template_row(
+    row: &str,
+    property: &str,
+    row_index: usize,
+) -> Result<Vec<Option<String>>, ValueError> {
+    let chars: Vec<char> = row.chars().collect();
+    let mut cells = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        let character = chars[index];
+        if matches!(character, ' ' | '\t' | '\n' | '\r' | '\u{000C}') {
+            index += 1;
+            continue;
+        }
+        if character == '.' {
+            while index < chars.len() && chars[index] == '.' {
+                index += 1;
+            }
+            if cells.len() >= MAX_GRID_AREA_COLUMNS {
+                return Err(ValueError::invalid(
+                    property,
+                    format!("grid-template-areas accepts at most {MAX_GRID_AREA_COLUMNS} columns"),
+                ));
+            }
+            cells.push(None);
+            continue;
+        }
+        if is_grid_area_ident_char(character) {
+            let start = index;
+            while index < chars.len() && is_grid_area_ident_char(chars[index]) {
+                index += 1;
+            }
+            if index - start > MAX_GRID_AREA_NAME_CHARS {
+                return Err(ValueError::invalid(
+                    property,
+                    format!(
+                        "grid-template-areas area names must be at most {MAX_GRID_AREA_NAME_CHARS} characters"
+                    ),
+                ));
+            }
+            let name: String = chars[start..index].iter().collect();
+            if !is_valid_grid_area_ident(&name) {
+                return Err(ValueError::invalid(
+                    property,
+                    format!("grid-template-areas cell \"{name}\" is not a valid CSS identifier"),
+                ));
+            }
+            if cells.len() >= MAX_GRID_AREA_COLUMNS {
+                return Err(ValueError::invalid(
+                    property,
+                    format!("grid-template-areas accepts at most {MAX_GRID_AREA_COLUMNS} columns"),
+                ));
+            }
+            cells.push(Some(name));
+            continue;
+        }
+        return Err(ValueError::invalid(
+            property,
+            format!(
+                "grid-template-areas row {} contains an invalid cell token",
+                row_index + 1
+            ),
+        ));
+    }
+    if cells.is_empty() {
+        return Err(ValueError::invalid(
+            property,
+            "grid-template-areas rows must contain at least one cell",
+        ));
+    }
+    Ok(cells)
+}
+
+fn parse_grid_template_areas(
+    components: &[Component],
+    property: &str,
+) -> Result<PropertyValue, ValueError> {
+    let trimmed = trim(components);
+    if trimmed.is_empty() {
+        return Err(ValueError::invalid(
+            property,
+            "expected none or one or more quoted strings",
+        ));
+    }
+    if let Some(Component::Ident(value)) = single(trimmed) {
+        let keyword = value.to_ascii_lowercase();
+        if keyword == "none" {
+            return Ok(PropertyValue::GridTemplateAreas(GridTemplateAreas::default()));
+        }
+        if is_css_wide_keyword(&keyword) {
+            return Err(ValueError::unsupported(
+                property,
+                format!("{property}: {value} CSS-wide keyword is outside the supported subset"),
+            ));
+        }
+        return Err(ValueError::invalid(
+            property,
+            "expected none or one or more quoted strings",
+        ));
+    }
+    let groups = split_whitespace(trimmed);
+    let mut row_texts: Vec<&str> = Vec::with_capacity(groups.len());
+    for group in &groups {
+        let Some(component) = single(group) else {
+            return Err(ValueError::invalid(
+                property,
+                "expected none or one or more quoted strings",
+            ));
+        };
+        match component {
+            Component::String(text) => row_texts.push(text.as_str()),
+            Component::Function(name, _) => {
+                return Err(ValueError::unsupported(
+                    property,
+                    format!("{property}: {name}() is outside the supported subset"),
+                ));
+            }
+            Component::Ident(value) if is_css_wide_keyword(&value.to_ascii_lowercase()) => {
+                return Err(ValueError::unsupported(
+                    property,
+                    format!("{property}: {value} CSS-wide keyword is outside the supported subset"),
+                ));
+            }
+            _ => {
+                return Err(ValueError::invalid(
+                    property,
+                    "expected none or one or more quoted strings",
+                ))
+            }
+        }
+    }
+    if row_texts.len() > MAX_GRID_AREA_ROWS {
+        return Err(ValueError::invalid(
+            property,
+            format!("grid-template-areas accepts at most {MAX_GRID_AREA_ROWS} rows"),
+        ));
+    }
+    let mut bounds: BTreeMap<String, GridAreaBounds> = BTreeMap::new();
+    let mut expected_columns: Option<usize> = None;
+    for (row_index, text) in row_texts.iter().enumerate() {
+        let cells = parse_grid_template_row(text, property, row_index)?;
+        match expected_columns {
+            None => expected_columns = Some(cells.len()),
+            Some(columns) if columns != cells.len() => {
+                return Err(ValueError::invalid(
+                    property,
+                    "grid-template-areas rows must have the same number of cells",
+                ))
+            }
+            _ => {}
+        }
+        for (column_index, cell) in cells.into_iter().enumerate() {
+            let Some(name) = cell else {
+                continue;
+            };
+            if !bounds.contains_key(&name) && bounds.len() >= MAX_GRID_AREA_NAMES {
+                return Err(ValueError::invalid(
+                    property,
+                    format!("grid-template-areas accepts at most {MAX_GRID_AREA_NAMES} named areas"),
+                ));
+            }
+            let entry = bounds.entry(name).or_insert(GridAreaBounds {
+                row_start: row_index,
+                row_end: row_index,
+                column_start: column_index,
+                column_end: column_index,
+                cells: 0,
+            });
+            entry.row_start = entry.row_start.min(row_index);
+            entry.row_end = entry.row_end.max(row_index);
+            entry.column_start = entry.column_start.min(column_index);
+            entry.column_end = entry.column_end.max(column_index);
+            entry.cells += 1;
+        }
+    }
+    for (name, area) in &bounds {
+        let rows = area.row_end - area.row_start + 1;
+        let columns = area.column_end - area.column_start + 1;
+        if area.cells != rows.saturating_mul(columns) {
+            return Err(ValueError::invalid(
+                property,
+                format!("grid-template-areas area \"{name}\" is not a single filled rectangle"),
+            ));
+        }
+    }
+    let areas = bounds
+        .into_iter()
+        .map(|(name, area)| {
+            (
+                name,
+                crate::style::GridArea {
+                    row_start: area.row_start,
+                    column_start: area.column_start,
+                    row_end: area.row_end + 1,
+                    column_end: area.column_end + 1,
+                },
+            )
+        })
+        .collect();
+    Ok(PropertyValue::GridTemplateAreas(GridTemplateAreas {
+        areas,
+        row_count: row_texts.len(),
+        column_count: expected_columns.unwrap_or(0),
+    }))
+}
+
 fn parse_grid_placement(components: &[Component], property: &str) -> Result<GridPlacement, ValueError> {
     if let Some(component) = single(components) {
-        if is_ident(component, "auto") {
-            return Ok(GridPlacement::Auto);
+        if let Component::Ident(value) = component {
+            if value.eq_ignore_ascii_case("auto") {
+                return Ok(GridPlacement::Auto);
+            }
+            let keyword = value.to_ascii_lowercase();
+            if is_css_wide_keyword(&keyword) {
+                return Err(ValueError::unsupported(
+                    property,
+                    format!("{property}: {value} CSS-wide keyword is outside the supported subset"),
+                ));
+            }
+            if keyword == "span" {
+                return Err(ValueError::unsupported(
+                    property,
+                    "supported grid placements are auto, <line>, span <count> and <custom-ident>",
+                ));
+            }
+            return Ok(GridPlacement::NamedArea(value.clone()));
         }
         if let Some(value) = integer(component) {
             if value == 0 {
@@ -3062,7 +3339,7 @@ fn parse_grid_placement(components: &[Component], property: &str) -> Result<Grid
         }
         return Err(ValueError::unsupported(
             property,
-            "supported grid placements are auto, <line> and span <count>",
+            "supported grid placements are auto, <line>, span <count> and <custom-ident>",
         ));
     }
     let words = split_whitespace(components);
@@ -3101,10 +3378,61 @@ fn parse_grid_line(components: &[Component], property: &str) -> Result<GridLine,
     let start = parse_grid_placement(&start_components, property)?;
     let end = if after_slash {
         parse_grid_placement(&end_components, property)?
+    } else if matches!(start, GridPlacement::NamedArea(_)) {
+        start.clone()
     } else {
         GridPlacement::Auto
     };
     Ok(GridLine { start, end })
+}
+
+fn parse_grid_area_shorthand(
+    components: &[Component],
+    property: &str,
+) -> Result<(GridPlacement, GridPlacement, GridPlacement, GridPlacement), ValueError> {
+    let mut groups: Vec<Vec<Component>> = Vec::new();
+    let mut current: Vec<Component> = Vec::new();
+    for component in components {
+        if matches!(component, Component::Delim('/')) {
+            groups.push(std::mem::take(&mut current));
+        } else {
+            current.push(component.clone());
+        }
+    }
+    groups.push(current);
+    if groups.is_empty() || groups.len() > 4 {
+        return Err(ValueError::invalid(
+            property,
+            "expected one to four grid lines separated by /",
+        ));
+    }
+    let mut sides = Vec::with_capacity(groups.len());
+    for group in &groups {
+        if trim(group).is_empty() {
+            return Err(ValueError::invalid(
+                property,
+                "expected one to four grid lines separated by /",
+            ));
+        }
+        sides.push(parse_grid_placement(group, property)?);
+    }
+    let row_start = sides[0].clone();
+    let column_start = match sides.get(1) {
+        Some(value) => value.clone(),
+        None if matches!(row_start, GridPlacement::NamedArea(_)) => row_start.clone(),
+        None => GridPlacement::Auto,
+    };
+    let row_end = match sides.get(2) {
+        Some(value) => value.clone(),
+        None if matches!(row_start, GridPlacement::NamedArea(_)) => row_start.clone(),
+        None => GridPlacement::Auto,
+    };
+    let column_end = match sides.get(3) {
+        Some(value) => value.clone(),
+        None if matches!(column_start, GridPlacement::NamedArea(_)) => column_start.clone(),
+        None => GridPlacement::Auto,
+    };
+    Ok((row_start, column_start, row_end, column_end))
 }
 
 
@@ -4417,6 +4745,7 @@ pub(crate) fn parse_property(
             parse_grid_auto_tracks(components, context, name)
         }
         PropertyId::GridAutoFlow => parse_grid_auto_flow(components, name),
+        PropertyId::GridTemplateAreas => parse_grid_template_areas(components, name),
         PropertyId::GridColumnStart
         | PropertyId::GridColumnEnd
         | PropertyId::GridRowStart
@@ -5766,6 +6095,22 @@ pub(crate) fn expand_shorthand(
             Ok(vec![
                 (start, PropertyValue::GridPlacement(placement.start)),
                 (end, PropertyValue::GridPlacement(placement.end)),
+            ])
+        }
+        Shorthand::GridArea => {
+            let (row_start, column_start, row_end, column_end) =
+                parse_grid_area_shorthand(components, "grid-area")?;
+            Ok(vec![
+                (PropertyId::GridRowStart, PropertyValue::GridPlacement(row_start)),
+                (
+                    PropertyId::GridColumnStart,
+                    PropertyValue::GridPlacement(column_start),
+                ),
+                (PropertyId::GridRowEnd, PropertyValue::GridPlacement(row_end)),
+                (
+                    PropertyId::GridColumnEnd,
+                    PropertyValue::GridPlacement(column_end),
+                ),
             ])
         }
         Shorthand::Transition => parse_transition_shorthand(components, "transition"),

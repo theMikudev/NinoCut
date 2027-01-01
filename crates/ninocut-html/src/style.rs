@@ -1639,7 +1639,7 @@ pub enum TrackSize {
 }
 
 /// One side of a grid placement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum GridPlacement {
     /// Auto-placed.
@@ -1649,15 +1649,89 @@ pub enum GridPlacement {
     Line(i32),
     /// Span of N tracks.
     Span(u32),
+    /// Named grid area reference (`<custom-ident>`), resolved against the
+    /// container's `grid-template-areas`.
+    NamedArea(String),
 }
 
 /// Start and end placement of a grid area.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct GridLine {
     /// Start line or span.
     pub start: GridPlacement,
     /// End line or span.
     pub end: GridPlacement,
+}
+
+/// A named grid area rectangle in zero-based track coordinates.
+///
+/// The row range is `row_start..row_end` and the column range is
+/// `column_start..column_end`; `row_end` and `column_end` are exclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GridArea {
+    /// First covered row track (zero-based, inclusive).
+    pub row_start: usize,
+    /// First covered column track (zero-based, inclusive).
+    pub column_start: usize,
+    /// Row track after the last covered row (zero-based, exclusive).
+    pub row_end: usize,
+    /// Column track after the last covered column (zero-based, exclusive).
+    pub column_end: usize,
+}
+
+impl GridArea {
+    /// Number of covered rows.
+    #[must_use]
+    pub const fn row_span(self) -> usize {
+        self.row_end.saturating_sub(self.row_start)
+    }
+
+    /// Number of covered columns.
+    #[must_use]
+    pub const fn column_span(self) -> usize {
+        self.column_end.saturating_sub(self.column_start)
+    }
+}
+
+/// Parsed `grid-template-areas` value.
+///
+/// The initial value `none` is the default (zero rows, zero columns, no
+/// areas). Named areas are stored in a deterministic name-sorted map.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GridTemplateAreas {
+    /// Named areas keyed by area name.
+    pub areas: BTreeMap<String, GridArea>,
+    /// Number of rows declared by the template (zero for `none`).
+    pub row_count: usize,
+    /// Number of columns declared by the template (zero for `none`).
+    pub column_count: usize,
+}
+
+impl GridTemplateAreas {
+    /// Whether this value is `none` (no template rows or columns).
+    #[must_use]
+    pub const fn is_none(&self) -> bool {
+        self.row_count == 0 && self.column_count == 0
+    }
+
+    /// Look up one named grid area.
+    #[must_use]
+    pub fn area(&self, name: &str) -> Option<&GridArea> {
+        self.areas.get(name)
+    }
+
+    /// Number of template rows.
+    #[must_use]
+    pub const fn row_count(&self) -> usize {
+        self.row_count
+    }
+
+    /// Number of template columns.
+    #[must_use]
+    pub const fn column_count(&self) -> usize {
+        self.column_count
+    }
 }
 
 /// Timing function used by transitions and animations.
@@ -2010,6 +2084,11 @@ pub struct ComputedStyle {
     pub grid_auto_rows: Vec<TrackSize>,
     /// Grid auto-placement direction.
     pub grid_auto_flow: GridAutoFlow,
+    /// Named grid areas from `grid-template-areas`.
+    ///
+    /// Non-inherited; initial `none` (empty [`GridTemplateAreas`]).
+    #[serde(default)]
+    pub grid_template_areas: GridTemplateAreas,
     /// Grid column placement.
     pub grid_column: GridLine,
     /// Grid row placement.
@@ -2123,6 +2202,7 @@ impl ComputedStyle {
             grid_auto_columns: default_grid_auto_tracks(),
             grid_auto_rows: default_grid_auto_tracks(),
             grid_auto_flow: GridAutoFlow::Row,
+            grid_template_areas: GridTemplateAreas::default(),
             grid_column: GridLine::default(),
             grid_row: GridLine::default(),
             transitions: Vec::new(),

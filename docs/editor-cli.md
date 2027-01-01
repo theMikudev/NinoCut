@@ -1409,6 +1409,104 @@ pivot:
   omitted; block auto margins are not resolved), grid row stretching with
   auto container height, subgrid, and auto-column stretching for
   `justify-content: stretch` are not modeled. See the `html-scenes` skill.
+  CSS grid-template-areas and grid-area v1 support the non-inherited
+  `grid-template-areas` property (initial `none`, exposed as
+  `ComputedStyle::grid_template_areas: GridTemplateAreas`; `areas` maps
+  case-sensitive names to zero-based `GridArea { row_start, column_start,
+  row_end, column_end }` rectangles with exclusive end tracks; missing
+  serialized fields default to empty `none`). Accepts case-insensitive
+  `none` or one or more whitespace-separated quoted row strings. Each row
+  string tokenizes cells by longest-match runs: ASCII letters/digits/`-`/`_`/
+  non-ASCII form named cells, one or more `.` form one null cell, ASCII
+  whitespace is ignored, and other characters are invalid trash tokens. In v1
+  each named cell must be a valid CSS identifier (letters/`_`/non-ASCII start,
+  or `-` followed by `-`/ident start, then letters/digits/`-`/`_`/non-ASCII),
+  so template names such as `1st` are rejected (`html_invalid_value`
+  `grid-template-areas cell "1st" is not a valid CSS identifier`); escaped
+  template cell names are not supported. Rows must contain at least one cell,
+  all rows must have the same cell count, and every area's named cells must
+  form one filled contiguous rectangle across rows and columns. Empty,
+  malformed, non-string, adjacent-unseparated-string (e.g. `"a""b"`), invalid
+  cell (one-based row message `grid-template-areas row {n} contains an
+  invalid cell token`), empty-row (`grid-template-areas rows must contain at
+  least one cell`), ragged-row (`grid-template-areas rows must have the same
+  number of cells`), and disconnected/L-shaped/holed-area
+  (`grid-template-areas area "{name}" is not a single filled rectangle`)
+  values emit `html_invalid_value` with syntax errors reporting
+  `expected none or one or more quoted strings`. CSS-wide keywords
+  (`inherit`/`initial`/`unset`/`revert`/`revert-layer`, alone or as value
+  tokens) and functions emit `html_unsupported_value`
+  (`"{property}: {value} CSS-wide keyword is outside the supported subset"`,
+  `"{property}: {name}() is outside the supported subset"`). Every error falls
+  back to the previous declaration or initial `none`, and supported values
+  never emit `html_unsupported_property`. Limits: at most 1,000 rows
+  (`grid-template-areas accepts at most 1000 rows`), 1,000 columns
+  (`grid-template-areas accepts at most 1000 columns`), 1,000 distinct named
+  areas (`grid-template-areas accepts at most 1000 named areas`), and 128
+  Unicode scalar values per area name (`grid-template-areas area names must be
+  at most 128 characters`). `grid-area` is a supported shorthand
+  (`is_supported_property("grid-area")` is true;
+  `PropertyId::from_name("grid-area")` is none) that expands to
+  `grid-row-start`, `grid-column-start`, `grid-row-end`, and
+  `grid-column-end` without adding a computed style field. Each side is a
+  `<grid-line>` (`auto`, positive one-based `<line>`, `span <count>` with
+  `count >= 1`, or a case-sensitive `<custom-ident>` area name stored as
+  `GridPlacement::NamedArea(String)`), with one to four `/`-separated sides
+  and optional whitespace around `/`. Omitted sides follow CSS:
+  column-start omitted becomes row-start when row-start is a custom-ident else
+  `auto`; row-end omitted becomes row-start when row-start is a custom-ident
+  else `auto`; column-end omitted becomes column-start when column-start is a
+  custom-ident else `auto`. A single named area sets all four longhands to
+  that name, while a single non-ident value sets only row-start and leaves the
+  others `auto`. Existing `grid-row`/`grid-column` shorthands also accept
+  custom-ident area names, and an omitted end side copies a custom-ident start
+  (spanning that named area on the axis) instead of defaulting to `auto`.
+  Empty sides or more than four sides report `html_invalid_value`
+  (`expected one to four grid lines separated by /`); placement errors use
+  `grid lines are one-based` (zero), `supported grid placements are auto,
+  <line>, span <count> and <custom-ident>` (non-integer values, functions,
+  stray `span`), and `expected a grid placement` (malformed multi-token or
+  invalid `span` forms); negative lines emit `html_unsupported_value`
+  (`negative grid lines are not supported`) and CSS-wide keywords emit
+  `html_unsupported_value` (`"{property}: {value} CSS-wide keyword is
+  outside the supported subset"`). Any shorthand error applies none of the
+  four longhands, emits one diagnostic for `grid-area`, and falls back to
+  previous declarations or initial `auto`; supported values never emit
+  `html_unsupported_property`. Duplicate declarations, `!important`,
+  specificity, `var()`, inline styles, and forced states use the existing
+  cascade. Template areas define explicit tracks up to
+  `max(area_rows, grid-template-rows.len())` rows and
+  `max(area_columns, grid-template-columns.len())` columns (subject to the
+  existing 10,000-track clamp/abort diagnostics); area-only explicit tracks
+  beyond the template track lists take sizes from cyclic
+  `grid-auto-rows`/`grid-auto-columns` starting at pattern index 0 for the
+  first area-only track, and later implicit tracks continue that pattern.
+  Named placement resolves a start `NamedArea` to the area's start track and
+  an end `NamedArea` to the area's exclusive end track: named start with auto
+  end spans 1 track; named start with `span N` spans N tracks; named start with
+  named end (same or different area) spans from the start area's start through
+  the end area's end (minimum 1 track); named start with numeric end spans from
+  the named area's start to that line (minimum 1 track); numeric start with named end spans from
+  the numeric start to the named area's end (minimum 1 track); span start with
+  named end keeps its span; auto start with a named end falls back to auto
+  placement with span 1; unknown or differently cased area names behave as auto
+  placement with span 1 and emit no diagnostic. Named areas compose with
+  row/column/dense/sparse `grid-auto-flow`, order-modified sequencing, spans,
+  gaps, implicit tracks, track sizing/clamping, intrinsic auto sizing, content
+  alignment, `justify-items`/`justify-self`/`place-*` alignment, nested
+  grids/flex, forced states, materialization, semantic HTML frame export
+  flattened positions, and CPU/GPU parity. Explicit named-area overlaps keep
+  `html_layout_fallback` `"explicit grid placement overlaps; the item is
+  auto-placed"`. Non-grid containers parse and expose computed values but
+  ignore `grid-template-areas`/`grid-area` in layout, and default/`none`
+  output stays pixel-identical. Semantic export emits no
+  `grid-template-areas`/`grid-area`/grid placement CSS and no new grid parity
+  feature. Limits: no `grid-template`/`grid` shorthands, named grid lines,
+  implicit `foo-start`/`foo-end` line names, `span <name>`,
+  `<integer> && <custom-ident>`, negative lines, escaped template cell names,
+  or subgrid; template names spelling CSS-wide keywords, `auto`, or `span`
+  cannot be referenced because placement keywords take precedence. See the
+  `html-scenes` skill.
   CSS order v1 supports the non-inherited `order` property (initial `0`) with a
   single signed decimal integer within the `i32` range (`0`, `-1`, `+2`;
   `-2147483648..=2147483647`). Empty, malformed, floating-point, exponent,
