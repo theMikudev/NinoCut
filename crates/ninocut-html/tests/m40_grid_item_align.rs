@@ -1219,6 +1219,102 @@ fn grid_auto_rows_include_column_gaps_and_alignment_space_in_spans() {
 }
 
 #[test]
+fn grid_item_percentage_heights_and_limits_use_their_own_row() {
+    let markup = r#"<div id="grid"><div id="a"></div><div id="b"></div>
+        <div id="c"></div><div id="d"></div></div>"#;
+    for container in ["", "height: 200px;"] {
+        let css = format!(
+            r#"
+            html, body {{ margin: 0; }}
+            #grid {{ display: grid; width: 100px; grid-template-columns: 100px;
+                    grid-auto-rows: 40px; row-gap: 10px; {container} }}
+            #a {{ height: 50%; align-self: center; }}
+            #b {{ height: calc(50% + 5px); align-self: end; }}
+            #c {{ height: 48px; max-height: 50%; }}
+            #d {{ height: 5px; min-height: 25%; }}
+            "#
+        );
+        let result = compile_html(markup, &css);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics.as_slice());
+        for (id, y, height) in [
+            ("a", 10.0, 20.0),
+            ("b", 65.0, 25.0),
+            ("c", 100.0, 20.0),
+            ("d", 150.0, 10.0),
+        ] {
+            assert_position(&result, id, 0.0, y);
+            assert_size(&result, id, 100.0, height);
+        }
+    }
+}
+
+#[test]
+fn grid_item_percentage_height_includes_row_gaps_and_distributed_spacing() {
+    let result = compile_html(
+        r#"<div id="grid"><div id="span"><div id="child"></div></div></div>"#,
+        r#"
+        html, body { margin: 0; }
+        #grid { display: grid; width: 100px; height: 150px; grid-template-columns: 100px;
+                grid-template-rows: 30px 30px 30px; row-gap: 10px; align-content: space-between; }
+        #span { grid-row: span 2; height: 50%; align-self: end; }
+        #child { height: 50%; }
+        "#,
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics.as_slice());
+    // Two 30px rows plus the base gap and 20px of distributed spacing span 90px.
+    assert_position(&result, "span", 0.0, 45.0);
+    assert_size(&result, "span", 100.0, 45.0);
+    assert_size(&result, "child", 100.0, 22.5);
+}
+
+#[test]
+fn grid_auto_rows_measure_before_resolving_item_percentages() {
+    let result = compile_html(
+        r#"<div id="grid"><div id="text">aaaa bbbb</div><div id="min"></div>
+            <div id="max"></div><div id="percent"></div><div id="next"></div></div>"#,
+        r#"
+        html, body { margin: 0; font-size: 16px; line-height: 20px; }
+        #grid { display: grid; width: 200px; grid-template-columns: 50px; }
+        #text { height: 100%; }
+        #min { height: 10px; min-height: 30px; }
+        #max { height: 30px; max-height: 15px; }
+        #percent { height: 16px; max-height: 50%; }
+        #next { height: 5px; }
+        "#,
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics.as_slice());
+    assert_size(&result, "text", 50.0, 40.0);
+    assert_position(&result, "min", 0.0, 40.0);
+    assert_size(&result, "min", 50.0, 30.0);
+    assert_position(&result, "max", 0.0, 70.0);
+    assert_size(&result, "max", 50.0, 15.0);
+    // This item contributes its full 16px before max-height resolves to 8px.
+    assert_position(&result, "percent", 0.0, 85.0);
+    assert_size(&result, "percent", 50.0, 8.0);
+    assert_position(&result, "next", 0.0, 101.0);
+    assert_size(&result, "grid", 200.0, 106.0);
+}
+
+#[test]
+fn grid_height_math_resolves_after_auto_row_stretch() {
+    let result = compile_html(
+        r#"<div id="grid"><div id="math"></div><div id="other"></div></div>"#,
+        r#"
+        html, body { margin: 0; }
+        #grid { display: grid; width: 120px; height: 140px; grid-template-columns: 120px;
+                grid-template-rows: auto 50px; row-gap: 10px; align-content: stretch; }
+        #math { height: clamp(10px, 50%, 55px); margin-top: auto; }
+        #other { height: 100%; max-height: min(45px, 60%); }
+        "#,
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics.as_slice());
+    assert_position(&result, "math", 0.0, 40.0);
+    assert_size(&result, "math", 120.0, 40.0);
+    assert_position(&result, "other", 0.0, 90.0);
+    assert_size(&result, "other", 120.0, 30.0);
+}
+
+#[test]
 fn grid_auto_margins_share_free_space_after_padding_borders_and_fixed_margins() {
     let markup = r#"<div id="grid"><div id="item"></div></div>"#;
     // A 30 × 10 content box with this padding and border occupies 40 × 16.

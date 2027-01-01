@@ -303,6 +303,13 @@
 //!   padding use the cell width on both axes for row measurement and final
 //!   placement. Complex inline runs and nested layouts still use simplified
 //!   height estimates.
+//!   While sizing auto rows, the grid measures percentage-dependent item
+//!   heights as `auto` using intrinsic content. Fixed `min-height` and
+//!   `max-height` constrain this contribution. The grid resolves percentages
+//!   in `height`, `min-height`, and `max-height` only at placement, including
+//!   those in `calc()`, `min()`, `max()`, and `clamp()`. The base is the final
+//!   cell height with gaps and distributed spacing between spanned rows.
+//!   Percentage row tracks still require a definite grid height.
 //!   Limits:
 //!   baseline/`first baseline`/`last baseline`, `self-start`/`self-end`,
 //!   safe/unsafe and `space-*` item keywords, grid row

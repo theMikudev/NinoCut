@@ -437,6 +437,49 @@ fn grid_item_align_self_overrides_spans_and_column_flow_pixels_match_gpu() {
 }
 
 #[test]
+fn grid_percentage_heights_use_the_span_including_distributed_row_spacing() {
+    let cpu = renderer();
+    let markup = r#"<style>
+        html, body { margin: 0; }
+        #grid { display: grid; width: 60px; height: 140px; grid-template-columns: 20px 20px 20px;
+                grid-template-rows: 20px 20px 20px; row-gap: 10px; align-content: space-between; }
+        .item { grid-row: 1 / 3; align-self: end; }
+        #half { grid-column: 1; height: 50%; background: #ff0000; }
+        #min { grid-column: 2; height: 5px; min-height: 25%; background: #00ff00; }
+        #max { grid-column: 3; height: 100px; max-height: 75%; background: #0000ff; }
+    </style><body><div id="grid">
+        <div class="item" id="half"></div><div class="item" id="min"></div>
+        <div class="item" id="max"></div>
+    </div></body>"#;
+    let (scene, _, rendered) =
+        render_markup(&cpu, "grid-cell-percent", markup, Vec2::new(60.0, 140.0));
+    let export = cpu
+        .export_html_frame(
+            &scene,
+            &AssetMap::new(),
+            &HtmlStates::new(),
+            &[],
+            HtmlFrameExportOptions::new(0, rate()),
+        )
+        .expect("percentage height export");
+    assert_no_export_item_align_warnings(&export);
+    // Two 20px tracks, a 10px gap and 30px of distributed space form an 80px cell.
+    for (name, x, height, color) in [
+        ("html:half", 0, 40, [255, 0, 0, 255]),
+        ("html:min", 20, 20, [0, 255, 0, 255]),
+        ("html:max", 40, 60, [0, 0, 255, 255]),
+    ] {
+        let top = 80 - height;
+        assert_pixel_near(&rendered.frame, x + 10, top - 3, [0, 0, 0, 255], 2, name);
+        assert_pixel_near(&rendered.frame, x + 10, top + 3, color, 2, name);
+        let style = element_style(&export.html, name);
+        assert!(style.contains(&format!("height:{height}px;")), "{style}");
+        assert!(style.contains(&format!("transform:matrix(1,0,0,1,{x},{top});")), "{style}");
+    }
+    assert_gpu_parity(&scene, &rendered.frame, "grid-cell-percent");
+}
+
+#[test]
 fn grid_item_align_fit_content_and_content_sized_rows_match_gpu() {
     let cpu = renderer();
     let size = Vec2::new(120.0, 60.0);

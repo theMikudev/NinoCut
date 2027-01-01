@@ -294,9 +294,8 @@ fn resolve(dimension: &Dimension, base: f32) -> Option<f32> {
     dimension.resolve(base)
 }
 
-/// Resolve an inset against an optional containing-block base. Percentage
-/// vertical insets need a definite base; otherwise they behave as auto.
-fn resolve_inset(dimension: &Dimension, base: Option<f32>) -> Option<f32> {
+/// Defer percentage-dependent lengths until their containing size is known.
+fn resolve_with_optional_base(dimension: &Dimension, base: Option<f32>) -> Option<f32> {
     match dimension {
         Dimension::Px(value) => Some(*value),
         Dimension::Percent(fraction) => base.map(|base| base * *fraction),
@@ -330,8 +329,12 @@ fn resolve_inset(dimension: &Dimension, base: Option<f32>) -> Option<f32> {
 }
 
 fn clamp_dimension(value: f32, min: &Dimension, max: &Dimension, base: f32) -> f32 {
-    let min = resolve(min, base).unwrap_or(0.0).max(0.0);
-    let max = resolve(max, base).unwrap_or(f32::INFINITY).max(min);
+    clamp_resolved_dimension(value, resolve(min, base), resolve(max, base))
+}
+
+fn clamp_resolved_dimension(value: f32, min: Option<f32>, max: Option<f32>) -> f32 {
+    let min = min.unwrap_or(0.0).max(0.0);
+    let max = max.unwrap_or(f32::INFINITY).max(min);
     value.max(min).min(max)
 }
 
@@ -3312,12 +3315,19 @@ impl<'a> Engine<'a> {
         if !measure_height {
             return (width, 0.0);
         }
-        let height = if let Some(specified) = resolve(&style.height, 0.0) {
+        // The cell height depends on this contribution. Treat percentage heights
+        // as auto and defer percentage constraints until the tracks are sized.
+        let height = if let Some(specified) = resolve_with_optional_base(&style.height, None) {
             let extra_v = padding.vertical_f32() + border.vertical_f32();
             content_from_specified(&style, specified, extra_v)
         } else {
-            self.intrinsic_height(item, width, depth)
+            self.intrinsic_content_height(item, &style, width, depth, None, &[], None)
         };
+        let height = clamp_resolved_dimension(
+            height,
+            resolve_with_optional_base(&style.min_height, None),
+            resolve_with_optional_base(&style.max_height, None),
+        );
         let outer_height =
             height + margins.vertical_f32() + padding.vertical_f32() + border.vertical_f32();
         (width, outer_height)
@@ -4204,8 +4214,7 @@ impl<'a> Engine<'a> {
                 .copied()
                 .sum::<f32>()
                 + (gap_y + row_between) * row_span.saturating_sub(1) as f32;
-            let height_auto =
-                resolve(&item_style.height, available_height.unwrap_or(0.0)).is_none();
+            let height_auto = resolve(&item_style.height, cell_height).is_none();
             let hint_height = if block_stretch && height_auto {
                 let margins = used_margins(&item_style, cell_width);
                 let padding = used_padding(&item_style, cell_width);
@@ -4220,7 +4229,7 @@ impl<'a> Engine<'a> {
                 cell_x,
                 cell_y,
                 cell_width,
-                available_height,
+                Some(cell_height),
                 SizeHint {
                     width: Some(width),
                     height: hint_height,
@@ -4437,10 +4446,10 @@ impl<'a> Engine<'a> {
                 continue;
             }
             let (block_width, block_height) = self.relative_containing_block(id);
-            let right = resolve_inset(&style.inset_right, Some(block_width));
-            let left = resolve_inset(&style.inset_left, Some(block_width));
-            let bottom = resolve_inset(&style.inset_bottom, block_height);
-            let top = resolve_inset(&style.inset_top, block_height);
+            let right = resolve_with_optional_base(&style.inset_right, Some(block_width));
+            let left = resolve_with_optional_base(&style.inset_left, Some(block_width));
+            let bottom = resolve_with_optional_base(&style.inset_bottom, block_height);
+            let top = resolve_with_optional_base(&style.inset_top, block_height);
             let dx = left.unwrap_or_else(|| right.map_or(0.0, |value| -value));
             let dy = top.unwrap_or_else(|| bottom.map_or(0.0, |value| -value));
             if dx != 0.0 || dy != 0.0 {
@@ -6205,6 +6214,34 @@ impl<'a> Engine<'a> {
         if let Some(specified) = resolve(&style.height, 0.0) {
             return content_from_specified(&style, specified, extra);
         }
+        self.intrinsic_content_height(
+            id,
+            &style,
+            width,
+            depth,
+            inherited_first_indent,
+            inline_ancestors,
+            inherited_line_height,
+        )
+    }
+
+    /// Estimate the contents alone after the caller has handled the box's own height.
+    fn intrinsic_content_height(
+        &mut self,
+        id: BoxId,
+        style: &ComputedStyle,
+        width: f32,
+        depth: usize,
+        inherited_first_indent: Option<f32>,
+        inline_ancestors: &[BoxId],
+        inherited_line_height: Option<f32>,
+    ) -> f32 {
+        if depth > 64 {
+            return 0.0;
+        }
+        let Some(layout_box) = self.boxes.get(id.index()) else {
+            return 0.0;
+        };
         let children = layout_box.children.clone();
         let mut content = 0.0f32;
         match style.display {
@@ -6239,9 +6276,9 @@ impl<'a> Engine<'a> {
                 // inline formatting context; only block containers apply their
                 // own computed text-indent to their first inline run.
                 let own_indent = if matches!(style.display, Display::Inline) {
-                    inherited_first_indent.unwrap_or_else(|| finite_text_indent(&style))
+                    inherited_first_indent.unwrap_or_else(|| finite_text_indent(style))
                 } else {
-                    finite_text_indent(&style)
+                    finite_text_indent(style)
                 };
                 let mut next_first_indent = Some(own_indent);
                 let mut run_line_height = inherited_line_height;

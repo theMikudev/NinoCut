@@ -47,6 +47,10 @@ may contain breaking changes.
 
 ### Fixed
 
+- **Grid item heights (M40)**. Percentage heights and height limits now
+  use the finished grid cell, including any gaps between spanned rows.
+  Automatic rows measure content before resolving these percentages.
+
 - **Grid rows with wrapped text (M40)**. Automatic rows now measure each
   item at its actual content width. Narrow columns, width constraints,
   and padding can move the next row down as text wraps. Spanning items

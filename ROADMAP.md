@@ -2578,6 +2578,13 @@ diagnostics. space keeps image size, floor(area/image) tiles pinned to origin-
   spacing, and the position of the following row after materialization.
   Complex nested layouts still use the existing intrinsic height estimates.
 
+- **Grid item percentage heights (implemented, CI pending)**. Item height,
+  minimum height, and maximum height resolve against the final cell height,
+  including intervening gaps and distributed spacing. Auto rows use intrinsic
+  content and fixed constraints before resolving percentages. Regression
+  cases cover fixed and automatic tracks, spans, nested percentages, math
+  functions, painted positions, and semantic frame export.
+
 ### Cross-milestone audit hardening (implemented 2026-12-24)
 
 Seven read-only audits on M37–M40 work and four fix branches landed:
