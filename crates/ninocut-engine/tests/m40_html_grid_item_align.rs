@@ -356,6 +356,48 @@ fn grid_item_align_inline_keyword_pixels_and_margin_boxes_match_gpu() {
 }
 
 #[test]
+fn grid_auto_margins_override_item_alignment_per_axis_and_follow_forced_states() {
+    let cpu = renderer();
+    let size = Vec2::new(190.0, 150.0);
+    let markup = r#"<style>
+        html, body { margin: 0; }
+        #grid { display: grid; width: 160px; grid-template-columns: 80px 80px;
+                grid-template-rows: 60px 60px; }
+        #fit { margin: auto; }
+        #fit:hover { margin: 0 auto auto 0; }
+        #inner { width: 20px; height: 10px; background: #ff0000; }
+        #box { width: 20px; height: 10px; padding: 3px; border: 2px solid #00ff00;
+               background: #00ff00; place-self: start; margin: auto 6px 8px auto; }
+        #axis { width: 20px; height: 10px; background: #0000ff;
+                margin-left: auto; place-self: center start; }
+        #over { width: 100px; height: 80px; background: #ffff00; margin: auto; place-self: end; }
+    </style><body><div id="grid">
+        <div id="fit"><div id="inner"></div></div><div id="box"></div>
+        <div id="axis"></div><div id="over"></div>
+    </div></body>"#;
+    let (scene, host, rendered) = render_markup(&cpu, "grid-item-auto-margins", markup, size);
+    let frame = &rendered.frame;
+    let black = [0, 0, 0, 255];
+    assert_pixel_near(frame, 40, 30, [255, 0, 0, 255], 2, "centered child");
+    assert_pixel_near(frame, 10, 5, black, 2, "auto margins disable stretch");
+    // The 30 x 20 border box ends 6px and 8px before the cell's right and bottom edges.
+    assert_pixel_near(frame, 125, 33, [0, 255, 0, 255], 2, "border box start");
+    assert_pixel_near(frame, 156, 40, black, 2, "fixed right margin");
+    assert_pixel_near(frame, 140, 55, black, 2, "fixed bottom margin");
+    assert_pixel_near(frame, 70, 90, [0, 0, 255, 255], 2, "block alignment preserved");
+    assert_pixel_near(frame, 70, 65, black, 2, "overflow starts at cell origin");
+    assert_pixel_near(frame, 175, 135, [255, 255, 0, 255], 2, "overflow extends past cell");
+    assert_gpu_parity(&scene, frame, "grid-item-auto-margins");
+
+    let mut forced = ForcedStates::new();
+    forced.insert_state("fit", InteractionState::Hover);
+    let hovered = render_forced(&cpu, &scene, &host, forced);
+    assert_no_item_align_warnings(&hovered);
+    assert_pixel_near(&hovered.frame, 10, 5, [255, 0, 0, 255], 2, "child at start");
+    assert_pixel_near(&hovered.frame, 40, 30, black, 2, "old center cleared");
+}
+
+#[test]
 fn grid_item_align_self_overrides_spans_and_column_flow_pixels_match_gpu() {
     let cpu = renderer();
     let size = Vec2::new(120.0, 100.0);

@@ -4134,8 +4134,13 @@ impl<'a> Engine<'a> {
                 AlignSelf::FlexEnd => AlignItems::FlexEnd,
                 AlignSelf::Center => AlignItems::Center,
             };
-            let inline_stretch = matches!(justify, JustifyItems::Stretch);
-            let block_stretch = matches!(align, AlignItems::Stretch);
+            let auto_left = item_style.margin.left.is_auto();
+            let auto_right = item_style.margin.right.is_auto();
+            let auto_top = item_style.margin.top.is_auto();
+            let auto_bottom = item_style.margin.bottom.is_auto();
+            let inline_stretch =
+                !auto_left && !auto_right && matches!(justify, JustifyItems::Stretch);
+            let block_stretch = !auto_top && !auto_bottom && matches!(align, AlignItems::Stretch);
             let margins = used_margins(&item_style, content_width);
             let padding = used_padding(&item_style, content_width);
             let border = border_widths(&item_style);
@@ -4202,29 +4207,41 @@ impl<'a> Engine<'a> {
                 false,
                 depth + 1,
             );
-            let Some(margin_box) = self
-                .boxes
-                .get(item.index())
-                .map(LayoutBox::margin_box)
-            else {
+            let Some(layout_box) = self.boxes.get_mut(item.index()) else {
                 continue;
             };
-            let dx = if inline_stretch {
-                0.0
+            let border_box = layout_box.border_box();
+            let margin = &mut layout_box.margin;
+            let dx = if auto_left || auto_right {
+                resolve_grid_auto_margins(
+                    cell_width - border_box.width,
+                    auto_left,
+                    auto_right,
+                    &mut margin.left,
+                    &mut margin.right,
+                )
             } else {
+                let free = cell_width - (border_box.width + margin.horizontal_f32());
                 match justify {
                     JustifyItems::FlexStart | JustifyItems::Stretch => 0.0,
-                    JustifyItems::FlexEnd => cell_width - margin_box.width,
-                    JustifyItems::Center => (cell_width - margin_box.width) / 2.0,
+                    JustifyItems::FlexEnd => free,
+                    JustifyItems::Center => free / 2.0,
                 }
             };
-            let dy = if block_stretch {
-                0.0
+            let dy = if auto_top || auto_bottom {
+                resolve_grid_auto_margins(
+                    cell_height - border_box.height,
+                    auto_top,
+                    auto_bottom,
+                    &mut margin.top,
+                    &mut margin.bottom,
+                )
             } else {
+                let free = cell_height - (border_box.height + margin.vertical_f32());
                 match align {
                     AlignItems::FlexStart | AlignItems::Stretch => 0.0,
-                    AlignItems::FlexEnd => cell_height - margin_box.height,
-                    AlignItems::Center => (cell_height - margin_box.height) / 2.0,
+                    AlignItems::FlexEnd => free,
+                    AlignItems::Center => free / 2.0,
                 }
             };
             if dx != 0.0 || dy != 0.0 {
@@ -6498,6 +6515,37 @@ fn column_flow_column_slot_rows(
         row += 1;
     }
     None
+}
+
+/// Auto margins take precedence over self-alignment on their axis. The
+/// generic box layout can already place an inline auto margin, so return
+/// only the change in the start margin when shifting the subtree.
+fn resolve_grid_auto_margins(
+    space: f32,
+    auto_start: bool,
+    auto_end: bool,
+    start: &mut f32,
+    end: &mut f32,
+) -> f32 {
+    let remaining = match (auto_start, auto_end) {
+        (true, true) => space / 2.0,
+        (true, false) => space - *end,
+        (false, true) => space - *start,
+        (false, false) => return 0.0,
+    };
+    let share = if remaining.is_finite() {
+        remaining.max(0.0)
+    } else {
+        0.0
+    };
+    let previous_start = *start;
+    if auto_start {
+        *start = share;
+    }
+    if auto_end {
+        *end = share;
+    }
+    *start - previous_start
 }
 
 /// Track size for an implicit track at a zero-based offset after the explicit

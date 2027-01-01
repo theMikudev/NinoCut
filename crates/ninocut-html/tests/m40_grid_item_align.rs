@@ -1139,6 +1139,93 @@ fn grid_item_align_auto_width_fit_content_wrapping_and_auto_height() {
 }
 
 #[test]
+fn grid_auto_margins_share_free_space_after_padding_borders_and_fixed_margins() {
+    let markup = r#"<div id="grid"><div id="item"></div></div>"#;
+    // A 30 × 10 content box with this padding and border occupies 40 × 16.
+    for (margins, left, top, right, bottom) in [
+        ("auto", 30.0, 22.0, 30.0, 22.0),
+        ("auto 7px 4px auto", 53.0, 40.0, 7.0, 4.0),
+        ("4px auto auto 7px", 7.0, 4.0, 53.0, 40.0),
+    ] {
+        let css = format!(
+            r#"
+            html, body {{ margin: 0; }}
+            #grid {{ display: grid; width: 100px; grid-template-columns: 100px;
+                    grid-template-rows: 60px; }}
+            #item {{ width: 30px; height: 10px; padding: 2px 4px;
+                    border: 1px solid #000; place-self: end; margin: {margins}; }}
+            "#
+        );
+        let result = compile_html(markup, &css);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics.as_slice());
+        assert_position(&result, "item", left + 5.0, top + 3.0);
+        assert_margin_box(&result, "item", 0.0, 0.0, 100.0, 60.0);
+        let used = &layout_box(&result, "item").margin;
+        assert_near(used.left, left, "left margin");
+        assert_near(used.top, top, "top margin");
+        assert_near(used.right, right, "right margin");
+        assert_near(used.bottom, bottom, "bottom margin");
+    }
+}
+
+#[test]
+fn grid_auto_margins_disable_stretch_on_their_own_axis_only() {
+    let result = compile_html(
+        r#"<div id="grid"><div id="x">abcd</div><div id="y">abcd</div></div>"#,
+        r#"
+        html, body { margin: 0; font-size: 16px; line-height: 20px; }
+        #grid { display: grid; width: 100px; grid-template-columns: 100px; grid-auto-rows: 60px; }
+        #x { margin-left: auto; }
+        #y { margin-top: auto; }
+        "#,
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics.as_slice());
+    assert_position(&result, "x", 68.0, 0.0);
+    assert_size(&result, "x", 32.0, 60.0);
+    assert_position(&result, "y", 0.0, 100.0);
+    assert_size(&result, "y", 100.0, 20.0);
+    let first = text_run(&result, "x").lines[0].rect;
+    let second = text_run(&result, "y").lines[0].rect;
+    assert_near(second.y - first.y, 100.0, "shifted text");
+}
+
+#[test]
+fn grid_auto_margins_follow_stretched_spans_and_move_descendants_once() {
+    let result = compile_html(
+        r#"<div id="grid"><div id="item"><div id="abs"></div><div id="child"></div></div></div>"#,
+        r#"
+        html, body { margin: 0; }
+        #grid { display: grid; width: 200px; grid-template-columns: auto auto;
+                grid-template-rows: 20px 30px; gap: 10px; justify-content: stretch; }
+        #item { grid-column: span 2; grid-row: span 2; width: 40px; height: 20px;
+                margin-left: auto; margin-top: auto; margin-right: 10%; }
+        #abs { position: absolute; width: 5px; height: 5px; }
+        #child { width: 10px; height: 10px; }
+        "#,
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics.as_slice());
+    assert_position(&result, "item", 140.0, 40.0);
+    assert_margin_box(&result, "item", 0.0, 0.0, 200.0, 60.0);
+    assert_position(&result, "child", 140.0, 40.0);
+    assert_position(&result, "abs", 140.0, 40.0);
+}
+
+#[test]
+fn grid_overflow_zeroes_auto_margins_before_self_alignment() {
+    let result = compile_html(
+        r#"<div id="grid"><div id="item"></div></div>"#,
+        r#"
+        html, body { margin: 0; }
+        #grid { display: grid; width: 50px; grid-template-columns: 50px; grid-auto-rows: 20px; }
+        #item { width: 60px; height: 40px; margin: auto; place-self: end; }
+        "#,
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics.as_slice());
+    assert_position(&result, "item", 0.0, 0.0);
+    assert_margin_box(&result, "item", 0.0, 0.0, 60.0, 40.0);
+}
+
+#[test]
 fn grid_item_align_spans_nested_flows_tracks_content_and_descendants() {
     let span_html = r#"<div id="grid"><div id="span"></div></div>"#;
     let span = compile_html(

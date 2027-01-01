@@ -9,6 +9,11 @@ may contain breaking changes.
 
 ### Added
 
+- **CSS grid auto margins (M40)**. Grid items now use available space for
+  `auto` margins independently on each axis. A single auto margin takes the
+  remaining space and opposing auto margins split it. Overflowing items
+  keep their start position. The resolved margins are available for inspection.
+
 - **CSS grid auto-column stretching (M40)**. Grid `justify-content: stretch`
   and `place-content: start stretch` now divide extra width equally among
   explicit and implicit auto columns after sizing tracks and gaps.

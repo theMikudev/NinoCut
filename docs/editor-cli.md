@@ -1388,15 +1388,26 @@ pivot:
   values never emit `html_unsupported_property`. Duplicate declarations,
   `!important`, specificity, `var()`, inline styles, and forced states use
   the existing cascade; missing serialized `justify_items`/`justify_self`
-  fields default to initial values. Grid layout aligns direct in-flow items
-  on both axes: inline uses `justify-self` unless `auto`, then container
-  `justify-items`; block uses `align-self` unless `auto`, then container
-  `align-items`. `stretch` (default/`normal`) keeps the existing
-  stretch-to-cell behavior when the corresponding size is auto
-  (pixel-identical default output) and leaves a definite size (including
-  `%`/`calc()`) unmodified at the cell start; `flex-start`/`start` (and
-  `left` for justify-*) starts the margin box at the cell start without
-  stretching — auto inline width uses fit-content
+  fields default to initial values.
+  Grid layout resolves each axis independently for direct in-flow items.
+  An `auto` margin overrides item alignment on its axis, including the
+  default `stretch`. On that axis an auto width uses fit-content sizing
+  and an auto height uses content height. After subtracting the actual
+  border box and any fixed margins from the cell size, one auto margin
+  takes all positive space left on that axis. Two auto margins split it
+  equally. On overflow, auto margins resolve to zero and the margin box
+  aligns to the start. `LayoutBox.margin` records the resolved values and
+  the entire subtree moves with the item.
+  For example, in a 200px by 100px cell, an 80px by 40px border box with
+  `margin: auto 10px auto auto` sits 110px from the left and 30px from
+  the top. The right margin stays 10px and both vertical margins are 30px.
+  Without auto margins on the axis, `justify-self` controls inline alignment
+  and `align-self` controls block alignment. A value of `auto` selects the
+  container's `justify-items` or `align-items`, respectively. The default
+  `stretch` (also `normal`) fills the cell for an auto size and leaves a
+  definite size (including `%`/`calc()`) at the cell start.
+  `flex-start`/`start` (and `left` for justify-*) starts the margin box
+  at the cell start without stretching. Auto inline width uses fit-content
   `max(min-content, min(max-content, available content width))` clamped by
   min/max width (so text wraps at the fit-content width) and auto block
   height uses content height; `flex-end`/`end` (`right` for justify-*)
@@ -1416,9 +1427,7 @@ pivot:
   not expand an auto row), and auto-width non-stretch hints resolve
   percentages against the cell width. Limits:
   baseline/`first baseline`/`last baseline`, `self-start`/`self-end`,
-  safe/unsafe and `space-*` item keywords, full grid auto-margin resolution
-  (inline auto margins keep existing layout distribution with border width
-  omitted; block auto margins are not resolved), grid row stretching with
+  safe/unsafe and `space-*` item keywords, grid row stretching with
   auto container height, and subgrid are not modeled. See the `html-scenes`
   skill.
   CSS order v1 supports the non-inherited `order` property (initial `0`) with a
