@@ -4084,48 +4084,19 @@ impl<'a> Engine<'a> {
             let size = clamp_dimension(used_rows, &style.min_height, &style.max_height, base);
             size.is_finite().then_some(size)
         };
-        let mut row_free = 0.0f32;
-        if let Some(block_size) = align_block_size {
-            let free = (block_size - used_rows).max(0.0);
-            if matches!(style.align_content, AlignContent::Stretch)
-                && free.is_finite()
-                && free > 0.0
-            {
-                let auto_tracks: Vec<usize> = rows
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, track)| {
-                        matches!(track, TrackSize::Auto).then_some(index)
-                    })
-                    .collect();
-                if !auto_tracks.is_empty() {
-                    let share = free / auto_tracks.len() as f32;
-                    if share.is_finite() {
-                        for index in auto_tracks {
-                            if let Some(height) = row_heights.get_mut(index) {
-                                *height += share;
-                            }
-                        }
-                    }
-                }
-            }
-            let used_after =
-                row_heights.iter().sum::<f32>() + gap_y * row_count.saturating_sub(1) as f32;
-            let remaining = (block_size - used_after).max(0.0);
-            row_free = if remaining.is_finite() { remaining } else { 0.0 };
-        }
+        let row_free = align_block_size.map_or(0.0, |size| size - used_rows);
         let column_used =
             column_widths.iter().sum::<f32>() + gap_x * column_count.saturating_sub(1) as f32;
-        let column_free = (content_width - column_used).max(0.0);
-        let column_free = if column_free.is_finite() { column_free } else { 0.0 };
-        let (column_start, column_between) = content_alignment_offsets(
+        let (column_start, column_between) = align_grid_tracks(
             ContentAlignment::from_justify(style.justify_content),
-            column_count,
-            column_free,
+            &columns,
+            &mut column_widths,
+            content_width - column_used,
         );
-        let (row_start, row_between) = content_alignment_offsets(
+        let (row_start, row_between) = align_grid_tracks(
             ContentAlignment::from_align_content(style.align_content),
-            row_count,
+            &rows,
+            &mut row_heights,
             row_free,
         );
         let mut column_offsets = vec![0.0f32; column_count];
@@ -6577,19 +6548,36 @@ impl ContentAlignment {
     }
 }
 
-/// Deterministic grid track alignment: returns the first-track offset and the
-/// additional spacing inserted between adjacent tracks. Negative or non-finite
-/// leftover space clamps to zero (overflow falls back to start, matching flex).
-fn content_alignment_offsets(
+/// Align one grid axis after intrinsic sizes, fractions and gaps are accounted for.
+/// Stretch grows auto tracks in place. Returns the first track's offset and
+/// the extra spacing between adjacent tracks.
+fn align_grid_tracks(
     alignment: ContentAlignment,
-    track_count: usize,
+    tracks: &[TrackSize],
+    sizes: &mut [f32],
     free_space: f32,
 ) -> (f32, f32) {
+    let track_count = tracks.len();
     if track_count == 0 || !free_space.is_finite() || free_space <= 0.0 {
         return (0.0, 0.0);
     }
     match alignment {
-        ContentAlignment::Start | ContentAlignment::Stretch => (0.0, 0.0),
+        ContentAlignment::Start => (0.0, 0.0),
+        ContentAlignment::Stretch => {
+            let auto_count = tracks
+                .iter()
+                .filter(|track| matches!(track, TrackSize::Auto))
+                .count();
+            if auto_count > 0 {
+                let share = free_space / auto_count as f32;
+                for (track, size) in tracks.iter().zip(sizes) {
+                    if matches!(track, TrackSize::Auto) {
+                        *size += share;
+                    }
+                }
+            }
+            (0.0, 0.0)
+        }
         ContentAlignment::End => (free_space, 0.0),
         ContentAlignment::Center => (free_space / 2.0, 0.0),
         ContentAlignment::SpaceBetween if track_count > 1 => {

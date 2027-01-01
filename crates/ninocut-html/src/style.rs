@@ -1494,7 +1494,7 @@ pub enum JustifyContent {
     SpaceAround,
     /// Equal space around and between items.
     SpaceEvenly,
-    /// Stretch auto-sized tracks (grid v1: behaves as start).
+    /// Share free width equally among auto columns in grid. Pack at the start in flex.
     Stretch,
 }
 

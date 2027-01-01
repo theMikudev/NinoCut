@@ -3,7 +3,7 @@
 //! states, keyword distribution across fixed/percent/fr/auto tracks, gaps,
 //! spans, implicit tracks, all four grid-auto-flow modes, order/dense
 //! placement, nested grids/flex, definite height/min-height alignment,
-//! align-content stretch of auto rows, overflow fallback, and non-grid no-op.
+//! stretch of auto rows and columns, overflow fallback, and non-grid no-op.
 
 use ninocut_html::{
     compile, compile_with_states, is_supported_property, parse_declared_value, AlignContent,
@@ -748,7 +748,9 @@ fn grid_justify_content_aligns_fixed_and_auto_tracks_for_all_keywords() {
         ("start", 0.0, 40.0),
         ("left", 0.0, 40.0),
         ("normal", 0.0, 40.0),
-        ("stretch", 0.0, 40.0),
+        // The 120px of extra space adds 60px to each track. Both items
+        // retain their declared widths.
+        ("stretch", 0.0, 100.0),
         ("flex-end", 120.0, 160.0),
         ("end", 120.0, 160.0),
         ("right", 120.0, 160.0),
@@ -818,6 +820,119 @@ fn grid_justify_content_aligns_fixed_and_auto_tracks_for_all_keywords() {
     // Used = 0 + 50 + 10 = 60; free = 140; center offset = 70.
     assert_position(&zero_fr, "a", 70.0, 0.0);
     assert_position(&zero_fr, "b", 80.0, 0.0);
+}
+
+#[test]
+fn grid_stretch_adds_to_intrinsic_column_widths_and_sizes_spans() {
+    let markup = r#"
+        <div id="grid">
+            <div id="a"><div id="inner"></div></div>
+            <div id="fixed"></div>
+            <div id="b"></div>
+            <div id="wide"></div>
+        </div>
+    "#;
+    let css = r#"
+        html, body { margin: 0; }
+        #grid { display: grid; width: 240px; grid-template-columns: auto 25% auto;
+                grid-auto-rows: 20px; column-gap: 10px; }
+        #inner { width: 40px; }
+        #b { width: 20px; justify-self: end; }
+        #wide { grid-column: span 3; }
+        #grid:hover { place-content: start stretch; }
+    "#;
+    let initial = compile_html(markup, css);
+    assert!(initial.diagnostics.is_empty(), "{:?}", initial.diagnostics.as_slice());
+    assert_size(&initial, "a", 40.0, 20.0);
+    assert_size(&initial, "wide", 140.0, 20.0);
+
+    let mut hover = ForcedStates::new();
+    hover.insert_state("grid", InteractionState::Hover);
+    let stretched = compile_html_states(markup, css, &hover);
+    assert!(stretched.diagnostics.is_empty(), "{:?}", stretched.diagnostics.as_slice());
+    // The two auto tracks grow from 40 and 20 to 90 and 70 respectively.
+    assert_size(&stretched, "a", 90.0, 20.0);
+    assert_position(&stretched, "fixed", 100.0, 0.0);
+    assert_size(&stretched, "fixed", 60.0, 20.0);
+    assert_position(&stretched, "b", 220.0, 0.0);
+    assert_position(&stretched, "wide", 0.0, 20.0);
+    assert_size(&stretched, "wide", 240.0, 20.0);
+}
+
+#[test]
+fn grid_stretch_includes_implicit_columns_and_preserves_fixed_tracks() {
+    let markup = r#"
+        <div id="grid"><div id="a"></div><div id="fixed"></div><div id="b"></div></div>
+    "#;
+    for flow in ["column", "column dense"] {
+        let css = format!(
+            r#"
+            html, body {{ margin: 0; }}
+            #grid {{ display: grid; width: 201px; grid-auto-flow: {flow};
+                    grid-template-columns: auto; grid-auto-columns: 30px auto;
+                    grid-template-rows: 20px; column-gap: 10px; justify-content: stretch; }}
+            "#
+        );
+        let grid = compile_html(markup, &css);
+        assert!(grid.diagnostics.is_empty(), "{flow}: {:?}", grid.diagnostics.as_slice());
+        assert_size(&grid, "a", 75.5, 20.0);
+        assert_position(&grid, "fixed", 85.5, 0.0);
+        assert_size(&grid, "fixed", 30.0, 20.0);
+        assert_position(&grid, "b", 125.5, 0.0);
+        assert_size(&grid, "b", 75.5, 20.0);
+    }
+}
+
+#[test]
+fn place_content_stretch_grows_both_grid_axes_and_keeps_flex_start_packing() {
+    let grid = compile_html(
+        two_item_grid(),
+        r#"
+        html, body { margin: 0; }
+        #grid { display: grid; width: 210px; height: 60px; column-gap: 10px;
+                grid-template-columns: min-content max-content; place-content: stretch; }
+        "#,
+    );
+    assert!(grid.diagnostics.is_empty(), "{:?}", grid.diagnostics.as_slice());
+    assert_size(&grid, "a", 100.0, 60.0);
+    assert_position(&grid, "b", 110.0, 0.0);
+    assert_size(&grid, "b", 100.0, 60.0);
+
+    let flex = compile_html(
+        two_item_grid(),
+        r#"
+        html, body { margin: 0; }
+        #grid { display: flex; width: 210px; column-gap: 10px; place-content: stretch; }
+        .item { width: 30px; height: 10px; }
+        "#,
+    );
+    assert!(flex.diagnostics.is_empty(), "{:?}", flex.diagnostics.as_slice());
+    assert_position(&flex, "b", 40.0, 0.0);
+    assert_size(&flex, "b", 30.0, 10.0);
+}
+
+#[test]
+fn grid_stretch_uses_only_remaining_space_after_fractions_and_never_shrinks() {
+    for (width, second_track, bx, bw) in [
+        (200, "1fr", 50.0, 150.0),
+        (200, "0fr", 200.0, 0.0),
+        (70, "40px", 50.0, 40.0),
+    ] {
+        let css = format!(
+            r#"
+            html, body {{ margin: 0; }}
+            #grid {{ display: grid; width: {width}px; grid-template-columns: auto {second_track};
+                    grid-template-rows: 20px; column-gap: 10px; justify-content: stretch; }}
+            #a {{ width: 40px; }}
+            "#
+        );
+        let grid = compile_html(two_item_grid(), &css);
+        assert!(grid.diagnostics.is_empty(), "{second_track}: {:?}", grid.diagnostics.as_slice());
+        assert_position(&grid, "a", 0.0, 0.0);
+        assert_size(&grid, "a", 40.0, 20.0);
+        assert_position(&grid, "b", bx, 0.0);
+        assert_size(&grid, "b", bw, 20.0);
+    }
 }
 
 #[test]

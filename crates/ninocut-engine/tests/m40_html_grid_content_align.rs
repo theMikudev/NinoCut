@@ -1,7 +1,7 @@
 //! M40 CSS grid `justify-content`/`align-content` v1 engine integration:
 //! default pixel identity, keyword pixel positions, auto/fr/implicit tracks,
 //! spans including alignment spacing in cell size hints, column flow, definite
-//! height/min-height rows, align-content stretch of auto rows, materialization,
+//! height/min-height rows, stretching auto rows and columns, materialization,
 //! forced states, semantic HTML frame export positions without a grid parity
 //! feature, and CPU/GPU parity.
 
@@ -380,6 +380,67 @@ fn grid_justify_content_keywords_pixel_positions_and_gpu_parity() {
     assert_pixel_near(&fr_frame.frame, 55, 5, [0, 255, 0, 255], 2, "fr b");
     assert_pixel_near(&fr_frame.frame, 175, 5, [0, 0, 255, 255], 2, "fr c");
     assert_pixel_near(&fr_frame.frame, 25, 5, [0, 0, 0, 255], 2, "fr gap 1");
+}
+
+#[test]
+fn grid_stretch_shares_extra_width_between_explicit_and_implicit_auto_columns() {
+    let cpu = renderer();
+    let size = Vec2::new(200.0, 30.0);
+    let markup = r#"<style>
+        html, body { margin: 0; }
+        #grid { display: grid; width: 190px; grid-auto-flow: column;
+                grid-template-rows: 20px; grid-template-columns: auto 30px;
+                grid-auto-columns: auto; column-gap: 10px; justify-content: stretch; }
+        #grid:hover { justify-content: normal; }
+        #a { width: 20px; background: #ff0000; }
+        #b { background: #00ff00; }
+        #c { background: #0000ff; }
+    </style><body><div id="grid">
+        <div id="a"></div><div id="b"></div><div id="c"></div>
+    </div></body>"#;
+    let (mut scene, host, rendered) = render_markup(&cpu, "grid-column-stretch", markup, size);
+    // The 20px and 0px auto tracks each gain 60px after the fixed track and gaps.
+    let frame = &rendered.frame;
+    assert_pixel_near(frame, 10, 10, [255, 0, 0, 255], 2, "fixed-width item");
+    assert_pixel_near(frame, 40, 10, [0, 0, 0, 255], 2, "space after fixed-width item");
+    assert_pixel_near(frame, 85, 10, [0, 0, 0, 255], 2, "first gap");
+    assert_pixel_near(frame, 95, 10, [0, 255, 0, 255], 2, "fixed track");
+    assert_pixel_near(frame, 125, 10, [0, 0, 0, 255], 2, "second gap");
+    assert_pixel_near(frame, 185, 10, [0, 0, 255, 255], 2, "implicit auto track");
+    assert_pixel_near(frame, 195, 10, [0, 0, 0, 255], 2, "outside grid");
+    assert_gpu_parity(&scene, frame, "grid-column-stretch");
+
+    let shorthand = markup.replace("justify-content: stretch", "place-content: start stretch");
+    let (_, _, placed) = render_markup(&cpu, "grid-column-place", &shorthand, size);
+    assert_eq!(frame.pixels(), placed.frame.pixels());
+
+    let mut hover = ForcedStates::new();
+    hover.insert_state("grid", InteractionState::Hover);
+    let normal = render_forced(&cpu, &scene, &host, hover);
+    assert_no_grid_warnings(&normal);
+    assert_pixel_near(&normal.frame, 40, 10, [0, 255, 0, 255], 2, "normal fixed track");
+    assert_pixel_near(&normal.frame, 185, 10, [0, 0, 0, 255], 2, "unused inline space");
+
+    let export = cpu
+        .export_html_frame(
+            &scene,
+            &AssetMap::new(),
+            &HtmlStates::new(),
+            &[],
+            HtmlFrameExportOptions::new(0, rate()),
+        )
+        .expect("stretch export");
+    assert_no_export_grid_warnings(&export);
+    let style = element_style(&export.html, "html:c");
+    assert!(style.contains("transform:matrix(1,0,0,1,130,0);"), "{style}");
+    assert!(style.contains("width:60px;"), "{style}");
+
+    let text = Mutex::new(TextRenderer::new(font_book()));
+    let (created, _) = materialize_html_report(&mut scene, &host, &text).expect("materialize HTML");
+    assert!(created.contains(&id("html:c")));
+    let materialized = render_cpu(&cpu, &scene);
+    assert_no_grid_warnings(&materialized);
+    assert_eq!(frame.pixels(), materialized.frame.pixels());
 }
 
 #[test]
